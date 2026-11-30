@@ -115,6 +115,9 @@ def apply_enable(fd, value, before):
 
 def set_enable(fd, value):
     before = checked_registers()
+    if value and (before[0] & 0x80):
+        REGISTERS.write_text(f'0 00 {(before[0] & ~0x80):02x}\n')
+        before = checked_registers()
     if read_enable(fd) == value:
         return
     if value and before[1] & 0x20:
@@ -131,9 +134,34 @@ def set_enable(fd, value):
         raise
 
 
+def read_hiz():
+    return int(bool(checked_registers()[0] & 0x80))
+
+
+def set_hiz(fd, enable):
+    r = checked_registers()
+    if enable:
+        if r[1] & 0x20:
+            raise RuntimeError('USB OTG is active; refusing HIZ drain')
+        if read_enable(fd) != 0:
+            set_enable(fd, 0)
+            r = checked_registers()
+        if not (r[0] & 0x80):
+            target = ((r[0] & ~0x1f) | BYPASS_IINDPM) | 0x80
+            REGISTERS.write_text(f'0 00 {target:02x}\n')
+            if not (checked_registers()[0] & 0x80):
+                raise RuntimeError('Charger did not enter HIZ mode')
+    else:
+        if r[0] & 0x80:
+            REGISTERS.write_text(f'0 00 {(r[0] & ~0x80):02x}\n')
+            if checked_registers()[0] & 0x80:
+                raise RuntimeError('Charger did not exit HIZ mode')
+        tune_power_path(bool(read_enable(fd)))
+
+
 def main():
-    if len(sys.argv) != 2 or sys.argv[1] not in ('get', 'on', 'off'):
-        raise RuntimeError('usage: mu300-sqc-charge get|on|off')
+    if len(sys.argv) != 2 or sys.argv[1] not in ('get', 'on', 'off', 'hiz-get', 'hiz-on', 'hiz-off'):
+        raise RuntimeError('usage: mu300-sqc-charge get|on|off|hiz-get|hiz-on|hiz-off')
     if os.geteuid() != 0:
         raise RuntimeError('root is required')
     if os.uname().release != '5.4.254-gb50db5b6224c':
@@ -145,11 +173,17 @@ def main():
     fd = os.open(DEVICE, os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW)
     try:
         checked_registers()
-        if sys.argv[1] != 'get':
-            set_enable(fd, int(sys.argv[1] == 'on'))
-        state = read_enable(fd)
-        tune_power_path(bool(state))
-        print(state)
+        cmd = sys.argv[1]
+        if cmd in ('hiz-get', 'hiz-on', 'hiz-off'):
+            if cmd != 'hiz-get':
+                set_hiz(fd, cmd == 'hiz-on')
+            print(read_hiz())
+        else:
+            if cmd != 'get':
+                set_enable(fd, int(cmd == 'on'))
+            state = read_enable(fd)
+            tune_power_path(bool(state))
+            print(state)
     finally:
         os.close(fd)
 

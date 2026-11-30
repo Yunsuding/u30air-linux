@@ -1995,8 +1995,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 53164,
-      "sha256": "db97bb527f99ce6c4512b7f0c1ccea3fd49e490c2311af16db20ca94934acf2e"
+      "size": 54309,
+      "sha256": "01325c1e21760b2802af9fb458b2b11cabbbf86264a22c0bd92bd457ddcb49b7"
     },
     {
       "device_path": "/opt/mu300/bin/mu300-sim",
@@ -2085,8 +2085,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 6046,
-      "sha256": "f3f572dd2d8bf4b46940558c2ca386804877c2a662144fb88e70c7c28721f772"
+      "size": 7309,
+      "sha256": "830722ecc4b5dbe77200a46d601218b8e07fad6c3cc4012f7e256c5368bba6a4"
     },
     {
       "device_path": "/opt/mu300/bin/mu300-tcp",

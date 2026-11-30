@@ -693,6 +693,15 @@ set_charging() {  # set_charging on|off REASON: logs only when the marker $ST/ch
     fi
     return 0
 }
+hiz_clear() {
+    if [ -e "$ST/hiz-drain" ] || [ -e "$ST/hiz-force" ]; then
+        if [ -e "$R/dev/sqc_chg_node" ] && command -v mu300-sqc-charge >/dev/null 2>&1; then
+            mu300-sqc-charge hiz-off >/dev/null 2>&1 || true
+        fi
+        [ ! -e "$ST/hiz-drain" ] || say "hiz drain off: ${1:-done}"
+        rm -f "$ST/hiz-drain" "$ST/hiz-force"
+    fi
+}
 guard() {  # temp in 0.1 C: off above 45.0 or below 0, back on under 40.0 and over 3.0; then a pause by hand
     # (CHARGE_PAUSE=1); then the charge limit (CHARGE_TO, RESUME_AT): N of 1-99 off at N %, on under N-5, or under
     # RESUME_AT when that is 1..N-1 (at once when the limit changed); 0: off whatever the capacity; 100 with a
@@ -745,6 +754,19 @@ guard() {  # temp in 0.1 C: off above 45.0 or below 0, back on under 40.0 and ov
     else
         set_charging on "$_gon"
         [ -e "$ST/charge-off" ] || rm -f "$ST/charge-limit"
+    fi
+    if [ "$_gwant" = off ] && [ "$_gwhy" = limit ] &&
+       [ "$_glim" -ge 25 ] && [ "$_glim" -le 95 ] &&
+       [ -n "$_gcap" ] && [ "$_gcap" -gt "$_glim" ] && [ "$_gcap" -gt 25 ] &&
+       [ ! -e "$R/etc/mu300/hiz-drain-disabled" ] &&
+       plugged && [ -e "$R/dev/sqc_chg_node" ] && command -v mu300-sqc-charge >/dev/null 2>&1 &&
+       { [ -e "$ST/hiz-drain" ] || [ -e "$ST/hiz-force" ] || [ "$_gcap" -ge $((_glim + 3)) ]; }; then
+        if mu300-sqc-charge hiz-on >/dev/null 2>&1; then
+            [ -e "$ST/hiz-drain" ] || say "hiz drain on: discharging $_gcap % -> $_glim % without unplugging"
+            echo "$_glim" > "$ST/hiz-drain"
+        fi
+    else
+        hiz_clear "battery at ${_gcap:-?} % (target ${_glim:-?} %)"
     fi
 }
 
@@ -831,6 +853,7 @@ cmd_daemon() {
     trap '[ -z "$_sleep" ] || kill "$_sleep" 2>/dev/null; [ -z "$_bd_p" ] || wait "$_bd_p" 2>/dev/null
           [ -z "$_bd_w" ] || { kill "$_bd_w" 2>/dev/null; wait "$_bd_w" 2>/dev/null; }; [ -z "$_bd_f" ] || rm -f "$_bd_f"
           _bd_p= _bd_w= _bd_f=
+          hiz_clear "daemon stopping"
           if [ "$(rd "$ST/state")" = idle ] && ! shutting_down; then leave_idle "daemon stopping" fast; fi; busy_drop; exit 0' TERM INT
     _n=0
     while :; do

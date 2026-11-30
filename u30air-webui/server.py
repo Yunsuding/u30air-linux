@@ -612,9 +612,11 @@ def get_battery_info(force=False):
     match = re.search(r"^Reg\[01\] = 0x([0-9a-fA-F]{2})$", primary, re.M)
     m_r00 = re.search(r"^Reg\[00\] = 0x([0-9a-fA-F]{2})$", primary, re.M)
     m_r02 = re.search(r"^Reg\[02\] = 0x([0-9a-fA-F]{2})$", primary, re.M)
+    hiz_active = False
     if m_r00:
         r00_val = int(m_r00[1], 16)
-        input_limit_ma = 0 if (r00_val & 0x80) else (100 + (r00_val & 0x1f) * 100)
+        hiz_active = bool(r00_val & 0x80)
+        input_limit_ma = 0 if hiz_active else (100 + (r00_val & 0x1f) * 100)
     if m_r02:
         charge_current_limit_ma = (int(m_r02[1], 16) & 0x3f) * 60
 
@@ -662,8 +664,13 @@ def get_battery_info(force=False):
     if plugged is False:
         state, text = "discharging", "电池供电（未充电）"
     elif plugged is True and verified and not enabled:
-        state = "paused"
-        text = {"limit": "限充暂停", "manual": "手动暂停", "temp": "温度保护暂停"}.get(reason, "充电已关闭")
+        if hiz_active:
+            state = "draining"
+            lim_hint = number(conf.get("CHARGE_TO"))
+            text = ("免拔线放电 →%g%%" % lim_hint) if lim_hint else "免拔线放电回落"
+        else:
+            state = "paused"
+            text = {"limit": "限充暂停", "manual": "手动暂停", "temp": "温度保护暂停"}.get(reason, "充电已关闭")
     elif plugged is True and verified and enabled:
         if raw.lower() == "full":
             state, text = "full", "已充满（充电开关开启）"
@@ -688,7 +695,9 @@ def get_battery_info(force=False):
         detail += "；允许充至满电"
     elif limit is not None:
         detail += "；上限 %g%%，低于 %g%% 恢复" % (limit, resume if resume is not None else max(0, limit - 5))
-    if state == "paused" and input_limit_ma and input_limit_ma >= 1500 and cur_ma is not None and abs(cur_ma) <= 5:
+    if state == "draining":
+        detail += "；BQ2560x HIZ 免拔线内部放电中 (%smA)，降至上限后自动切回 0mA 直供" % (cur_ma if cur_ma is not None else "--")
+    elif state == "paused" and input_limit_ma and input_limit_ma >= 1500 and cur_ma is not None and abs(cur_ma) <= 5:
         detail += "；零循环旁路供电生效 (0mA)"
     elif charging and charge_current_limit_ma and charge_current_limit_ma <= 1020 and not full_once:
         detail += "；%dmA 低温柔充保护中" % charge_current_limit_ma
@@ -702,6 +711,7 @@ def get_battery_info(force=False):
             "full_once": full_once, "current_ma": cur_ma, "power_mw": power_mw,
             "soh_pct": soh_pct, "charge_full_mah": full_mah, "charge_design_mah": design_mah,
             "input_limit_ma": input_limit_ma, "charge_current_limit_ma": charge_current_limit_ma,
+            "hiz_active": hiz_active, "auto_drain_enabled": read("/etc/mu300/hiz-drain-disabled") is None,
             "temperature_c": bat_temp_c, "detail_text": detail}
     if "get_thermal_details" in globals():
         thm = get_thermal_details(bat_temp_override=res["temperature_c"])
@@ -3483,6 +3493,8 @@ def handle_power_api(method, req_data):
         resp["power_on_charger"] = conf_obj.get("POWER_ON_CHARGER", 0)
         resp["plugged_wifi_idle"] = conf_obj.get("plugged_WIFI_IDLE", 0)
         resp["battery_wifi_idle"] = conf_obj.get("battery_WIFI_IDLE", 0)
+        resp["auto_drain_enabled"] = not os.path.exists("/etc/mu300/hiz-drain-disabled")
+        resp["hiz_active"] = os.path.exists("/run/mu300/power/hiz-drain")
         resp["perf"] = get_perf_status()
         return resp
 
@@ -3534,6 +3546,33 @@ def handle_power_api(method, req_data):
             poc_v = "1" if action == "power_on_charger_on" else "0"
             steps = [("set", "POWER_ON_CHARGER", poc_v)]
             msg = "已开启「断电再来电自动开机进系统」（无人值守推荐）" if poc_v == "1" else "已关闭来电自动进系统（关机插电仅停留在充电态）"
+        elif action in ("auto_drain_on", "auto_drain_off", "hiz_drain_now", "hiz_drain_stop"):
+            dis_flag = "/etc/mu300/hiz-drain-disabled"
+            sqc_bin = "/opt/mu300/bin/mu300-sqc-charge"
+            enable_drain = action in ("auto_drain_on", "hiz_drain_now")
+            try:
+                if enable_drain:
+                    if os.path.exists(dis_flag):
+                        os.remove(dis_flag)
+                    if action == "hiz_drain_now":
+                        os.makedirs("/run/mu300/power", exist_ok=True)
+                        _atomic_write_text("/run/mu300/power/hiz-force", "1\n", mode=0o644)
+                        if os.path.exists(sqc_bin):
+                            subprocess.run([sqc_bin, "hiz-on"], capture_output=True, timeout=5)
+                else:
+                    _atomic_write_text(dis_flag, "1\n", mode=0o644)
+                    for mf in ("/run/mu300/power/hiz-drain", "/run/mu300/power/hiz-force"):
+                        if os.path.exists(mf):
+                            os.remove(mf)
+                    if os.path.exists(sqc_bin):
+                        subprocess.run([sqc_bin, "hiz-off"], capture_output=True, timeout=5)
+            except Exception as e:
+                return {"ok": 0, "error": str(e)}
+            msg = (
+                "已开启免拔线 HIZ 自动放电回落（电量高于上限时自动内部消耗至养护水位，达标即恢复 0mA 直供）"
+                if enable_drain else
+                "已停止免拔线放电回落并立即恢复 USB 0mA 旁路直供"
+            )
         elif action in ("cpu_eco_on", "cpu_eco_off"):
             eco_on = (action == "cpu_eco_on")
             set_cpu_eco_live(eco_on)

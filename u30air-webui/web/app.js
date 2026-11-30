@@ -3384,7 +3384,7 @@ function renderBatteryStatus(b, prefix) {
   const status = document.getElementById(prefix + '-bat-status');
   if (status) status.innerText = b.status_text || '充电状态未知';
   if (badge) {
-    const tone = b.charging === true ? 'emerald' : b.state === 'full' ? 'cyan' : b.state === 'unknown' ? 'slate' : 'amber';
+    const tone = b.charging === true ? 'emerald' : (b.state === 'full' || b.state === 'draining') ? 'cyan' : b.state === 'unknown' ? 'slate' : 'amber';
     const colors = {
       emerald: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30',
       cyan: 'bg-cyan-500/15 text-cyan-400 border-cyan-500/30',
@@ -3394,7 +3394,7 @@ function renderBatteryStatus(b, prefix) {
     badge.className = 'shrink-0 whitespace-nowrap px-2 py-1 rounded-full text-xs font-semibold flex items-center gap-1.5 border ' + colors[tone];
     badge.title = b.detail_text || '等待硬件状态';
     const dot = badge.querySelector('span');
-    if (dot && dot !== status) dot.className = 'w-1.5 h-1.5 rounded-full bg-current' + (b.charging === true ? ' animate-pulse' : '');
+    if (dot && dot !== status) dot.className = 'w-1.5 h-1.5 rounded-full bg-current' + ((b.charging === true || b.state === 'draining') ? ' animate-pulse' : '');
   }
   const detail = prefix === 'pwr' ? document.getElementById('pwr-bat-detail') : null;
   if (detail) detail.innerText = b.detail_text || '等待硬件状态';
@@ -3433,7 +3433,9 @@ async function loadPowerTab() {
           document.getElementById('pwr-bat-source').innerText = b.plugged === true ? `插电${ut}` : (b.plugged === false ? '内置锂电' : '未知');
         }
         if (document.getElementById('pwr-bat-ilim')) {
-          if (b.plugged && b.input_limit_ma) {
+          if (b.hiz_active) {
+            document.getElementById('pwr-bat-ilim').innerText = 'HIZ 免拔线内部放电中';
+          } else if (b.plugged && b.input_limit_ma) {
             const ichg = b.charging && b.charge_current_limit_ma ? ` · 充${b.charge_current_limit_ma}mA` : '';
             document.getElementById('pwr-bat-ilim').innerText = `输入 ${b.input_limit_ma}mA${ichg}`;
           } else {
@@ -3491,7 +3493,33 @@ async function loadPowerTab() {
     const powerOnCharger = Number(conf.POWER_ON_CHARGER !== undefined ? conf.POWER_ON_CHARGER : (res.power_on_charger || 0)) === 1;
     const batWifiIdle = Number(conf.battery_WIFI_IDLE !== undefined ? conf.battery_WIFI_IDLE : (res.battery_wifi_idle || 0));
     const plugWifiIdle = Number(conf.plugged_WIFI_IDLE !== undefined ? conf.plugged_WIFI_IDLE : (res.plugged_wifi_idle || 0));
-    window._powerConfState = { chargeTo, resumeAt, saverBelow, fullOnce, paused, powerOnCharger, batWifiIdle, plugWifiIdle };
+    const autoDrain = res.auto_drain_enabled !== false;
+    const hizNow = !!(res.hiz_active || (window._lastBatState && window._lastBatState.hiz_active));
+    window._powerConfState = { chargeTo, resumeAt, saverBelow, fullOnce, paused, powerOnCharger, batWifiIdle, plugWifiIdle, autoDrain, hizNow };
+
+    const chkDrain = document.getElementById('chk-auto-drain');
+    if (chkDrain) chkDrain.checked = autoDrain;
+    const btnHiz = document.getElementById('btn-hiz-now');
+    const hintHiz = document.getElementById('hiz-drain-hint');
+    if (btnHiz) {
+      if (hizNow) {
+        btnHiz.innerText = '停止放电恢复直供';
+        btnHiz.className = 'px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 text-[11px] font-semibold transition';
+      } else {
+        btnHiz.innerText = '立即回落';
+        btnHiz.className = 'px-2.5 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/40 text-[11px] font-semibold transition';
+      }
+    }
+    if (hintHiz) {
+      if (hizNow) {
+        const curCap = (window._lastBatState && window._lastBatState.capacity != null) ? `${window._lastBatState.capacity}%` : '当前电量';
+        hintHiz.innerText = `正在免拔线内部放电：${curCap} → ${chargeTo}%，达标后自动切回 0mA 直供`;
+      } else if (autoDrain) {
+        hintHiz.innerText = `已开启：插电电量高于 ${chargeTo}% 达 3% 时自动内部放电回落，达标恢复 0mA`;
+      } else {
+        hintHiz.innerText = '已关闭：插电超出上限时仅切断充电保持 0mA 悬空，不主动放电';
+      }
+    }
 
     renderPerfAndIdleControls(res.perf || null, window._powerConfState);
 
@@ -3613,6 +3641,32 @@ async function toggleRpsAccel(enabled) {
     renderPerfAndIdleControls(res, window._powerConfState || null);
   } else {
     showToast('设置失败: ' + ((res && res.error) || ''), false);
+  }
+}
+
+async function toggleAutoHizDrain(enabled) {
+  showToast(enabled ? '正在开启插电超限免拔线自动放电回落...' : '正在关闭免拔线自动放电并恢复 USB 直供...');
+  const res = await apiCall('power.control', { action: enabled ? 'auto_drain_on' : 'auto_drain_off' });
+  if (res && res.ok) {
+    showToast(res.msg || '配置已更新');
+    await loadPowerTab();
+    fetchOverview(true);
+  } else {
+    showToast('设置失败: ' + ((res && res.error) || ''), false);
+  }
+}
+
+async function triggerHizDrainAction() {
+  const st = window._powerConfState || {};
+  const act = st.hizNow ? 'hiz_drain_stop' : 'hiz_drain_now';
+  showToast(st.hizNow ? '正在停止免拔线放电并恢复 USB 0mA 直供...' : '正在启动免拔线 HIZ 内部放电回落...');
+  const res = await apiCall('power.control', { action: act });
+  if (res && res.ok) {
+    showToast(res.msg || '操作已生效');
+    await loadPowerTab();
+    fetchOverview(true);
+  } else {
+    showToast('操作失败: ' + ((res && res.error) || ''), false);
   }
 }
 
