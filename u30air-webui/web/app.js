@@ -962,6 +962,19 @@ function jumpToLanPolicyCard() {
   }, 150);
 }
 
+function renderProtoBadge(node) {
+  const proto = String((node && node.type) || '').toLowerCase();
+  const cap = String((node && node.udp_cap) || ((node && node.xudp) ? 'xudp' : ((node && node.udp) ? 'udp' : ''))).toLowerCase();
+  if (cap === 'xudp') {
+    return `<span class="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-800/80 border border-slate-700/70 text-[11px] font-mono text-slate-200" title="支持 XUDP/UDP 转发">${escapeHtml(proto)}<span class="text-slate-500 mx-1">/</span><span class="text-cyan-300">xudp</span></span>`;
+  }
+  if (cap === 'udp') {
+    return `<span class="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-800/80 border border-slate-700/70 text-[11px] font-mono text-slate-200" title="支持 UDP 转发">${escapeHtml(proto)}<span class="text-slate-500 mx-1">/</span><span class="text-emerald-300">udp</span></span>`;
+  }
+  const titleTxt = (proto === 'http' || proto === 'socks5') ? '仅 TCP 转发' : '代理协议';
+  return `<span class="font-mono text-xs text-slate-400" title="${titleTxt}">${escapeHtml(proto || '--')}</span>`;
+}
+
 function renderNodesForCurrentGroup() {
   if (!currentVpnNodesData || !currentVpnNodesData.groups) return;
   const groupName = document.getElementById('vpn-select-group').value;
@@ -981,7 +994,7 @@ function renderNodesForCurrentGroup() {
           ${isSel ? '<span class="inline-block w-2 h-2 rounded-full bg-cyan-400 mr-1.5 animate-pulse"></span>' : ''}
           ${escapeHtml(n.name)}
         </td>
-        <td class="py-3 text-slate-400">${escapeHtml(n.type)}</td>
+        <td class="py-3">${renderProtoBadge(n)}</td>
         <td class="py-3 font-mono ${delayColor}" id="delay-${safeId(n.name)}">${delayTxt}</td>
         <td class="py-3 pr-2 text-right space-x-1.5 font-sans">
           <button onclick="testSingleNodeDelay('${escapeAttr(g.name)}', '${escapeAttr(n.name)}')" class="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white rounded-lg text-xs transition">测速</button>
@@ -1143,8 +1156,19 @@ async function toggleVpnKillswitch() {
 // 订阅管理
 async function loadVpnSubs() {
   const box = document.getElementById('vpn-subs-list');
+  const autoBox = document.getElementById('vpn-sub-auto-info');
   box.innerHTML = '<div class="text-slate-500 text-center py-6">正在加载订阅源...</div>';
-  const res = await apiCall('vpn.subs');
+  const [res, autoRes] = await Promise.all([
+    apiCall('vpn.subs'),
+    apiCall('vpn.sub_auto_status').catch(() => null),
+  ]);
+  if (autoBox && autoRes && autoRes.ok && autoRes.state) {
+    const st = autoRes.state;
+    const lastChk = st.last_check_at ? escapeHtml(st.last_check_at) : '尚未检测';
+    const lastChg = st.last_change_at ? escapeHtml(st.last_change_at) : '暂无变更记录';
+    const nextChk = st.next_check_at ? escapeHtml(st.next_check_at) : '约 24 小时后';
+    autoBox.innerHTML = `⏰ 24h 自动检测（仅内容有变更时更新）：上次检测 <span class="text-slate-200 font-mono">${lastChk}</span> · 上次实质变更 <span class="text-emerald-300 font-mono">${lastChg}</span> · 下次巡检 <span class="text-cyan-300 font-mono">${nextChk}</span>`;
+  }
   if (res && res.subscriptions && res.subscriptions.length) {
     box.innerHTML = res.subscriptions.map(s => `
       <div class="p-3 bg-slate-900/60 border border-slate-800 rounded-xl flex items-center justify-between">
@@ -1167,19 +1191,36 @@ async function loadVpnSubs() {
 }
 
 async function refreshAllSubs() {
-  showToast('正在更新全部订阅源并重新合成配置...');
-  await apiCall('vpn.sub_refresh', { id: 'all' });
-  showToast('所有订阅已更新并生效');
+  showToast('正在检测并更新全部订阅源...');
+  const res = await apiCall('vpn.sub_refresh', { id: 'all' });
+  if (!res || !res.ok) {
+    showToast('订阅更新失败: ' + ((res && (res.error || res.detail)) || '请检查网络'), false);
+    return;
+  }
+  if (res.changed === false) {
+    showToast('全部订阅内容无变化，保持当前配置不动');
+  } else {
+    const chg = (res.changed_ids && res.changed_ids.length) ? res.changed_ids.join(', ') : '全部';
+    showToast(`检测到订阅变更 (${chg})，已更新并热重载`);
+    loadVpnNodes(currentVpnProfileId);
+  }
   loadVpnSubs();
-  loadVpnNodes(currentVpnProfileId);
 }
 
 async function refreshSingleSub(id) {
-  showToast(`正在刷新订阅 ${id}...`);
-  await apiCall('vpn.sub_refresh', { id });
-  showToast('更新完成');
+  showToast(`正在检测订阅 ${id}...`);
+  const res = await apiCall('vpn.sub_refresh', { id });
+  if (!res || !res.ok) {
+    showToast(`订阅 ${id} 更新失败: ` + ((res && (res.error || res.detail)) || '请检查网络'), false);
+    return;
+  }
+  if (res.changed === false) {
+    showToast(`订阅 ${id} 内容无变化，未改动配置`);
+  } else {
+    showToast(`订阅 ${id} 已更新并热重载`);
+    loadVpnNodes(currentVpnProfileId);
+  }
   loadVpnSubs();
-  loadVpnNodes(currentVpnProfileId);
 }
 
 async function deleteSingleSub(id) {

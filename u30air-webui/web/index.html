@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>U30 Air 5G · 智能控制台</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='1' x2='1' y2='0'%3E%3Cstop offset='0' stop-color='%2306b6d4'/%3E%3Cstop offset='1' stop-color='%234f46e5'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Ctext x='32' y='41' text-anchor='middle' fill='%23fff' font-family='system-ui,sans-serif' font-weight='900' font-size='26'%3E5G%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/app.css?v=be44f5a3">
+  <link rel="stylesheet" href="/app.css?v=963a4e38">
 </head>
 <body class="bg-[#0b0f19] text-slate-200 font-sans antialiased min-h-screen flex flex-col scrollbar-thin selection:bg-cyan-500 selection:text-white relative">
 
@@ -1700,6 +1700,9 @@
                 一键更新全部订阅
               </button>
             </div>
+            <div id="vpn-sub-auto-info" class="text-[11px] text-slate-400 bg-slate-900/50 border border-slate-800 rounded-xl px-3 py-2">
+              ⏰ 自动巡检：每 24 小时检测全部订阅，仅内容有变化时自动更新并热重载
+            </div>
             <div id="vpn-subs-list" class="space-y-2.5 text-xs">
               <div class="text-slate-500 text-center py-6">正在加载订阅源...</div>
             </div>
@@ -2431,6 +2434,6 @@
   </div>
 
   <!-- 核心逻辑脚本 (模块化外置强缓存) -->
-  <script src="/app.js?v=7edf5f40" defer></script>
+  <script src="/app.js?v=65f0daa1" defer></script>
 </body>
 </html>

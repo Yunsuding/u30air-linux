@@ -867,6 +867,15 @@ MIHOMO_CONNS_CACHE = {"time": 0, "data": {}}
 CLIENT_POLICIES_FILE = "/etc/mu300/client_policies.json"
 DHCP_HOSTS_FILE = "/etc/mu300/dhcp-hosts.conf"
 MIHOMO_SOCK_PATH = "/run/mu300-vpn/mihomo-control.sock"
+VPN_BASE_DIR = "/etc/mu300/vpn"
+SUB_AUTO_REFRESH_STATE_FILE = "/etc/mu300/vpn/sub-auto-refresh.json"
+SUB_AUTO_REFRESH_INTERVAL_SEC = 86400
+SUB_FETCH_USER_AGENT = "mihomo/1.19.34"
+VPN_SUB_REFRESH_LOCK = threading.Lock()
+_DYN_WILDCARD_SERVER_RE = re.compile(
+    r"^(\s*(?:-\s*)?(?:server|sni)\s*:\s*['\"]?)[0-9a-f]{8}-[0-9a-z]{4,10}(-[0-9a-z]{4,10}-[0-9a-z]{2,12}\.)",
+    re.IGNORECASE,
+)
 
 def get_mac_to_live_ips():
     """读取当前局域网各 MAC 正在使用的实时 IP (邻居表 IPv4/IPv6 + ARP + DHCP 租约 + 变更前缓存)"""
@@ -1611,20 +1620,154 @@ def mihomo_controller_request(method, path, body=None, timeout=3.0):
         except Exception:
             pass
 
-def extract_mihomo_sub_data(yaml_path):
-    """提取单个 Clash/Mihomo 订阅 YAML 中的 proxies 节点块列表与 rules 规则列表"""
-    if not os.path.exists(yaml_path):
-        return [], []
+def _write_text_safe(target_path, text):
+    """优先使用同目录临时文件原子替换写入；当测试环境仅重定向 open() 时平滑回退直接写入。"""
+    tmp_path = target_path + ".tmp"
+    with open(tmp_path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
     try:
-        with open(yaml_path, "r", encoding="utf-8", errors="ignore") as f:
-            lines = f.readlines()
-    except Exception:
-        return [], []
+        os.replace(tmp_path, target_path)
+        return
+    except OSError:
+        pass
+    try:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+    except OSError:
+        pass
+    with open(target_path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
 
+
+def _vpn_sub_state_path():
+    if SUB_AUTO_REFRESH_STATE_FILE != "/etc/mu300/vpn/sub-auto-refresh.json":
+        return SUB_AUTO_REFRESH_STATE_FILE
+    return f"{VPN_BASE_DIR}/sub-auto-refresh.json"
+
+
+def _normalize_subscription_yaml(content):
+    """规范化上游订阅 YAML 的顶层分段缩进，保留节点内部嵌套列表(如 alpn)的相对缩进。"""
+    lines = str(content or "").splitlines(keepends=False)
+    top_keys = ("proxies:", "proxy-groups:", "rules:", "dns:", "tun:")
+    out_lines = []
+    current_top = False
+    section_shift = None
+
+    for line in lines:
+        st = line.strip()
+        if not st or st.startswith("#"):
+            out_lines.append(line + "\n")
+            continue
+
+        if any(line.startswith(tk) for tk in top_keys):
+            current_top = True
+            section_shift = None
+            out_lines.append(line + "\n")
+            continue
+        if not line.startswith(" ") and not line.startswith("\t") and ":" in line and not line.startswith("- "):
+            current_top = False
+            section_shift = None
+            out_lines.append(line + "\n")
+            continue
+
+        if current_top:
+            if section_shift is None:
+                section_shift = 2 if not line.startswith((" ", "\t")) else 0
+            out_lines.append((("  " * (section_shift // 2)) + line) + "\n")
+        else:
+            out_lines.append(line + "\n")
+    return out_lines
+
+
+def _subscription_content_fingerprint(yaml_text):
+    """计算订阅配置的内容指纹：忽略空行/注释及通配符域名轮换的随机前缀+时间戳，仅保留实质变化。"""
+    norm_lines = []
+    for raw_line in str(yaml_text or "").splitlines():
+        line = raw_line.rstrip()
+        if not line or line.lstrip().startswith("#"):
+            continue
+        line = _DYN_WILDCARD_SERVER_RE.sub(r"\1<DYN>-<TS>\2", line)
+        norm_lines.append(line)
+    return hashlib.sha256("\n".join(norm_lines).encode("utf-8")).hexdigest()
+
+
+_VPN_PROTO_SHORT_MAP = {
+    "hysteria2": "hy2",
+    "hysteria": "hy",
+    "shadowsocks": "ss",
+    "shadowsocksr": "ssr",
+    "vless": "vless",
+    "vmess": "vmess",
+    "tuic": "tuic",
+    "trojan": "trojan",
+    "socks5": "socks5",
+    "http": "http",
+    "wireguard": "wg",
+    "anytls": "anytls",
+    "direct": "direct",
+    "reject": "reject",
+    "rejectdrop": "reject",
+    "selector": "select",
+    "select": "select",
+    "urltest": "urltest",
+    "url-test": "urltest",
+    "fallback": "fallback",
+    "loadbalance": "lb",
+    "load-balance": "lb",
+}
+
+
+def _format_vpn_protocol_meta(raw_type, live_node=None, p_info=None, live_proxies=None):
+    """格式化节点底层协议及 UDP/XUDP 转发能力标签 (如 vless / xudp, hy2 / udp, tuic / udp, socks5, http)。"""
+    eff_raw = raw_type
+    if isinstance(live_node, dict) and live_node.get("type"):
+        eff_raw = live_node.get("type")
+    key = str(eff_raw or "vless").strip().lower()
+    proto = _VPN_PROTO_SHORT_MAP.get(key, key)
+
+    if isinstance(live_node, dict) and live_node:
+        xudp = bool(live_node.get("xudp"))
+        udp = bool(live_node.get("udp"))
+        if proto in ("select", "urltest", "fallback", "lb") and not (xudp or udp) and isinstance(live_proxies, dict):
+            seen = set()
+            cur = live_node
+            for _ in range(3):
+                nxt_name = cur.get("now")
+                if not nxt_name or nxt_name in seen:
+                    break
+                seen.add(nxt_name)
+                nxt = live_proxies.get(nxt_name)
+                if not isinstance(nxt, dict):
+                    break
+                if nxt.get("xudp") or nxt.get("udp"):
+                    xudp = bool(nxt.get("xudp"))
+                    udp = bool(nxt.get("udp"))
+                    break
+                cur = nxt
+    else:
+        xudp = False
+        udp_str = str((p_info or {}).get("udp", "")).strip().lower()
+        udp = (udp_str == "true") or (proto in ("tuic", "hy2", "hy", "wg", "direct"))
+
+    udp_cap = "xudp" if xudp else ("udp" if udp else "")
+    type_label = f"{proto} / {udp_cap}" if udp_cap else proto
+    return {
+        "type": proto,
+        "udp": udp,
+        "xudp": xudp,
+        "udp_cap": udp_cap,
+        "type_label": type_label,
+    }
+
+
+def _extract_mihomo_sub_data_lines(lines):
+    """从已读取的 YAML 行列表中提取 proxies 节点块列表与 rules 规则列表（正确兼容 alpn 等嵌套列表）。"""
     proxy_items = []
     rules = []
     current_section = None
     curr_item = None
+    item_dash_indent = None
+    base_sub_indent = None
 
     for raw_line in lines:
         line = raw_line.rstrip("\r\n")
@@ -1638,10 +1781,15 @@ def extract_mihomo_sub_data(yaml_path):
                 sec = stripped.split(":", 1)[0].strip()
                 current_section = sec
                 curr_item = None
+                item_dash_indent = None
+                base_sub_indent = None
                 continue
 
         if current_section == "proxies":
-            if stripped.startswith("- "):
+            lead_spaces = len(line) - len(line.lstrip(" "))
+            if stripped.startswith("- ") and (item_dash_indent is None or lead_spaces <= item_dash_indent):
+                if item_dash_indent is None:
+                    item_dash_indent = lead_spaces
                 curr_item = {"name": "", "lines": []}
                 proxy_items.append(curr_item)
                 base_sub_indent = None
@@ -1651,14 +1799,17 @@ def extract_mihomo_sub_data(yaml_path):
                 if after_dash.startswith("name:"):
                     curr_item["name"] = after_dash.split(":", 1)[1].strip().strip("'\"")
             elif curr_item is not None:
-                lead_spaces = len(line) - len(line.lstrip(" "))
-                if base_sub_indent is None:
+                if not stripped.startswith("- ") and (base_sub_indent is None or lead_spaces < base_sub_indent):
                     base_sub_indent = lead_spaces
-                # 保持相对缩进：直接子属性设为 4 空格，深层嵌套属性（如 reality-opts）按相对差值递增
-                rel_indent = max(0, lead_spaces - base_sub_indent)
-                norm_line = (" " * (4 + rel_indent)) + stripped
+                # 保持相对缩进：直接子属性设为 4 空格，嵌套子列表(如 alpn:\n  - h3)与子映射严格缩进 >= 6 空格
+                ref_indent = lead_spaces if base_sub_indent is None else base_sub_indent
+                rel_indent = max(0, lead_spaces - ref_indent)
+                if stripped.startswith("- ") and rel_indent == 0:
+                    norm_line = "      " + stripped
+                else:
+                    norm_line = (" " * (4 + rel_indent)) + stripped
                 curr_item["lines"].append(norm_line + "\n")
-                if stripped.startswith("name:"):
+                if rel_indent == 0 and stripped.startswith("name:"):
                     curr_item["name"] = stripped.split(":", 1)[1].strip().strip("'\"")
 
         elif current_section == "rules":
@@ -1668,6 +1819,18 @@ def extract_mihomo_sub_data(yaml_path):
                     rules.append(rule_str)
 
     return [p for p in proxy_items if p.get("name")], rules
+
+
+def extract_mihomo_sub_data(yaml_path):
+    """提取单个 Clash/Mihomo 订阅 YAML 中的 proxies 节点块列表与 rules 规则列表"""
+    if not os.path.exists(yaml_path):
+        return [], []
+    try:
+        with open(yaml_path, "r", encoding="utf-8", errors="ignore") as f:
+            lines = f.readlines()
+    except Exception:
+        return [], []
+    return _extract_mihomo_sub_data_lines(lines)
 
 def get_tailscale_status():
     """检测可选组件 Tailscale 的安装状态、服务运行状态与虚拟组网 IP"""
@@ -2088,6 +2251,8 @@ def parse_mihomo_proxies_and_groups(yaml_path):
     current_section = None
     curr_proxy = None
     curr_group = None
+    item_dash_indent = None
+    base_sub_indent = None
 
     for line in lines:
         stripped = line.strip()
@@ -2100,22 +2265,35 @@ def parse_mihomo_proxies_and_groups(yaml_path):
                 current_section = sec
                 curr_proxy = None
                 curr_group = None
+                item_dash_indent = None
+                base_sub_indent = None
                 continue
 
         if current_section == 'proxies':
-            if stripped.startswith('- '):
+            lead_spaces = len(line) - len(line.lstrip(' '))
+            if stripped.startswith('- ') and (item_dash_indent is None or lead_spaces <= item_dash_indent):
+                if item_dash_indent is None:
+                    item_dash_indent = lead_spaces
+                base_sub_indent = None
                 curr_proxy = {}
                 proxies.append(curr_proxy)
                 item_content = stripped[2:].strip()
-            else:
-                item_content = stripped
-
-            if ':' in item_content and curr_proxy is not None:
-                k, v = item_content.split(':', 1)
-                k = k.strip()
-                v = v.strip().strip("'\"")
-                if k in ('name', 'type', 'server', 'port'):
-                    curr_proxy[k] = v
+                if ':' in item_content:
+                    k, v = item_content.split(':', 1)
+                    k = k.strip()
+                    v = v.strip().strip("'\"")
+                    if k in ('name', 'type', 'server', 'port', 'udp'):
+                        curr_proxy[k] = v
+            elif curr_proxy is not None:
+                if not stripped.startswith('- '):
+                    if base_sub_indent is None or lead_spaces < base_sub_indent:
+                        base_sub_indent = lead_spaces
+                    if lead_spaces == base_sub_indent and ':' in stripped:
+                        k, v = stripped.split(':', 1)
+                        k = k.strip()
+                        v = v.strip().strip("'\"")
+                        if k in ('name', 'type', 'server', 'port', 'udp'):
+                            curr_proxy[k] = v
 
         elif current_section == 'proxy-groups':
             if stripped.startswith('- name:'):
@@ -2183,16 +2361,36 @@ def get_vpn_nodes(profile_id=None):
             delay_val = last_delay if isinstance(last_delay, int) and last_delay > 0 else None
             if n_name in proxy_map:
                 p_info = proxy_map[n_name]
+                p_meta = _format_vpn_protocol_meta(
+                    p_info.get('type', 'vless'),
+                    live_node=live_node,
+                    p_info=p_info,
+                    live_proxies=live_proxies,
+                )
                 g_nodes.append({
                     'name': p_info['name'],
-                    'type': p_info.get('type', 'vless'),
+                    'type': p_meta['type'],
+                    'udp': p_meta['udp'],
+                    'xudp': p_meta['xudp'],
+                    'udp_cap': p_meta['udp_cap'],
+                    'type_label': p_meta['type_label'],
                     'delay': delay_val,
                     'tested': bool(hist)
                 })
             else:
+                fallback_raw = 'Selector' if n_name not in ('DIRECT', 'REJECT') else n_name.capitalize()
+                p_meta = _format_vpn_protocol_meta(
+                    fallback_raw,
+                    live_node=live_node,
+                    live_proxies=live_proxies,
+                )
                 g_nodes.append({
                     'name': n_name,
-                    'type': 'Selector' if n_name not in ('DIRECT', 'REJECT') else n_name.capitalize(),
+                    'type': p_meta['type'],
+                    'udp': p_meta['udp'],
+                    'xudp': p_meta['xudp'],
+                    'udp_cap': p_meta['udp_cap'],
+                    'type_label': p_meta['type_label'],
                     'delay': delay_val,
                     'tested': bool(hist)
                 })
@@ -2208,7 +2406,19 @@ def get_vpn_nodes(profile_id=None):
         })
 
     if not groups and proxies:
-        all_nodes = [{'name': p['name'], 'type': p.get('type', 'vless'), 'delay': None, 'tested': False} for p in proxy_map.values()]
+        all_nodes = []
+        for p in proxy_map.values():
+            p_meta = _format_vpn_protocol_meta(p.get('type', 'vless'), p_info=p)
+            all_nodes.append({
+                'name': p['name'],
+                'type': p_meta['type'],
+                'udp': p_meta['udp'],
+                'xudp': p_meta['xudp'],
+                'udp_cap': p_meta['udp_cap'],
+                'type_label': p_meta['type_label'],
+                'delay': None,
+                'tested': False
+            })
         groups.append({
             'name': 'PROXY',
             'selected': all_nodes[0]['name'] if all_nodes else '',
@@ -2490,7 +2700,7 @@ def _dns_query_a_marked(hostname, dns_ip="223.5.5.5", mark=0x2D0, timeout=3.5):
     return ""
 
 
-def _fetch_url_direct_uplink(url, user_agent="ClashMeta/1.18.0 (U30Air)", timeout=15, _redirects=0):
+def _fetch_url_direct_uplink(url, user_agent=SUB_FETCH_USER_AGENT, timeout=15, _redirects=0):
     """当代理节点因改 SNI 全部失效导致系统 DNS 1.1.1.1 超时时，强制打标 SO_MARK=0x2d0 走蜂窝物理网卡直连拉取订阅"""
     if _redirects > 4:
         raise RuntimeError("Too many redirects")
@@ -2588,92 +2798,217 @@ def _fetch_url_direct_uplink(url, user_agent="ClashMeta/1.18.0 (U30Air)", timeou
     return body_bytes.decode("utf-8", errors="ignore")
 
 
-def refresh_vpn_subscription(sub_id="all"):
-    """拉取一个或多个订阅最新节点，并自动合成自适应策略组配置"""
-    subs_dir = "/etc/mu300/vpn/subscriptions"
+def load_sub_auto_refresh_state():
+    """读取订阅 24 小时自动检测更新状态。"""
+    default_state = {
+        "enabled": True,
+        "interval_hours": 24,
+        "last_check_ts": 0,
+        "last_check_at": "",
+        "last_change_ts": 0,
+        "last_change_at": "",
+        "last_source": "",
+        "changed_ids": [],
+        "unchanged_ids": [],
+        "failed_ids": [],
+        "next_check_ts": 0,
+        "next_check_at": "",
+    }
+    state_path = _vpn_sub_state_path()
+    if os.path.exists(state_path):
+        try:
+            with open(state_path, "r", encoding="utf-8", errors="ignore") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                default_state.update(data)
+        except Exception:
+            pass
+    return default_state
+
+
+def save_sub_auto_refresh_state(state):
+    """持久化订阅 24 小时自动检测更新状态。"""
+    state_path = _vpn_sub_state_path()
+    try:
+        os.makedirs(os.path.dirname(state_path), exist_ok=True)
+        _write_text_safe(state_path, json.dumps(state, ensure_ascii=False, indent=2))
+    except Exception:
+        pass
+
+
+def refresh_vpn_subscription(sub_id="all", only_if_changed=False, force=False, source="manual"):
+    """拉取全部或指定订阅最新节点，仅在实质内容变更时覆盖配置并热重载 Mihomo。"""
+    subs_dir = f"{VPN_BASE_DIR}/subscriptions"
     if not os.path.exists(subs_dir):
         return {"ok": 0, "error": "订阅目录不存在，请先添加订阅"}
 
     if isinstance(sub_id, dict):
+        only_if_changed = bool(sub_id.get("only_if_changed", only_if_changed))
+        force = bool(sub_id.get("force", force))
         sub_id = sub_id.get("id", "all")
 
-    targets = []
-    if sub_id in ("all", "mihomo", "") or not sub_id:
-        targets = [d for d in os.listdir(subs_dir) if os.path.isdir(os.path.join(subs_dir, d))]
+    sid_str = str(sub_id or "").strip()
+    if "/" in sid_str or "\\" in sid_str or ".." in sid_str:
+        return {"ok": 0, "error": "订阅标识无效"}
+
+    is_all_scope = sid_str in ("all", "mihomo", "")
+    if is_all_scope:
+        targets = sorted(d for d in os.listdir(subs_dir) if os.path.isdir(os.path.join(subs_dir, d)))
     else:
-        if os.path.isdir(os.path.join(subs_dir, str(sub_id))):
-            targets = [str(sub_id)]
+        if os.path.isdir(os.path.join(subs_dir, sid_str)):
+            targets = [sid_str]
         else:
-            targets = [d for d in os.listdir(subs_dir) if os.path.isdir(os.path.join(subs_dir, d))]
+            targets = sorted(d for d in os.listdir(subs_dir) if os.path.isdir(os.path.join(subs_dir, d)))
 
     if not targets:
         return {"ok": 0, "error": "未找到匹配的订阅"}
 
-    results = []
-    for sid in targets:
-        s_path = os.path.join(subs_dir, sid)
-        url_file = os.path.join(s_path, "url")
-        if not os.path.exists(url_file):
-            continue
-        try:
-            with open(url_file, "r", encoding="utf-8") as f:
-                url = f.read().strip()
-            if not url:
+    with VPN_SUB_REFRESH_LOCK:
+        results = []
+        changed_ids = []
+        unchanged_ids = []
+        failed_ids = []
+
+        for sid in targets:
+            s_path = os.path.join(subs_dir, sid)
+            url_file = os.path.join(s_path, "url")
+            if not os.path.exists(url_file):
                 continue
-
-            content = ""
             try:
-                ctx = ssl.create_default_context()
-                ctx.check_hostname = False
-                ctx.verify_mode = ssl.CERT_NONE
-                req = urllib.request.Request(url, headers={"User-Agent": "ClashMeta/1.18.0 (U30Air)"})
-                with urllib.request.urlopen(req, context=ctx, timeout=10) as resp:
-                    content = resp.read().decode("utf-8", errors="ignore")
-            except Exception:
-                content = _fetch_url_direct_uplink(url, timeout=15)
-
-            lines = content.splitlines(keepends=False)
-            top_keys = ('proxies:', 'proxy-groups:', 'rules:', 'dns:', 'tun:')
-            out_lines = []
-            current_top = False
-
-            for line in lines:
-                st = line.strip()
-                if not st or st.startswith('#'):
-                    out_lines.append(line + "\n")
+                with open(url_file, "r", encoding="utf-8") as f:
+                    url = f.read().strip()
+                if not url:
                     continue
 
-                if any(line.startswith(tk) for tk in top_keys):
-                    current_top = True
-                    out_lines.append(line + "\n")
-                    continue
-                elif not line.startswith(' ') and not line.startswith('\t') and ':' in line and not line.startswith('- '):
-                    current_top = False
-                    out_lines.append(line + "\n")
+                content = ""
+                try:
+                    ctx = ssl.create_default_context()
+                    ctx.check_hostname = False
+                    ctx.verify_mode = ssl.CERT_NONE
+                    req = urllib.request.Request(url, headers={"User-Agent": SUB_FETCH_USER_AGENT})
+                    with urllib.request.urlopen(req, context=ctx, timeout=10) as resp:
+                        content = resp.read().decode("utf-8", errors="ignore")
+                except Exception:
+                    content = _fetch_url_direct_uplink(url, timeout=15)
+
+                out_lines = _normalize_subscription_yaml(content)
+                parsed_proxies, _ = _extract_mihomo_sub_data_lines(out_lines)
+                if not parsed_proxies:
+                    failed_ids.append(sid)
+                    results.append({"id": sid, "ok": 0, "changed": False, "error": "订阅内容无效或无可用节点"})
                     continue
 
-                if current_top and not line.startswith('  '):
-                    out_lines.append('  ' + line + "\n")
+                new_text = "".join(out_lines)
+                prof_target_dir = f"{VPN_BASE_DIR}/profiles/{sid}"
+                cfg_target_path = f"{prof_target_dir}/config.yaml"
+                existing_exists = os.path.exists(cfg_target_path)
+                existing_text = ""
+                if existing_exists:
+                    try:
+                        with open(cfg_target_path, "r", encoding="utf-8", errors="ignore") as ef:
+                            existing_text = ef.read()
+                    except Exception:
+                        existing_text = ""
+
+                is_changed = bool(
+                    force
+                    or (not existing_exists)
+                    or (_subscription_content_fingerprint(existing_text) != _subscription_content_fingerprint(new_text))
+                )
+
+                if is_changed:
+                    os.makedirs(prof_target_dir, exist_ok=True)
+                    _write_text_safe(cfg_target_path, new_text)
+
+                    now_ts = str(int(time.time()))
+                    meta_file = os.path.join(s_path, "meta")
+                    meta_data = _read_kv_meta(meta_file)
+                    meta_data["UPDATED"] = now_ts
+                    meta_data["COUNT"] = str(len(parsed_proxies))
+                    _write_kv_meta(meta_file, meta_data)
+
+                    changed_ids.append(sid)
+                    results.append({"id": sid, "ok": 1, "changed": True, "count": len(parsed_proxies)})
                 else:
-                    out_lines.append(line + "\n")
+                    unchanged_ids.append(sid)
+                    results.append({"id": sid, "ok": 1, "changed": False, "skipped": True, "count": len(parsed_proxies)})
+            except Exception as e:
+                err_s = re.sub(r"https?://\S+", "<REDACTED_URL>", str(e))
+                failed_ids.append(sid)
+                results.append({"id": sid, "ok": 0, "changed": False, "error": err_s})
 
-            prof_target_dir = f"/etc/mu300/vpn/profiles/{sid}"
-            os.makedirs(prof_target_dir, exist_ok=True)
-            with open(os.path.join(prof_target_dir, "config.yaml"), "w", encoding="utf-8", newline="\n") as f:
-                f.writelines(out_lines)
+        any_changed = len(changed_ids) > 0
+        merged_cfg_path = f"{VPN_BASE_DIR}/profiles/mihomo/config.yaml"
+        need_init_merge = (not only_if_changed) and (not os.path.exists(merged_cfg_path))
 
-            now_ts = str(int(time.time()))
-            meta_file = os.path.join(s_path, "meta")
-            meta_data = _read_kv_meta(meta_file)
-            meta_data["UPDATED"] = now_ts
-            _write_kv_meta(meta_file, meta_data)
+        if any_changed or force or need_init_merge:
+            merge_res = build_merged_vpn_config(apply_live=True)
+        else:
+            merge_res = {"ok": 1, "skipped": True, "reason": "no_changes"}
 
-            results.append({"id": sid, "ok": 1})
-        except Exception as e:
-            results.append({"id": sid, "ok": 0, "error": str(e)})
+        state = load_sub_auto_refresh_state()
+        if is_all_scope or source == "auto":
+            now_epoch = int(time.time())
+            now_str = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now_epoch))
+            interval_hours = max(1, int(state.get("interval_hours", 24) or 24))
+            next_epoch = now_epoch + interval_hours * 3600
+            state["last_check_ts"] = now_epoch
+            state["last_check_at"] = now_str
+            if any_changed:
+                state["last_change_ts"] = now_epoch
+                state["last_change_at"] = now_str
+            state["last_source"] = source
+            state["changed_ids"] = list(changed_ids)
+            state["unchanged_ids"] = list(unchanged_ids)
+            state["failed_ids"] = list(failed_ids)
+            state["next_check_ts"] = next_epoch
+            state["next_check_at"] = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(next_epoch))
+            save_sub_auto_refresh_state(state)
 
-    merge_res = build_merged_vpn_config(apply_live=True)
-    return {"ok": 1, "results": results, "merged": merge_res}
+        any_ok = any(r.get("ok") == 1 for r in results)
+        if not any_ok:
+            err_msg = (results[0].get("error") if results else "") or "订阅更新失败"
+            return {
+                "ok": 0,
+                "error": err_msg,
+                "changed": False,
+                "changed_ids": changed_ids,
+                "unchanged_ids": unchanged_ids,
+                "failed_ids": failed_ids,
+                "results": results,
+                "merged": merge_res,
+                "auto_refresh": state,
+            }
+
+        return {
+            "ok": 1,
+            "changed": any_changed,
+            "changed_ids": changed_ids,
+            "unchanged_ids": unchanged_ids,
+            "failed_ids": failed_ids,
+            "results": results,
+            "merged": merge_res,
+            "auto_refresh": state,
+        }
+
+
+def maybe_auto_refresh_subscriptions(now_ts=None):
+    """每 24 小时检测全部订阅：仅内容有实质修改时写入并热重载，无修改保持不动。"""
+    state = load_sub_auto_refresh_state()
+    if not state.get("enabled", True):
+        return None
+    now_epoch = float(time.time() if now_ts is None else now_ts)
+    interval_sec = max(3600, int(state.get("interval_hours", 24) or 24) * 3600)
+    last_check = float(state.get("last_check_ts") or 0)
+    if (now_epoch - last_check) < interval_sec:
+        return None
+    res = refresh_vpn_subscription("all", only_if_changed=True, force=False, source="auto")
+    if isinstance(res, dict):
+        changed_ids = res.get("changed_ids") or []
+        unchanged_ids = res.get("unchanged_ids") or []
+        failed_ids = res.get("failed_ids") or []
+        print(f"[VPN AutoRefresh] ok={res.get('ok')} changed={changed_ids} unchanged={unchanged_ids} failed={failed_ids}")
+    return res
 
 def probe_vpn_group_exit_ips():
     """按需并发探测当前活动策略组各自真实的出口公网 IP 及 ISP 属性 (自适应 1~2 个主力策略组)"""
@@ -3132,6 +3467,10 @@ def start_log_guardian():
 
         while True:
             time.sleep(900)
+            try:
+                maybe_auto_refresh_subscriptions()
+            except Exception as e:
+                print(f"[VPN AutoRefresh] {e}")
             try:
                 pol = load_log_policy()
                 if not pol.get("auto_clean", True):
@@ -6028,7 +6367,13 @@ class WebUIHandler(BaseHTTPRequestHandler):
 
             if method in ("vpn.sub_refresh", "vpn.refresh_sub", "vpn.subscription.refresh"):
                 sub_id = req_data.get("id", "all")
-                self.send_json(refresh_vpn_subscription(sub_id))
+                only_if_changed = bool(req_data.get("only_if_changed", False))
+                force = bool(req_data.get("force", False))
+                self.send_json(refresh_vpn_subscription(sub_id, only_if_changed=only_if_changed, force=force, source="manual"))
+                return
+
+            if method == "vpn.sub_auto_status":
+                self.send_json({"ok": 1, "state": load_sub_auto_refresh_state()})
                 return
 
             if method == "vpn.merge":
