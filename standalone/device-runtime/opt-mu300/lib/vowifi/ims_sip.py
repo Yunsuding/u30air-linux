@@ -339,6 +339,10 @@ class ImsSipClient:
     def _pcscf_host_part(self) -> str:
         return f"[{self.pcscf_ip}]" if ":" in self.pcscf_ip else self.pcscf_ip
 
+    def _contact_uri(self) -> str:
+        user = self.impi.split("@", 1)[0] if "@" in self.impi else self.impi
+        return f"<sip:{user}@{self._host_uri_part()}:{self.local_port};transport={self.transport}>"
+
     def _open_socket(self, preferred_port: int = 0):
         af = socket.AF_INET6 if self.is_v6 else socket.AF_INET
         stype = socket.SOCK_STREAM if self.transport == "tcp" else socket.SOCK_DGRAM
@@ -347,6 +351,11 @@ class ImsSipClient:
             s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         except OSError:
             pass
+        if hasattr(socket, "SO_REUSEPORT"):
+            try:
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+            except OSError:
+                pass
         if os.name != "nt" and self.ifname:
             try:
                 s.setsockopt(socket.SOL_SOCKET, SO_BINDTODEVICE, self.ifname.encode("ascii") + b"\x00")
@@ -356,12 +365,18 @@ class ImsSipClient:
             try:
                 s.bind((self.local_ip, int(preferred_port)))
             except OSError:
+                self._log(f"警告: 无法复用 port-c={preferred_port}，回退至临时端口")
                 s.bind((self.local_ip, 0))
         else:
             s.bind((self.local_ip, 0))
         self.local_port = s.getsockname()[1]
         s.settimeout(1.0)
         if self.transport == "tcp":
+            if hasattr(socket, "TCP_MAXSEG"):
+                try:
+                    s.setsockopt(socket.IPPROTO_TCP, socket.TCP_MAXSEG, 1140)
+                except OSError:
+                    pass
             s.settimeout(8.0)
             s.connect((self.pcscf_ip, self.pcscf_port))
             s.settimeout(1.0)
@@ -417,16 +432,19 @@ class ImsSipClient:
         self._pending_txn[key] = {"event": evt, "resp": None}
         try:
             self._send_raw(pkt)
-            deadline = time.time() + timeout
+            last_tx = time.time()
+            deadline = last_tx + timeout
             while time.time() < deadline:
-                if evt.wait(0.5):
+                if evt.wait(0.25):
                     resp = self._pending_txn[key]["resp"]
                     if resp and 100 <= resp["status_code"] < 200:
                         evt.clear()
                         continue
                     return resp
-                if self.transport == "udp" and not self._stop_evt.is_set():
+                now = time.time()
+                if self.transport == "udp" and not self._stop_evt.is_set() and (now - last_tx) >= 2.0:
                     self._send_raw(pkt)
+                    last_tx = now
             raise TimeoutError(f"SIP {method} 请求超时 ({timeout:.1f}s)")
         finally:
             self._pending_txn.pop(key, None)
@@ -473,7 +491,7 @@ class ImsSipClient:
 
     def _build_register_base_headers(self, exp_val: int) -> tuple:
         ruri = f"sip:{self.ims_domain}"
-        contact = f"<sip:{self.impi}@{self._host_uri_part()}:{self.local_port};transport={self.transport}>"
+        contact = self._contact_uri()
         cparams = ';+g.3gpp.smsip;+g.3gpp.icsi-ref="urn%3Aurn-7%3A3gpp-service.ims.icsi.mmtel";+g.3gpp.accesstype="wlan1"'
         inst = self._format_sip_instance()
         if inst:
@@ -525,7 +543,14 @@ class ImsSipClient:
             if not chal["rand"] or not chal["autn"]:
                 raise RuntimeError("IMS 401 质询缺少有效的 AKA RAND/AUTN")
 
-            sec_srv = parse_security_server(resp["headers"].get("security-server") or [])
+            sec_srv_hdrs = [h.strip() for h in (resp["headers"].get("security-server") or []) if h.strip()]
+            sec_srv = parse_security_server(sec_srv_hdrs)
+            self._log(
+                f"收到 IMS {resp['status_code']} 质询 (alg={chal['algorithm']}, "
+                f"sec_srv={sec_srv.get('alg')}/{sec_srv.get('ealg')}:port-s={sec_srv.get('port_s')}, "
+                f"spi-s={sec_srv.get('spi_s')}, offers={len(sec_srv_hdrs)})"
+                if sec_srv else f"收到 IMS {resp['status_code']} 质询 (alg={chal['algorithm']}, sec_srv=none)"
+            )
             if self.ipsec_3gpp_mode == "on" and not sec_srv:
                 raise RuntimeError("IMS 服务器未返回 ipsec-3gpp Security-Server")
 
@@ -549,7 +574,7 @@ class ImsSipClient:
                     "local_ip": self.local_ip,
                     "pcscf_ip": self.pcscf_ip,
                 })
-                self._sec_verify_hdr = sec_srv["raw"]
+                self._sec_verify_hdr = ", ".join(sec_srv_hdrs) if sec_srv_hdrs else sec_srv["raw"]
                 srv_port_s = int(sec_srv.get("port_s") or 0)
                 if srv_port_s > 0 and srv_port_s != self.pcscf_port:
                     self.pcscf_port = srv_port_s
@@ -615,7 +640,7 @@ class ImsSipClient:
             ("Event", "reg"),
             ("Expires", str(self.reg_expires)),
             ("Accept", "application/reginfo+xml"),
-            ("Contact", f"<sip:{self.impi}@{self._host_uri_part()}:{self.local_port};transport={self.transport}>"),
+            ("Contact", self._contact_uri()),
         ]
         for sr in self.service_route:
             hdrs.append(("Route", sr))

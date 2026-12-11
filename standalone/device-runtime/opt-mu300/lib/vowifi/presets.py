@@ -51,7 +51,7 @@ CARRIER_PRESETS = {
         "force_natt": True,
         "ip_family": "ipv4",
         "ipsec_3gpp": "auto",
-        "sip_transport": "udp",
+        "sip_transport": "tcp",
         "dpd_interval": 120,
         "nat_keepalive": 25,
         "reg_expires": 3600,

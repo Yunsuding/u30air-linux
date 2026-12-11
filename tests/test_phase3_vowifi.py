@@ -111,6 +111,7 @@ class OpenSourcePhase3VoWiFiTests(unittest.TestCase):
         self.assertEqual(all_p["ctexcel_uk"]["epdg_host"], "epdg.epc.mnc033.mcc234.pub.3gppnetwork.org")
         self.assertEqual(presets.match_preset_by_plmn("234", "33")["id"], "ctexcel_uk")
         self.assertEqual(all_p["giffgaff_uk"]["sip_transport"], "tcp")
+        self.assertEqual(all_p["voxi_uk"]["sip_transport"], "tcp")
         self.assertEqual(sim_aka.format_cla_for_channel(7), 0x43)
         self.assertEqual(sim_aka.decode_imsi_bcd(bytes([0x08, 0x29, 0x40, 0x40, 0x21, 0x43, 0x65, 0x87, 0x09])), "204041234567890")
         self.assertTrue(sim_aka.is_blank_seed_identity("89111111111111111111", ""))
@@ -160,11 +161,21 @@ class OpenSourcePhase3VoWiFiTests(unittest.TestCase):
             self.assertIn(code, ikev2_esp.NOTIFY_NAMES)
         self.assertEqual(ikev2_esp._pack_ts_all("ipv4")[0], 2)
 
+        child_sa = ikev2_esp.build_child_sa_payload(b"\x11\x22\x33\x44", include_gcm=True)
+        last1, _, plen1, pnum1, proto1, spisz1, _ = struct.unpack("!BBHBBBB", child_sa[:8])
+        self.assertEqual((last1, pnum1, proto1, spisz1), (2, 1, 3, 4))
+        last2, _, plen2, pnum2, proto2, spisz2, _ = struct.unpack("!BBHBBBB", child_sa[plen1:plen1 + 8])
+        self.assertEqual((last2, pnum2, proto2, spisz2), (0, 2, 3, 4))
+        self.assertEqual(plen1 + plen2, len(child_sa))
+
         cli = ims_sip.ImsSipClient("10.1.0.2", "10.2.0.1", ims_domain="ims.test", impi="u@ims.test", impu="sip:u@ims.test", imei="353915101234567")
         _, b_hdrs, i_hdrs = cli._build_register_base_headers(3600)
         b_map = {k.lower(): v for k, v in b_hdrs}
         i_map = {k.lower(): v for k, v in i_hdrs}
         self.assertIn("+g.3gpp.smsip", b_map["contact"])
+        uri_part = b_map["contact"].split(">", 1)[0]
+        self.assertEqual(uri_part.count("@"), 1)
+        self.assertTrue(uri_part.startswith("<sip:u@10.1.0.2:"))
         self.assertEqual(b_map["p-access-network-info"], "IEEE-802.11")
         self.assertIn("ealg=aes-cbc", b_map["security-client"])
         self.assertIn("ealg=null", b_map["security-client"])

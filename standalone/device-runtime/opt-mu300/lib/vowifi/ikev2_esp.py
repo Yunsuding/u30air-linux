@@ -107,11 +107,15 @@ N_DEVICE_IDENTITY = 41101
 N_PCSCF_RESELECTION_SUPPORT = 41304
 
 FATAL_IKE_AUTH_NOTIFIES = (
-    N_AUTHENTICATION_FAILED,
-    N_FAILED_CP_REQUIRED,
-    N_INTERNAL_ADDRESS_FAILURE,
-    N_TS_UNACCEPTABLE,
+    N_UNSUPPORTED_CRITICAL_PAYLOAD,
+    N_INVALID_SYNTAX,
     N_NO_PROPOSAL_CHOSEN,
+    N_AUTHENTICATION_FAILED,
+    N_SINGLE_PAIR_REQUIRED,
+    N_NO_ADDITIONAL_SAS,
+    N_INTERNAL_ADDRESS_FAILURE,
+    N_FAILED_CP_REQUIRED,
+    N_TS_UNACCEPTABLE,
     N_PDN_CONNECTION_REJECTION,
     N_MAX_CONNECTION_REACHED,
     N_NON_3GPP_ACCESS_TO_EPC_NOT_ALLOWED,
@@ -205,6 +209,8 @@ NOTIFY_NAMES = {
     14: "NO_PROPOSAL_CHOSEN",
     17: "INVALID_KE_PAYLOAD",
     24: "AUTHENTICATION_FAILED",
+    34: "SINGLE_PAIR_REQUIRED",
+    35: "NO_ADDITIONAL_SAS",
     36: "INTERNAL_ADDRESS_FAILURE",
     37: "FAILED_CP_REQUIRED",
     38: "TS_UNACCEPTABLE",
@@ -355,7 +361,7 @@ def build_child_sa_payload(spi_bytes: bytes, include_gcm: bool = True) -> bytes:
     """Build Child SA proposal for ESP (AES-CBC / AES-GCM, ESN=0)."""
     def _mk(pnum, last_p, trs):
         tr_bytes = b"".join(pack_transform(i == len(trs) - 1, tt, tid, kb) for i, (tt, tid, kb) in enumerate(trs))
-        return struct.pack("!BBHBBBB", 0 if last_p else 2, 0, 8 + len(tr_bytes), pnum, 3, len(spi_bytes), len(trs)) + spi_bytes + tr_bytes
+        return struct.pack("!BBHBBBB", 0 if last_p else 2, 0, 8 + len(spi_bytes) + len(tr_bytes), pnum, 3, len(spi_bytes), len(trs)) + spi_bytes + tr_bytes
 
     cbc_tr = [
         (TT_ENCR, ENCR_AES_CBC, 256),
@@ -1187,12 +1193,16 @@ class GmEspSa:
         self.port_c = int(port_c or 0)
         self.port_s = int(port_s or 0)
         self.seq_out = 0
+        self.tx_count = 0
+        self.rx_count = 0
 
     def _matches_outbound(self, ip_pkt: bytes) -> tuple:
         if not ip_pkt:
             return False, None
         ver = (ip_pkt[0] >> 4) & 0x0F
         if ver == 4 and len(ip_pkt) >= 24:
+            if (struct.unpack("!H", ip_pkt[6:8])[0] & 0x1FFF) != 0:
+                return False, None
             ihl = (ip_pkt[0] & 0x0F) * 4
             proto = ip_pkt[9]
             if proto not in (6, 17) or len(ip_pkt) < ihl + 4:
@@ -1230,6 +1240,7 @@ class GmEspSa:
             return ip_pkt
         ver, hdr_len, proto, _sp, _dp = meta
         self.seq_out += 1
+        self.tx_count += 1
         esp_hdr = struct.pack("!II", self.spi_s, self.seq_out)
         l4_payload = ip_pkt[hdr_len:]
 
@@ -1300,6 +1311,7 @@ class GmEspSa:
         if pad_len + 2 > len(plain):
             raise ValueError("Invalid Gm ESP padding")
         l4_payload = plain[: len(plain) - 2 - pad_len]
+        self.rx_count += 1
 
         if ver == 4:
             ip_hdr = bytearray(ip_pkt[:hdr_len])
@@ -1588,12 +1600,14 @@ class SwuIkeClient:
             for pt, _fl, bd in pls:
                 pmap.setdefault(pt, []).append(bd)
 
+            rx_notifies = []
             if PL_N in pmap:
                 for nbd in pmap[PL_N]:
                     if len(nbd) >= 4:
                         spi_sz = nbd[1]
                         ntype = struct.unpack("!H", nbd[2:4])[0]
                         ndata = nbd[4 + spi_sz:]
+                        rx_notifies.append((ntype, NOTIFY_NAMES.get(ntype, str(ntype)), ndata.hex()))
                         if ntype in FATAL_IKE_AUTH_NOTIFIES:
                             raise RuntimeError(f"IKE_AUTH 被拒绝: {NOTIFY_NAMES.get(ntype, ntype)} ({ntype})")
                         if ntype == N_DEVICE_IDENTITY:
@@ -1615,7 +1629,7 @@ class SwuIkeClient:
             if PL_EAP not in pmap:
                 # Final IKE_AUTH completion
                 if not msk_auth_rx_body or not child_sa_cfg:
-                    raise RuntimeError("IKE_AUTH 未返回对端 Shared-Key AUTH 或 Child SA")
+                    raise RuntimeError(f"IKE_AUTH 未返回对端 Shared-Key AUTH 或 Child SA (payloads={sorted(pmap.keys())}, notifies={rx_notifies})")
                 break
 
             eap_pkt = pmap[PL_EAP][0]
@@ -1629,10 +1643,10 @@ class SwuIkeClient:
                 # Verify responder Shared-Key AUTH (if already attached) & send initiator AUTH
                 # Responder signed octets: RealMessage2 || Ni || PRF(SK_pr, IDr')
                 if msk_auth_rx_body and idr_rx_body:
-                    _verify_ike_auth(self.sa_cfg["prf"], self.keys["sk_pr"], msk[:32], init_rep_raw, nonce_i, idr_rx_body, msk_auth_rx_body)
+                    _verify_ike_auth(self.sa_cfg["prf"], self.keys["sk_pr"], msk, init_rep_raw, nonce_i, idr_rx_body, msk_auth_rx_body)
                     resp_auth_verified = True
                 self.msg_id += 1
-                init_auth = _compute_ike_auth(self.sa_cfg["prf"], self.keys["sk_pi"], msk[:32], init_req_raw, init_rep["nonce"], idi_body)
+                init_auth = _compute_ike_auth(self.sa_cfg["prf"], self.keys["sk_pi"], msk, init_req_raw, init_rep["nonce"], idi_body)
                 out_items = [(PL_AUTH, init_auth)]
                 _maybe_append_dev_id(out_items)
                 fp, inner_plain = pack_payload_chain(out_items)
@@ -1656,7 +1670,7 @@ class SwuIkeClient:
         if not resp_auth_verified:
             if not msk or not idr_rx_body or not msk_auth_rx_body:
                 raise RuntimeError("IKE_AUTH 缺少服务端 Shared-Key AUTH 或 IDr 认证载荷")
-            _verify_ike_auth(self.sa_cfg["prf"], self.keys["sk_pr"], msk[:32], init_rep_raw, nonce_i, idr_rx_body, msk_auth_rx_body)
+            _verify_ike_auth(self.sa_cfg["prf"], self.keys["sk_pr"], msk, init_rep_raw, nonce_i, idr_rx_body, msk_auth_rx_body)
 
         # Derive Child SA KEYMAT: KEYMAT = prf+(SK_d, Ni | Nr)
         c_encr = child_sa_cfg["encr"]

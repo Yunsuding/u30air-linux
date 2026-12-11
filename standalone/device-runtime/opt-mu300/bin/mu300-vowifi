@@ -976,7 +976,10 @@ class VowifiDaemon:
                                         pkt = self.tun.read_packet()
                                         if pkt and self.ike and self.ike.esp_out:
                                             if self.gm_sa:
+                                                prev_tx = self.gm_sa.tx_count
                                                 pkt = self.gm_sa.wrap_ip_packet(pkt)
+                                                if prev_tx == 0 and self.gm_sa.tx_count == 1:
+                                                    self.log(f"已发出首包内层 Gm ESP ({len(pkt)}B, spi_s={self.gm_sa.spi_s}, port_s={self.gm_sa.port_s})")
                                             esp_pkt = self.ike.esp_out.encrypt(pkt)
                                             self.ike.transport.sendto(esp_pkt, (self.ike.epdg_ip, self.ike.active_port))
                                     elif key.data == "udp":
@@ -994,7 +997,10 @@ class VowifiDaemon:
                                             else:
                                                 inner, _nh = self.ike.esp_in.decrypt(raw)
                                                 if self.gm_sa:
+                                                    prev_rx = self.gm_sa.rx_count
                                                     inner = self.gm_sa.unwrap_ip_packet(inner)
+                                                    if prev_rx == 0 and self.gm_sa.rx_count == 1:
+                                                        self.log(f"已解密首包入站 Gm ESP ({len(inner)}B)")
                                                 self.tun.write_packet(inner)
                                 now = time.time()
                                 if now - last_nat >= nat_iv:
@@ -1015,6 +1021,7 @@ class VowifiDaemon:
                                     if self.sip and self.sip.registered:
                                         self.sip.maybe_reregister()
                         except Exception as exc:
+                            self.log(f"ESP/Gm 数据泵异常: {exc}", level="error")
                             pump_err.append(exc)
                         finally:
                             sel.close()
