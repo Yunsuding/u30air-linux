@@ -4725,7 +4725,9 @@ def save_sim_card_profile(req_data):
     if "nickname" in req_data:
         cur["nickname"] = str(req_data.get("nickname") or "").strip()[:40]
     if "phone" in req_data:
-        cur["phone"] = re.sub(r"[^0-9+\- ]", "", str(req_data.get("phone") or ""))[:24]
+        raw_ph = str(req_data.get("phone") or "").strip()
+        cur["phone"] = re.sub(r"[^0-9+\- ]", "", raw_ph).strip()[:24]
+        cur["phone_source"] = "manual" if cur["phone"] else ""
     if "carrier_custom" in req_data:
         cur["carrier_custom"] = str(req_data.get("carrier_custom") or "").strip()[:32]
     if "notes" in req_data:
@@ -4818,6 +4820,186 @@ def get_sim_switch_status():
         fl["remaining_s"] = 0
     return {"ok": 1, "active_slot": get_active_sim_slot_idx() + 1, "switch": sw, "flash": fl}
 
+def _clean_msisdn_str(val):
+    s = re.sub(r"[^0-9+]", "", str(val or "").strip())
+    if not s:
+        return ""
+    if "+" in s:
+        s = ("+" if s.startswith("+") else "") + s.replace("+", "")
+    if len(re.sub(r"[^0-9]", "", s)) < 5:
+        return ""
+    return s[:24]
+
+
+def _get_live_vowifi_identity(mod=None):
+    try:
+        v_mod = mod or _get_vowifi_module()
+        if v_mod is None:
+            return "", "", "", ""
+        st_wrap = v_mod.get_status() or {}
+        st = st_wrap.get("status") if isinstance(st_wrap.get("status"), dict) else st_wrap
+        return (
+            _clean_msisdn_str(st.get("msisdn") or ""),
+            str(st.get("iccid_masked") or "").strip(),
+            str(st.get("carrier") or "").strip(),
+            str(st.get("state") or "").strip(),
+        )
+    except Exception:
+        return "", "", "", ""
+
+
+def _sync_vowifi_msisdn_to_cards_db(msisdn, iccid_masked="", iccid=""):
+    phone = _clean_msisdn_str(msisdn)
+    im_target = str(iccid_masked or "").strip()
+    if not phone:
+        return False
+
+    target_iccid = re.sub(r"[^0-9A-Fa-f]", "", str(iccid or "")).upper()
+    db = load_sim_cards_db()
+    cards = db.get("cards") if isinstance(db.get("cards"), dict) else {}
+
+    if len(target_iccid) < 15 and im_target:
+        for k in cards:
+            kc = re.sub(r"[^0-9A-Fa-f]", "", str(k or "")).upper()
+            if len(kc) >= 15 and mask_iccid(kc) == im_target:
+                target_iccid = kc
+                break
+
+    if len(target_iccid) < 15 and im_target:
+        for s_idx in (2, 1):
+            ov = (EUICC_OVERVIEW_CACHE.get(s_idx) or {}).get("data") or {}
+            for p in (ov.get("profiles") or []):
+                if str(p.get("iccid_masked") or "").strip() == im_target and p.get("iccid"):
+                    kc = re.sub(r"[^0-9A-Fa-f]", "", str(p.get("iccid") or "")).upper()
+                    if len(kc) >= 15:
+                        target_iccid = kc
+                        break
+            if len(target_iccid) >= 15:
+                break
+
+    if len(target_iccid) < 15 and im_target:
+        slot_cache = load_sim_slot_cache()
+        for rec in slot_cache.values():
+            if isinstance(rec, dict) and rec.get("iccid"):
+                kc = re.sub(r"[^0-9A-Fa-f]", "", str(rec.get("iccid") or "")).upper()
+                if len(kc) >= 15 and mask_iccid(kc) == im_target:
+                    target_iccid = kc
+                    break
+
+    if len(target_iccid) < 15:
+        return False
+
+    cur = dict(cards.get(target_iccid) or {})
+    if cur.get("phone") and cur.get("phone_source") == "manual":
+        return False
+    if cur.get("phone") == phone and cur.get("phone_source") == "ims":
+        return False
+    cur["phone"] = phone
+    cur["phone_source"] = "ims"
+    cur["updated_at"] = int(time.time())
+    cards[target_iccid] = cur
+    db["cards"] = cards
+    save_sim_cards_db(db)
+    return True
+
+
+def _collect_card_phones(mod=None):
+    phones = {}
+    suffix_owner = {}
+
+    def _bind(iccid_raw, im_raw, ph_raw, overwrite=False):
+        ph = _clean_msisdn_str(ph_raw)
+        if not ph:
+            return
+        ic = re.sub(r"[^0-9A-Fa-f]", "", str(iccid_raw or "")).upper()
+        im = str(im_raw or (mask_iccid(ic) if len(ic) >= 8 else "")).strip()
+        if ic and (overwrite or not phones.get(ic)):
+            phones[ic] = ph
+        if im and (overwrite or not phones.get(im)):
+            phones[im] = ph
+        suf_src = ic or re.sub(r"[^0-9A-Fa-f]", "", im).upper()
+        suf = suf_src[-4:] if len(suf_src) >= 4 else ""
+        owner = im or ic
+        if suf:
+            prev = suffix_owner.get(suf)
+            if prev is None:
+                suffix_owner[suf] = owner
+                phones[suf] = ph
+            elif prev == owner:
+                if overwrite or not phones.get(suf):
+                    phones[suf] = ph
+            elif phones.get(suf) != ph:
+                suffix_owner[suf] = "__COLLIDE__"
+                phones[suf] = None
+
+    db_cards = (load_sim_cards_db().get("cards") or {})
+    for k_id, rec in db_cards.items():
+        if isinstance(rec, dict) and rec.get("phone") and rec.get("phone_source") != "manual":
+            _bind(rec.get("iccid") or k_id, "", rec.get("phone"), overwrite=False)
+
+    live_msisdn, live_im, _, _ = _get_live_vowifi_identity(mod)
+    if live_msisdn:
+        _sync_vowifi_msisdn_to_cards_db(live_msisdn, iccid_masked=live_im)
+        if live_im:
+            _bind("", live_im, live_msisdn, overwrite=True)
+
+    for k_id, rec in db_cards.items():
+        if isinstance(rec, dict) and rec.get("phone") and rec.get("phone_source") == "manual":
+            _bind(rec.get("iccid") or k_id, "", rec.get("phone"), overwrite=True)
+
+    return {k: v for k, v in phones.items() if v}
+
+
+def _lookup_card_phone(phones_map, iccid="", iccid_masked=""):
+    if not isinstance(phones_map, dict):
+        return ""
+    ic = re.sub(r"[^0-9A-Fa-f]", "", str(iccid or "")).upper()
+    im = str(iccid_masked or "").strip()
+    for key in (ic, im):
+        if key and phones_map.get(key):
+            return str(phones_map[key])
+    suf_src = ic or re.sub(r"[^0-9A-Fa-f]", "", im).upper()
+    if len(suf_src) >= 4 and phones_map.get(suf_src[-4:]):
+        return str(phones_map[suf_src[-4:]])
+    return ""
+
+
+def _enrich_euicc_overview_phones(res):
+    if not isinstance(res, dict) or not res.get("ok"):
+        return res
+    out = dict(res)
+    live_msisdn, live_im, _, _ = _get_live_vowifi_identity()
+    profiles_raw = res.get("profiles") or []
+    if live_msisdn and live_im:
+        for p in profiles_raw:
+            if isinstance(p, dict) and str(p.get("iccid_masked") or "").strip() == live_im and p.get("iccid"):
+                _sync_vowifi_msisdn_to_cards_db(live_msisdn, iccid_masked=live_im, iccid=p.get("iccid", ""))
+                break
+    phones = _collect_card_phones()
+    labels = _collect_card_labels(_get_vowifi_module())
+    new_profiles = []
+    for p in profiles_raw:
+        if not isinstance(p, dict):
+            continue
+        pc = dict(p)
+        ph = _lookup_card_phone(phones, iccid=pc.get("iccid", ""), iccid_masked=pc.get("iccid_masked", ""))
+        pc["phone"] = ph
+        pc["msisdn"] = ph
+        new_profiles.append(pc)
+    out["profiles"] = new_profiles
+    new_notifs = []
+    for n in (res.get("notifications") or []):
+        if not isinstance(n, dict):
+            continue
+        nc = dict(n)
+        im = str(nc.get("iccid_masked") or "").strip()
+        nc["phone"] = _lookup_card_phone(phones, iccid_masked=im)
+        nc["card_label"] = str(labels.get(im) or "").strip()
+        new_notifs.append(nc)
+    out["notifications"] = new_notifs
+    return out
+
+
 def get_sim_overview(refresh_active=False):
     """汇总双卡控制中心全量视图：热备状态、双卡触点/ICCID/eUICC、独立流量账本、APN、射频与 VoLTE/VoNR"""
     sim_res = run_mu300_api("sim.get")
@@ -4840,6 +5022,8 @@ def get_sim_overview(refresh_active=False):
         sync_iccid_traffic_ledger(active_cached["iccid"], active_idx)
 
     cards_db = load_sim_cards_db().get("cards", {})
+    phones_map = _collect_card_phones()
+    live_msisdn, _, _, _ = _get_live_vowifi_identity()
     radio_enabled_arr = radio_info.get("enabled") if isinstance(radio_info.get("enabled"), list) and len(radio_info.get("enabled")) >= 2 else [True, True]
     voice_slots = voice_info.get("slots") if isinstance(voice_info.get("slots"), list) else []
 
@@ -4876,7 +5060,7 @@ def get_sim_overview(refresh_active=False):
             "vonr": bool(v_obj.get("vonr", False)),
             "profile": {
                 "nickname": prof.get("nickname", ""),
-                "phone": prof.get("phone", ""),
+                "phone": prof.get("phone") or _lookup_card_phone(phones_map, iccid=iccid, iccid_masked=mask_iccid(iccid)) or (live_msisdn if s_num == 2 and c_rec.get("is_euicc") else ""),
                 "carrier_custom": prof.get("carrier_custom", ""),
                 "notes": prof.get("notes", ""),
                 "reset_day": int(prof.get("reset_day", 1) or 1),
@@ -5362,17 +5546,34 @@ def dispatch_comm_push(title, body, category="sms", otp_code="", meta=None, forc
         if chats:
             tg_base = _normalize_tg_api_base(cfg.get("tg_api_base"))[0] or "https://api.telegram.org"
             tg_u = f"{tg_base}/bot{tg_tok}/sendMessage"
-            tg_text = f"📡 {title}\n\n{body}" + (f"\n\n🔑 验证码: {otp_code}" if otp_code else "")
+            plain_text = f"📡 {title}\n\n{body}" + (f"\n\n🔑 验证码: {otp_code}" if otp_code else "")
+            bot_mod = _get_vowifi_helper("vowifi.tg_bot")
+            use_html = bool(bot_mod and hasattr(bot_mod, "format_push_message_html"))
+            tg_text = bot_mod.format_push_message_html(title, body, category=category, otp_code=otp_code, meta=meta) if use_html else plain_text
             ok_cnt = 0
             last_det = ""
             for cid in chats:
+                payload = {"chat_id": cid, "text": tg_text}
+                if use_html:
+                    payload["parse_mode"] = "HTML"
+                    payload["disable_web_page_preview"] = True
                 try:
-                    code, _ = _post_json_url(tg_u, {"chat_id": cid, "text": tg_text}, timeout=8)
+                    code, _ = _post_json_url(tg_u, payload, timeout=8)
                     if 200 <= code < 300:
                         ok_cnt += 1
                     last_det = f"HTTP {code}"
                 except Exception as e:
-                    last_det = str(e).replace(tg_tok, "<TOKEN>")[:80]
+                    err_txt = str(e)
+                    if use_html and ("400" in err_txt or "parse entities" in err_txt.lower()):
+                        try:
+                            code2, _ = _post_json_url(tg_u, {"chat_id": cid, "text": plain_text}, timeout=8)
+                            if 200 <= code2 < 300:
+                                ok_cnt += 1
+                            last_det = f"HTTP {code2}"
+                            continue
+                        except Exception as e2:
+                            err_txt = str(e2)
+                    last_det = err_txt.replace(tg_tok, "<TOKEN>")[:80]
             if len(chats) == 1:
                 results.append(("Telegram", ok_cnt == 1, last_det))
             else:
@@ -6781,7 +6982,7 @@ def get_euicc_overview_cached(slot=2, force=False):
     if not force:
         cached = EUICC_OVERVIEW_CACHE[s_num]
         if cached["data"] and (now - cached["time"] < 20.0):
-            out = dict(cached["data"])
+            out = _enrich_euicc_overview_phones(dict(cached["data"]))
             out["download"] = get_euicc_download_status()["download"]
             return out
 
@@ -6829,6 +7030,8 @@ def get_euicc_overview_cached(slot=2, force=False):
             slot_cache[str(s_num - 1)] = c_rec
             save_sim_slot_cache(slot_cache)
     if isinstance(res, dict):
+        if res.get("ok"):
+            res = _enrich_euicc_overview_phones(res)
         res["download"] = get_euicc_download_status()["download"]
     return res
 
@@ -7015,6 +7218,27 @@ def handle_euicc_api(method, req_data):
     if method == "euicc.download":
         return start_euicc_download_job(req_data)
 
+    if method == "euicc.set_phone":
+        ph_res = save_sim_card_profile({
+            "iccid": req_data.get("iccid", ""),
+            "phone": req_data.get("phone", ""),
+            "slot": s_num,
+        })
+        if not ph_res.get("ok"):
+            return ph_res
+        _invalidate_euicc_cache(s_num)
+        ov = get_euicc_overview_cached(slot=s_num, force=False)
+        clean_id = re.sub(r"[^0-9A-Fa-f]", "", str(req_data.get("iccid") or "")).upper()
+        saved_ph = str(((load_sim_cards_db().get("cards") or {}).get(clean_id) or {}).get("phone") or "") if clean_id else ""
+        if not saved_ph and clean_id:
+            saved_ph = _lookup_card_phone(_collect_card_phones(), iccid=clean_id)
+        return {
+            "ok": 1,
+            "phone": saved_ph,
+            "msg": f"已保存卡片号码: {saved_ph}" if saved_ph else "已清除手动录入的卡片号码",
+            "overview": ov,
+        }
+
     if EUICC_DOWNLOAD_STATE.get("running"):
         return {"ok": 0, "error": "当前正在下载写入新 eSIM，请等待写卡完成后再执行其他操作"}
 
@@ -7035,7 +7259,7 @@ def handle_euicc_api(method, req_data):
             if res.get("ok"):
                 probe_sim_slot(s_num, power_sim=True, check_euicc=True)
                 _invalidate_cellular_caches()
-                res["overview"] = mod.get_full_euicc_overview(slot=s_num)
+                res["overview"] = _enrich_euicc_overview_phones(mod.get_full_euicc_overview(slot=s_num))
                 if res["overview"].get("ok"):
                     EUICC_OVERVIEW_CACHE[s_num] = {"time": time.time(), "data": dict(res["overview"])}
             if vowifi_quiesced and isinstance(res, dict):
@@ -7055,7 +7279,7 @@ def handle_euicc_api(method, req_data):
             if res.get("ok"):
                 probe_sim_slot(s_num, power_sim=True, check_euicc=True)
                 _invalidate_cellular_caches()
-                res["overview"] = mod.get_full_euicc_overview(slot=s_num)
+                res["overview"] = _enrich_euicc_overview_phones(mod.get_full_euicc_overview(slot=s_num))
                 if res["overview"].get("ok"):
                     EUICC_OVERVIEW_CACHE[s_num] = {"time": time.time(), "data": dict(res["overview"])}
             if vowifi_quiesced and isinstance(res, dict):
@@ -7098,7 +7322,7 @@ def handle_euicc_api(method, req_data):
             _invalidate_euicc_cache(s_num)
             if res.get("ok"):
                 probe_sim_slot(s_num, power_sim=True, check_euicc=True)
-                res["overview"] = mod.get_full_euicc_overview(slot=s_num)
+                res["overview"] = _enrich_euicc_overview_phones(mod.get_full_euicc_overview(slot=s_num))
                 if res["overview"].get("ok"):
                     EUICC_OVERVIEW_CACHE[s_num] = {"time": time.time(), "data": dict(res["overview"])}
             if vowifi_quiesced and isinstance(res, dict):
@@ -7109,7 +7333,7 @@ def handle_euicc_api(method, req_data):
             res = mod.set_profile_nickname(s_num, req_data.get("iccid", ""), req_data.get("nickname", ""))
             _invalidate_euicc_cache(s_num)
             if res.get("ok"):
-                res["overview"] = mod.get_full_euicc_overview(slot=s_num)
+                res["overview"] = _enrich_euicc_overview_phones(mod.get_full_euicc_overview(slot=s_num))
                 if res["overview"].get("ok"):
                     EUICC_OVERVIEW_CACHE[s_num] = {"time": time.time(), "data": dict(res["overview"])}
             return res
@@ -7250,7 +7474,7 @@ def _sync_tg_bot_worker():
                 control_vowifi_cb=lambda act: handle_vowifi_api("vowifi.status" if act == "status" else f"vowifi.{act}", {}),
                 list_esim_cb=lambda: get_euicc_overview_cached(slot=2),
                 enable_esim_cb=lambda iccid, aid="": handle_euicc_api("euicc.enable", {"slot": 2, "iccid": iccid, "isdp_aid": aid}),
-                list_keepalive_cb=lambda: (_get_vowifi_helper("vowifi.sms_store").list_keepalive() if _get_vowifi_helper("vowifi.sms_store") else []),
+                list_keepalive_cb=_list_keepalive_enriched,
             )
         _TG_BOT_WORKER.sync_state()
 
@@ -7284,11 +7508,11 @@ def _collect_card_labels(mod):
         iccid_clean = re.sub(r"[^0-9A-Fa-f]", "", str(p.get("iccid") or "")).upper()
         if len(iccid_clean) >= 4:
             labels[iccid_clean[-4:]] = lbl
-    for rec in ((load_sim_cards_db().get("cards") or {}).values()):
+    for k_id, rec in ((load_sim_cards_db().get("cards") or {}).items()):
         if not isinstance(rec, dict):
             continue
         lbl = str(rec.get("nickname") or rec.get("operator") or "").strip()
-        iccid_raw = str(rec.get("iccid") or "").strip()
+        iccid_raw = str(rec.get("iccid") or k_id or "").strip()
         if lbl and iccid_raw:
             labels[mask_iccid(iccid_raw)] = lbl
             iccid_clean = re.sub(r"[^0-9A-Fa-f]", "", iccid_raw).upper()
@@ -7347,6 +7571,7 @@ def _build_unified_inbox(mod, req_data):
                 cellular_ok = False
 
     labels = _collect_card_labels(mod)
+    phones = _collect_card_phones(mod)
     grouped = store_mod.merge_and_group_threads(
         vowifi_msgs,
         cellular_msgs=cellular_msgs,
@@ -7356,6 +7581,18 @@ def _build_unified_inbox(mod, req_data):
         query=str(req_data.get("query") or ""),
         kind=str(req_data.get("kind") or "all"),
     )
+    for obj in (grouped.get("items") or []):
+        if isinstance(obj, dict):
+            obj["card_phone"] = _lookup_card_phone(phones, iccid_masked=obj.get("iccid_masked", ""))
+    for obj in (grouped.get("threads") or []):
+        if isinstance(obj, dict):
+            obj["card_phone"] = _lookup_card_phone(phones, iccid_masked=obj.get("iccid_masked", ""))
+            for sub_m in (obj.get("messages") or []):
+                if isinstance(sub_m, dict) and not sub_m.get("card_phone"):
+                    sub_m["card_phone"] = obj["card_phone"]
+    for obj in (grouped.get("cards") or []):
+        if isinstance(obj, dict):
+            obj["card_phone"] = _lookup_card_phone(phones, iccid_masked=obj.get("iccid_masked", ""))
     grouped["cellular_ok"] = cellular_ok
     grouped["messages"] = grouped["items"][: max(1, int(req_data.get("limit") or 100))]
     return grouped
@@ -7367,6 +7604,19 @@ def _systemctl_flag(args):
         return proc.returncode == 0
     except Exception:
         return False
+
+
+def _list_keepalive_enriched():
+    store_mod = _get_vowifi_helper("vowifi.sms_store")
+    if store_mod is None:
+        return []
+    phones = _collect_card_phones()
+    out = []
+    for it in (store_mod.list_keepalive() or []):
+        row = dict(it)
+        row["phone"] = _lookup_card_phone(phones, iccid_masked=row.get("iccid_masked", ""))
+        out.append(row)
+    return out
 
 
 def _drain_vowifi_push_events():
@@ -7391,6 +7641,10 @@ def _drain_vowifi_push_events():
     if not lines:
         return
     p_cfg = load_comm_push_conf()
+    mod = _get_vowifi_module()
+    phones = _collect_card_phones(mod)
+    labels = _collect_card_labels(mod) if mod else {"slot:1": "SIM 1", "slot:2": "SIM 2"}
+    live_msisdn, live_im, live_carrier, _ = _get_live_vowifi_identity(mod)
     for ln in lines:
         try:
             ev = json.loads(ln)
@@ -7407,13 +7661,41 @@ def _drain_vowifi_push_events():
             continue
         if cat == "call" and not p_cfg.get("push_calls", True):
             continue
-        dispatch_comm_push(title, body, category=cat, otp_code=otp, meta=ev)
+        ev_meta = dict(ev)
+        ev_im = str(ev_meta.get("iccid_masked") or "").strip()
+        if not ev_im and int(ev_meta.get("slot") or 0) == 2 and live_im:
+            ev_im = live_im
+        ev_ph = _lookup_card_phone(phones, iccid_masked=ev_im) or (live_msisdn if int(ev_meta.get("slot") or 0) in (0, 2) else "")
+        ev_lbl = str(labels.get(ev_im) or labels.get(f"slot:{ev_meta.get('slot', 2)}") or live_carrier or "").strip()
+        if ev_ph and not ev_meta.get("card_phone"):
+            ev_meta["card_phone"] = ev_ph
+        if ev_lbl and not ev_meta.get("card_label"):
+            ev_meta["card_label"] = ev_lbl
+        dispatch_comm_push(title, body, category=cat, otp_code=otp, meta=ev_meta)
 
 
 def _get_vowifi_full_status(mod):
     res = mod.get_status()
     res["service_active"] = _systemctl_flag(["is-active", "--quiet"])
     res["service_enabled"] = _systemctl_flag(["is-enabled", "--quiet"])
+    st = res.get("status") if isinstance(res.get("status"), dict) else {}
+    if st.get("msisdn"):
+        _sync_vowifi_msisdn_to_cards_db(st.get("msisdn"), iccid_masked=st.get("iccid_masked") or "")
+    cfg = res.get("config")
+    if isinstance(cfg, dict) and isinstance(cfg.get("card_policies"), dict) and cfg["card_policies"]:
+        phones = _collect_card_phones(mod)
+        pol_out = {}
+        for disp_k, pol in cfg["card_policies"].items():
+            if isinstance(pol, dict):
+                p_copy = dict(pol)
+                im_part = disp_k.split("#", 1)[0]
+                ph = _lookup_card_phone(phones, iccid_masked=im_part) or str(p_copy.get("phone") or "")
+                if ph:
+                    p_copy["phone"] = ph
+                pol_out[disp_k] = p_copy
+            else:
+                pol_out[disp_k] = pol
+        cfg["card_policies"] = pol_out
     with VOWIFI_PROBE_LOCK:
         res["probe"] = dict(VOWIFI_PROBE_STATE)
     return res
@@ -7627,8 +7909,7 @@ def handle_vowifi_api(method, req_data):
             return {"ok": 0, "error": str(exc)}
 
     if method == "vowifi.keepalive_list":
-        store_mod = _get_vowifi_helper("vowifi.sms_store")
-        return {"ok": 1, "items": store_mod.list_keepalive() if store_mod else []}
+        return {"ok": 1, "items": _list_keepalive_enriched()}
 
     if method == "vowifi.keepalive_set":
         store_mod = _get_vowifi_helper("vowifi.sms_store")
@@ -7643,7 +7924,7 @@ def handle_vowifi_api(method, req_data):
                 note=str(req_data.get("note") or ""),
                 enabled=bool(req_data.get("enabled", True)),
             )
-            return {"ok": 1, "items": store_mod.list_keepalive(), "msg": "保号周期提醒已保存"}
+            return {"ok": 1, "items": _list_keepalive_enriched(), "msg": "保号周期提醒已保存"}
         except Exception as exc:
             return {"ok": 0, "error": str(exc)}
 
@@ -7655,7 +7936,7 @@ def handle_vowifi_api(method, req_data):
         ok_t = store_mod.touch_keepalive(ident, activity_date=str(req_data.get("last_activity") or ""), note=str(req_data.get("note") or ""))
         if not ok_t:
             return {"ok": 0, "error": "请先为该卡设置保号周期"}
-        return {"ok": 1, "items": store_mod.list_keepalive(), "msg": "已更新最近保号活跃日期"}
+        return {"ok": 1, "items": _list_keepalive_enriched(), "msg": "已更新最近保号活跃日期"}
 
     if method == "vowifi.bot_status":
         return {"ok": 1, "bot": _get_tg_bot_worker_state()}

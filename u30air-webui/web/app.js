@@ -2433,7 +2433,7 @@ function renderSimSlotCards(ov) {
               <div class="text-[11px] text-slate-400 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
                 <span class="text-cyan-300 font-medium">${escapeHtml(carrierStr)}</span>
                 <span class="font-mono text-slate-500">接口: ${escapeHtml(s.iface)}</span>
-                ${prof.phone ? `<span class="font-mono text-emerald-300">号码: ${escapeHtml(prof.phone)}</span>` : ''}
+                ${prof.phone ? `<button onclick="copyText('${escapeJs(prof.phone)}')" class="px-1.5 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/35 font-mono transition" title="点击复制号码">📞 ${escapeHtml(prof.phone)} 📋</button>` : ''}
               </div>
               ${prof.notes ? `<div class="text-[11px] text-slate-400 mt-1">📝 ${escapeHtml(prof.notes)}</div>` : ''}
             </div>
@@ -2976,7 +2976,8 @@ async function loadTrafficStats() {
     const badgeEl = document.getElementById('traffic-active-sim-badge');
     if (badgeEl && activeSlotObj) {
       const nick = (activeSlotObj.profile && activeSlotObj.profile.nickname) || `SIM ${activeSlotObj.slot}`;
-      badgeEl.innerText = `当前账本绑定: ${nick} · ${activeSlotObj.iccid_masked || 'ICCID未读'} (${activeSlotObj.iface})`;
+      const simId = (activeSlotObj.profile && activeSlotObj.profile.phone) || activeSlotObj.iccid_masked || 'ICCID未读';
+      badgeEl.innerText = `当前账本绑定: ${nick} · ${simId} (${activeSlotObj.iface})`;
     }
   }
 
@@ -4646,15 +4647,24 @@ async function loadSimKeepalive(reRenderOverview = false) {
   }
 }
 
-let keepaliveModalTarget = { iccid: '', title: '', iccidMasked: '' };
+let keepaliveModalTarget = { iccid: '', title: '', iccidMasked: '', phone: '' };
 
-function openKeepaliveModal(iccid, title, iccidMasked) {
+function openKeepaliveModal(iccid, title, iccidMasked, phone = '') {
+  const cur = vowifiKeepaliveMap[iccidMasked] || {};
+  const profList = (esimOverviewCache && Array.isArray(esimOverviewCache.profiles)) ? esimOverviewCache.profiles : [];
+  const tail = (iccidMasked || iccid || '').slice(-4);
+  const matchedProf = profList.find(p => (
+    (iccid && p.iccid === iccid)
+    || (iccidMasked && p.iccid_masked === iccidMasked)
+    || (tail && p.iccid_masked && p.iccid_masked.endsWith(tail))
+  ));
+  const resolvedPhone = String(phone || cur.phone || (matchedProf && matchedProf.phone) || '').trim();
   keepaliveModalTarget = {
     iccid: iccid || iccidMasked || '',
     title: title || 'eSIM 号码',
     iccidMasked: iccidMasked || iccid || '',
+    phone: resolvedPhone,
   };
-  const cur = vowifiKeepaliveMap[iccidMasked] || {};
   const today = new Date().toISOString().slice(0, 10);
   const titleEl = document.getElementById('keepalive-modal-title');
   const subEl = document.getElementById('keepalive-modal-subtitle');
@@ -4663,7 +4673,11 @@ function openKeepaliveModal(iccid, title, iccidMasked) {
   const lastEl = document.getElementById('keepalive-modal-last');
   const noteEl = document.getElementById('keepalive-modal-note');
   if (titleEl) titleEl.innerText = `📅 设置「${keepaliveModalTarget.title}」保号提醒`;
-  if (subEl) subEl.innerText = `ICCID: ${keepaliveModalTarget.iccidMasked || '--'}`;
+  if (subEl) {
+    subEl.innerText = resolvedPhone
+      ? `📞 ${resolvedPhone} · ICCID …${tail || '--'}`
+      : `未录入号码 · ICCID: ${keepaliveModalTarget.iccidMasked || '--'}`;
+  }
   if (enEl) enEl.checked = cur.enabled !== false;
   if (daysEl) daysEl.value = String(cur.cycle_days || 180);
   if (lastEl) lastEl.value = String(cur.last_activity || today).slice(0, 10);
@@ -4814,6 +4828,7 @@ function renderEsimErrorState(slot, errMsg) {
 }
 
 function renderEsimOverview(res) {
+  if (res && res.ok) esimOverviewCache = res;
   const chip = res.chip || {};
   const cap = chip.capacity || {};
   const profiles = Array.isArray(res.profiles) ? res.profiles : [];
@@ -4868,6 +4883,18 @@ function renderEsimOverview(res) {
     heroCardEl.innerText = enabledProf
       ? `${(enabledProf.region && enabledProf.region.flag) || '💳'} ${activeProfName}`
       : `SIM ${res.slot}: ${activeProfName}`;
+  }
+  const heroMsisdnBtn = document.getElementById('esim-hero-msisdn');
+  if (heroMsisdnBtn) {
+    const fallbackNum = enabledProf && enabledProf.phone ? String(enabledProf.phone).trim() : '';
+    const vowifiNum = (vowifiLastStatusObj && vowifiLastStatusObj.msisdn) ? String(vowifiLastStatusObj.msisdn).trim() : '';
+    const showNum = vowifiNum || fallbackNum;
+    if (showNum) {
+      heroMsisdnBtn.textContent = `📞 ${showNum}`;
+      heroMsisdnBtn.classList.remove('hidden');
+    } else {
+      heroMsisdnBtn.classList.add('hidden');
+    }
   }
   const defSmdpEl = document.getElementById('esim-default-smdp-input');
   if (defSmdpEl && document.activeElement !== defSmdpEl) {
@@ -4925,8 +4952,13 @@ function renderEsimOverview(res) {
             ? 'bg-rose-500/15 text-rose-300 border-rose-500/35'
             : (ka.days_left <= 15 ? 'bg-amber-500/15 text-amber-300 border-amber-500/35' : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30');
           const kaTxt = ka.days_left <= 0 ? `保号已到期 ${Math.abs(ka.days_left)}天` : `保号剩 ${ka.days_left}天`;
-          kaBadge = `<button type="button" onclick="openKeepaliveModal('${escapeJs(p.iccid)}', '${escapeJs(title)}', '${escapeJs(p.iccid_masked)}')" class="px-1.5 py-0.5 rounded text-[10px] font-mono border ${kaCls}" title="到期日: ${escapeHtml(ka.due_date || '')}（点击修改）">📅 ${escapeHtml(kaTxt)}</button>`;
+          kaBadge = `<button type="button" onclick="openKeepaliveModal('${escapeJs(p.iccid)}', '${escapeJs(title)}', '${escapeJs(p.iccid_masked)}', '${escapeJs(p.phone || '')}')" class="px-1.5 py-0.5 rounded text-[10px] font-mono border ${kaCls}" title="到期日: ${escapeHtml(ka.due_date || '')}（点击修改）">📅 ${escapeHtml(kaTxt)}</button>`;
         }
+        const phoneStr = String(p.phone || '').trim();
+        const phoneBadge = phoneStr
+          ? `<button onclick="copyToClipboard('${escapeJs(phoneStr)}', 'eSIM 号码')" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/35 font-mono text-xs font-semibold transition" title="点击复制本机号码">📞 ${escapeHtml(phoneStr)} 📋</button>`
+          : `<button onclick="promptEsimPhone('${escapeJs(p.iccid)}', '', '${escapeJs(title)}')" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-400 hover:text-cyan-300 border border-slate-700/80 text-[11px] transition" title="手动补录或修正此卡本机号码">📞 未录入号码（点击补录）</button>`;
+        const iccidTail = escapeHtml((p.iccid_masked || p.iccid || '').slice(-4) || '--');
 
         return `
           <div class="p-4 rounded-2xl border ${borderCls} flex flex-col justify-between gap-3 transition">
@@ -4939,10 +4971,13 @@ function renderEsimOverview(res) {
                 ${polBadge}
                 ${kaBadge}
               </div>
+              <div class="flex flex-wrap items-center gap-2">
+                ${phoneBadge}
+              </div>
               <div class="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-400">
                 ${subTitle ? `<span>${escapeHtml(subTitle)}</span>` : ''}
-                <button onclick="copyToClipboard('${escapeJs(p.iccid)}', 'eSIM ICCID')" class="font-mono text-slate-300 hover:text-cyan-300 underline decoration-dotted" title="点击复制完整 ICCID">
-                  ICCID: ${escapeHtml(p.iccid_masked)} 📋
+                <button onclick="copyToClipboard('${escapeJs(p.iccid)}', 'eSIM ICCID')" class="font-mono text-slate-500 hover:text-cyan-300 underline decoration-dotted" title="点击复制完整 ICCID: ${escapeHtml(p.iccid_masked || '')}">
+                  ICCID …${iccidTail} 📋
                 </button>
               </div>
             </div>
@@ -4965,7 +5000,7 @@ function renderEsimOverview(res) {
               <button onclick="openCardInbox('${escapeJs(p.iccid_masked || title)}')" class="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 transition" title="查看该卡的融合短信会话">
                 💬 看短信
               </button>
-              <button onclick="openKeepaliveModal('${escapeJs(p.iccid)}', '${escapeJs(title)}', '${escapeJs(p.iccid_masked)}')" class="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700 transition">
+              <button onclick="openKeepaliveModal('${escapeJs(p.iccid)}', '${escapeJs(title)}', '${escapeJs(p.iccid_masked)}', '${escapeJs(p.phone || '')}')" class="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700 transition">
                 📅 保号
               </button>
               ${ka ? `
@@ -4973,6 +5008,9 @@ function renderEsimOverview(res) {
                   ✓ 打卡
                 </button>
               ` : ''}
+              <button onclick="promptEsimPhone('${escapeJs(p.iccid)}', '${escapeJs(p.phone || '')}', '${escapeJs(title)}')" class="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700 transition" title="手动录入或清除本机号码">
+                📞 号码
+              </button>
               <button onclick="promptEsimNickname('${escapeJs(p.iccid)}', '${escapeJs(p.nickname || '')}')" class="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 transition">
                 ✏️ 备注
               </button>
@@ -5005,11 +5043,18 @@ function renderEsimOverview(res) {
     if (!notifs.length) {
       nList.innerHTML = '<div class="text-slate-500 text-center py-2">当前芯片无积压通知回执</div>';
     } else {
-      nList.innerHTML = notifs.map(n => `
+      nList.innerHTML = notifs.map(n => {
+        const tail = String(n.iccid_masked || '').slice(-4);
+        const mp = profiles.find(px => px.iccid_masked === n.iccid_masked || (tail && px.iccid_masked && px.iccid_masked.endsWith(tail)));
+        const nLabel = n.card_label || (mp && (mp.nickname || mp.provider)) || '';
+        const nPhone = n.phone || (mp && mp.phone) || '';
+        const idTag = [nLabel, nPhone].filter(Boolean).join(' · ');
+        return `
         <div class="p-2.5 rounded-xl bg-slate-900/80 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div class="font-mono text-[11px]">
             <span class="px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-300 border border-purple-500/30 mr-1.5">#${n.seq} ${escapeHtml(n.operation)}</span>
-            <span class="text-slate-300">${escapeHtml(n.iccid_masked)}</span>
+            ${idTag ? `<span class="text-emerald-300 font-semibold mr-1.5">${escapeHtml(idTag)}</span>` : ''}
+            <span class="text-slate-500">ICCID …${escapeHtml(tail || n.iccid_masked || '')}</span>
             <span class="text-slate-500 ml-1">→ ${escapeHtml(n.address || '')}</span>
           </div>
           <div class="flex items-center gap-1.5 self-end sm:self-auto">
@@ -5017,7 +5062,8 @@ function renderEsimOverview(res) {
             <button onclick="removeEsimNotifications(${n.seq})" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-rose-950 text-slate-400 hover:text-rose-300 border border-slate-700 text-[11px]">移除</button>
           </div>
         </div>
-      `).join('');
+      `;
+      }).join('');
     }
   }
 }
@@ -5166,6 +5212,30 @@ async function promptEsimNickname(iccid, curNick) {
   }
 }
 
+async function promptEsimPhone(iccid, curPhone, title) {
+  const next = prompt(
+    `为「${title || 'eSIM'}」录入/修改本机号码（留空则清除手动号码，恢复自动同步 VoWiFi 号码）：`,
+    curPhone || '',
+  );
+  if (next === null) return;
+  showToast('正在保存本机号码...');
+  const res = await apiCall('euicc.set_phone', { iccid, phone: next.trim() });
+  if (res && res.ok) {
+    showToast(res.msg || '号码已保存');
+    if (res.overview && res.overview.ok) {
+      esimOverviewCache = res.overview;
+      renderEsimOverview(res.overview);
+    } else {
+      loadEsimOverview(true);
+    }
+    loadSimOverview(false);
+    loadVowifiMessages(false);
+    if (typeof loadVowifiStatus === 'function') loadVowifiStatus(false);
+  } else {
+    showToast('保存号码失败: ' + ((res && res.error) || ''), false);
+  }
+}
+
 async function confirmDeleteEsimProfile(iccid, isdp_aid, title, isEnabled) {
   const slot = getSelectedEsimSlot();
   const warn = `⚠️ 危险操作确认：\n\n确定要从白卡芯片永久删除【${title}】(${iccid}) 吗？\n` +
@@ -5273,7 +5343,13 @@ function quickToggleVowifiFromHero() {
 }
 
 function copyHeroVowifiMsisdn() {
-  const num = String(vowifiLastStatusObj.msisdn || '').trim();
+  const profList = (esimOverviewCache && Array.isArray(esimOverviewCache.profiles)) ? esimOverviewCache.profiles : [];
+  const enabledProf = profList.find(p => p.enabled);
+  const num = String(
+    (vowifiLastStatusObj && vowifiLastStatusObj.msisdn)
+    || (enabledProf && enabledProf.phone)
+    || ''
+  ).trim();
   if (num) copyToClipboard(num, 'VoWiFi 本机号码');
 }
 
@@ -5411,8 +5487,11 @@ function renderVowifiStatus(res, fillForm = false, skipFormFill = false) {
   }
   const heroMsisdnBtn = document.getElementById('esim-hero-msisdn');
   if (heroMsisdnBtn) {
-    if (st.msisdn) {
-      heroMsisdnBtn.textContent = `📞 ${st.msisdn}`;
+    const profList = (esimOverviewCache && Array.isArray(esimOverviewCache.profiles)) ? esimOverviewCache.profiles : [];
+    const enabledProf = profList.find(p => p.enabled);
+    const displayNum = String(st.msisdn || (enabledProf && enabledProf.phone) || '').trim();
+    if (displayNum) {
+      heroMsisdnBtn.textContent = `📞 ${displayNum}`;
       heroMsisdnBtn.classList.remove('hidden');
     } else {
       heroMsisdnBtn.classList.add('hidden');
@@ -5504,7 +5583,7 @@ function renderVowifiStatus(res, fillForm = false, skipFormFill = false) {
     const sel = document.getElementById('vowifi-preset-select');
     if (sel && vowifiPresetsCache.length) {
       sel.innerHTML = vowifiPresetsCache.map(p => (
-        `<option value="${escapeHtml(p.id)}">${escapeHtml(`${p.flag || ''} ${p.name}${p.mcc ? ` (${p.mcc}${p.mnc})` : ''}`)}</option>`
+        `<option value="${escapeHtml(p.id)}">${escapeHtml(`${p.flag || '🌐'} ${p.name}${p.mcc ? ` (${p.mcc}${p.mnc})` : ''}${p.external ? ' [外部]' : ''}`)}</option>`
       )).join('');
       sel.value = cfg.preset || 'vodafone_nl';
     }
@@ -5567,10 +5646,11 @@ function renderVowifiCardPolicies(policies) {
     <div class="flex flex-wrap gap-1.5">
       ${entries.map(([key, pol]) => {
         const lbl = (pol && pol.label) || key;
+        const phPart = (pol && pol.phone) ? ` · ${pol.phone}` : '';
         const autoTag = pol && pol.auto_start_on_switch ? ' · 自启' : '';
         return `
           <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-slate-900 border border-slate-700 text-[11px] font-mono text-slate-200">
-            <span>${escapeHtml(lbl)} (${escapeHtml((pol && pol.preset) || '')}/${escapeHtml((pol && pol.route_mode) || '')}${autoTag})</span>
+            <span>${escapeHtml(lbl)}${escapeHtml(phPart)} (${escapeHtml((pol && pol.preset) || '')}/${escapeHtml((pol && pol.route_mode) || '')}${autoTag})</span>
             <button onclick="deleteVowifiPolicy('${escapeJs(key)}')" class="text-rose-400 hover:text-rose-300" title="删除此专属策略">×</button>
           </span>
         `;
@@ -5915,7 +5995,7 @@ function renderVowifiInbox() {
   if (cardSel) {
     const prev = cardSel.value;
     cardSel.innerHTML = '<option value="">全部卡片</option>' + cards.map(c => (
-      `<option value="${escapeHtml(c.key)}">${escapeHtml(`${c.label}${c.iccid_masked ? ` (${c.iccid_masked.slice(-4)})` : ''} · ${c.count}`)}</option>`
+      `<option value="${escapeHtml(c.key)}">${escapeHtml(`${c.label}${c.card_phone ? ` (${c.card_phone})` : (c.iccid_masked ? ` (…${c.iccid_masked.slice(-4)})` : '')} · ${c.count}`)}</option>`
     )).join('');
     cardSel.value = cards.some(c => c.key === prev) ? prev : '';
   }
@@ -5947,7 +6027,7 @@ function renderVowifiInbox() {
               <div class="flex items-center gap-1 shrink-0">${otpTag}${unBadge}</div>
             </div>
             <div class="flex items-center justify-between text-[10px] text-slate-400">
-              <span class="truncate">${escapeHtml(th.card_label || '')} · ${escapeHtml((th.channels || []).join('/'))}</span>
+              <span class="truncate">${escapeHtml(th.card_label || '')}${th.card_phone ? ` (${escapeHtml(th.card_phone)})` : ''} · ${escapeHtml((th.channels || []).map(ch => ch === 'cellular' ? '蜂窝' : 'VoWiFi').join('/'))}</span>
               <span class="font-mono shrink-0">${escapeHtml((th.last_time || '').slice(5, 16))}</span>
             </div>
             <div class="text-[11px] text-slate-300 truncate">${escapeHtml(th.last_text || '')}</div>
@@ -5985,7 +6065,7 @@ function renderVowifiInbox() {
       detailEl.innerHTML = `
         <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800">
           <div class="font-mono font-bold text-white">${escapeHtml(activeTh.peer || '')}</div>
-          <span class="text-[10px] text-slate-400">${escapeHtml(activeTh.card_label || '')} (${activeTh.total_count || 0} 条)</span>
+          <span class="text-[10px] text-slate-400">${escapeHtml(activeTh.card_label || '')}${activeTh.card_phone ? ` · <span class="font-mono text-emerald-300">${escapeHtml(activeTh.card_phone)}</span>` : ''} (${activeTh.total_count || 0} 条)</span>
         </div>
         <div class="space-y-2">${bubbles}</div>
       `;
@@ -6012,7 +6092,7 @@ function renderVowifiInbox() {
               <div class="flex flex-wrap items-center gap-1.5">
                 <span class="px-1.5 py-0.5 rounded text-[10px] border ${dirCls}">${dirLabel}</span>
                 ${chTag}
-                <span class="px-1.5 py-0.5 rounded text-[10px] bg-slate-800 text-slate-300">${escapeHtml(m.card_label || '')}</span>
+                <span class="px-1.5 py-0.5 rounded text-[10px] bg-slate-800 text-slate-300">${escapeHtml(m.card_label || '')}${m.card_phone ? ` · ${escapeHtml(m.card_phone)}` : ''}</span>
                 <span class="font-mono font-semibold text-white">${escapeHtml(m.peer || '未知')}</span>
                 ${_deliveryPillHtml(m)}
                 ${otpBtn}

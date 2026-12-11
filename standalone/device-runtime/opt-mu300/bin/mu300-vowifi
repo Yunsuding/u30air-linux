@@ -61,7 +61,7 @@ from vowifi.ims_sip import (
     parse_security_server,
     parse_sip_message,
 )
-from vowifi.presets import DEFAULT_PRESET, derive_3gpp_fqdns, get_preset, list_presets
+from vowifi.presets import DEFAULT_PRESET, derive_3gpp_fqdns, get_preset, list_presets, match_preset_by_plmn
 from vowifi.sim_aka import (
     _get_euicc_module,
     mask_iccid,
@@ -899,8 +899,30 @@ class VowifiDaemon:
                 epdg_host = eff_cfg.get("epdg_host") or sim_prof.get("epdg_fqdn") or preset.get("epdg_host")
                 ims_domain = eff_cfg.get("ims_domain") or sim_prof.get("ims_domain") or preset.get("ims_domain")
                 if preset_id == "auto":
-                    epdg_host = sim_prof.get("epdg_fqdn") or epdg_host
-                    ims_domain = sim_prof.get("ims_domain") or ims_domain
+                    derived_plmn = derive_3gpp_fqdns(imsi, mnc_len=sim_prof.get("mnc_len", 2))
+                    mcc_s = sim_prof.get("mcc") or derived_plmn.get("mcc") or ""
+                    mnc_s = sim_prof.get("mnc") or derived_plmn.get("mnc") or ""
+                    matched_p = match_preset_by_plmn(
+                        mcc_s,
+                        mnc_s,
+                        spn=sim_prof.get("spn") or "",
+                        iccid=cur_iccid,
+                        gid1=sim_prof.get("gid1") or "",
+                    )
+                    if matched_p:
+                        eff_cfg = dict(eff_cfg)
+                        epdg_host = matched_p.get("epdg_host") or sim_prof.get("epdg_fqdn") or epdg_host
+                        ims_domain = matched_p.get("ims_domain") or sim_prof.get("ims_domain") or ims_domain
+                        self.active_info["carrier"] = matched_p.get("name") or self.active_info["carrier"]
+                        auto_def = get_preset("auto")
+                        for mk in ("apn", "dh_group", "sip_transport", "epdg_port", "force_natt", "ip_family", "ipsec_3gpp", "dpd_interval", "nat_keepalive", "reg_expires"):
+                            if eff_cfg.get(mk) == auto_def.get(mk) and matched_p.get(mk) is not None:
+                                eff_cfg[mk] = matched_p[mk]
+                        src_note = f" [外部:{matched_p['source_file']}]" if matched_p.get("source_file") else ""
+                        self.log(f"自动识别匹配运营商预设: {matched_p.get('name')} ({matched_p.get('id')}){src_note}")
+                    else:
+                        epdg_host = sim_prof.get("epdg_fqdn") or epdg_host
+                        ims_domain = sim_prof.get("ims_domain") or ims_domain
                 nai = sim_prof.get("nai") or derive_3gpp_fqdns(imsi, sim_prof.get("mnc_len", 2)).get("nai", "")
                 impi = sim_prof.get("impi") or (f"{imsi}@{ims_domain}" if imsi and ims_domain else "")
                 impu = sim_prof.get("impu") or (f"sip:{imsi}@{ims_domain}" if imsi and ims_domain else "")

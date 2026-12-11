@@ -220,6 +220,31 @@ def decode_ef_smsp(raw_bytes: bytes) -> str:
     return _decode_bcd_number(ton_npi, sca_block[2:1 + addr_len])
 
 
+def decode_ef_spn(raw_bytes: bytes) -> str:
+    """Extract Service Provider Name from 3GPP TS 31.102 EF_SPN (6F46)."""
+    if not raw_bytes or len(raw_bytes) < 2:
+        return ""
+    body = bytes(b for b in raw_bytes[1:17] if b != 0xFF)
+    if not body:
+        return ""
+    try:
+        if body[0] == 0x80:
+            return body[1:].decode("utf-16-be", errors="ignore").strip("\x00 ").strip()
+        return body.decode("utf-8", errors="ignore").strip("\x00 ").strip()
+    except Exception:
+        return body.decode("latin1", errors="ignore").strip("\x00 ").strip()
+
+
+def decode_ef_gid1(raw_bytes: bytes) -> str:
+    """Extract stripped uppercase hex GID1 from 3GPP TS 31.102 EF_GID1 (6F3E)."""
+    if not raw_bytes:
+        return ""
+    end = len(raw_bytes)
+    while end > 0 and raw_bytes[end - 1] == 0xFF:
+        end -= 1
+    return raw_bytes[:end].hex().upper()
+
+
 def decode_ef_dir_aids(records) -> dict:
     """Parse EF_DIR (2F00) records and return {'usim': aid, 'isim': aid, 'aids': [...]}."""
     aids = []
@@ -513,6 +538,8 @@ def read_sim_ims_profile(slot: int = 2, preset_hint: str = "vodafone_nl") -> dic
             imsi = ""
             mnc_len = 2
             smsc = ""
+            spn = ""
+            gid1 = ""
             ch = bridge.open_logic_channel(usim_aid)
             if ch > 0:
                 try:
@@ -521,6 +548,16 @@ def read_sim_ims_profile(slot: int = 2, preset_hint: str = "vodafone_nl") -> dic
                     imsi = decode_imsi_bcd(imsi_raw)
                     ad_raw = _select_and_read_binary(bridge, ch, "6FAD")
                     mnc_len = decode_mnc_len_from_ad(ad_raw)
+                    spn = ""
+                    gid1 = ""
+                    try:
+                        spn = decode_ef_spn(_select_and_read_binary(bridge, ch, "6F46"))
+                    except Exception:
+                        pass
+                    try:
+                        gid1 = decode_ef_gid1(_select_and_read_binary(bridge, ch, "6F3E"))
+                    except Exception:
+                        pass
                     smsp_raw = _select_and_read_record(bridge, ch, "6F42", 1)
                     smsc = decode_ef_smsp(smsp_raw)
                 finally:
@@ -567,6 +604,8 @@ def read_sim_ims_profile(slot: int = 2, preset_hint: str = "vodafone_nl") -> dic
             out["iccid_masked"] = mask_iccid(iccid)
             out["imsi_masked"] = mask_imsi(imsi)
             out["smsc"] = smsc
+            out["spn"] = spn
+            out["gid1"] = gid1
 
             if is_blank_seed_identity(iccid, imsi):
                 out["blank_seed"] = True
@@ -584,7 +623,13 @@ def read_sim_ims_profile(slot: int = 2, preset_hint: str = "vodafone_nl") -> dic
             out["impi"] = impi or (f"{imsi}@{out['ims_domain']}" if imsi and out["ims_domain"] else "")
             out["impu"] = impu or (f"sip:{imsi}@{out['ims_domain']}" if imsi and out["ims_domain"] else "")
 
-            matched = match_preset_by_plmn(out["mcc"], out["mnc"])
+            matched = match_preset_by_plmn(
+                out["mcc"],
+                out["mnc"],
+                spn=spn,
+                iccid=iccid,
+                gid1=gid1,
+            )
             out["matched_preset"] = matched["id"] if matched else ""
 
             if not out["usim_aid"] or not imsi:

@@ -5,9 +5,17 @@ Carrier presets and 3GPP TS 23.003 FQDN derivation helpers for VoWiFi.
 Defaults to Vodafone NL (20404, +31).
 """
 
+import fnmatch
+import json
+import os
+from pathlib import Path
 import re
 
 DEFAULT_PRESET = "vodafone_nl"
+EXTERNAL_PROFILES_DIR = "/etc/mu300/vowifi-profiles.d"
+_PRESET_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
+_ALLOWED_DH_GROUPS = {2, 5, 14, 15, 16, 19, 20, 21}
+_MAX_PROFILE_FILE_BYTES = 262144
 
 CARRIER_PRESETS = {
     "vodafone_nl": {
@@ -230,46 +238,271 @@ PRESET_ORDER = [
 ]
 
 
+def _resolve_profiles_dir(profiles_dir=None) -> Path:
+    raw = profiles_dir if profiles_dir is not None else (os.environ.get("MU300_VOWIFI_PROFILES_DIR") or EXTERNAL_PROFILES_DIR)
+    return Path(str(raw or EXTERNAL_PROFILES_DIR))
+
+
+def _normalize_str_list(val, max_items: int = 16) -> list:
+    if isinstance(val, str):
+        items = [x.strip() for x in re.split(r"[,;\n]+", val) if x.strip()]
+    elif isinstance(val, (list, tuple)):
+        items = [str(x or "").strip() for x in val if str(x or "").strip()]
+    else:
+        items = []
+    return items[:max_items]
+
+
 def _copy_preset(item):
     copy = dict(item)
     copy["dh_fallbacks"] = list(item.get("dh_fallbacks") or [14])
-    if item.get("alt_mncs"):
-        copy["alt_mncs"] = list(item["alt_mncs"])
+    for lk in ("alt_mncs", "match_spn", "match_iccid_prefix", "match_gid1"):
+        if item.get(lk):
+            copy[lk] = list(item[lk])
     return copy
 
 
-def list_presets():
-    """Return ordered list of carrier preset dicts (copies)."""
-    out = []
-    for key in PRESET_ORDER:
-        item = CARRIER_PRESETS.get(key)
-        if item:
-            out.append(_copy_preset(item))
+def _normalize_external_preset(raw: dict, fallback_id: str = "", source_file: str = ""):
+    if not isinstance(raw, dict):
+        return None
+    pid = str(raw.get("id") or fallback_id or "").strip().lower()
+    if not pid or pid in ("auto", "custom") or not _PRESET_ID_RE.match(pid):
+        return None
+
+    if pid in CARRIER_PRESETS:
+        base = _copy_preset(CARRIER_PRESETS[pid])
+    else:
+        base = _copy_preset(CARRIER_PRESETS["custom"])
+        base["id"] = pid
+        base["name"] = pid
+        base["flag"] = "🌐"
+        base["notes"] = ""
+
+    for sk in ("name", "flag", "epdg_host", "ims_domain", "apn", "notes"):
+        if sk in raw and raw[sk] is not None:
+            s = str(raw[sk]).strip()
+            if s or sk == "notes":
+                base[sk] = s[:300]
+
+    if "mcc" in raw and raw["mcc"] is not None:
+        mcc_s = re.sub(r"[^0-9]", "", str(raw["mcc"]))[:3]
+        if len(mcc_s) == 3:
+            base["mcc"] = mcc_s
+    if "mnc" in raw and raw["mnc"] is not None:
+        mnc_s = re.sub(r"[^0-9]", "", str(raw["mnc"]))[:3]
+        if mnc_s:
+            base["mnc"] = mnc_s
+    if "mnc_len" in raw and raw["mnc_len"] is not None:
+        try:
+            ml = int(raw["mnc_len"])
+            if ml in (2, 3):
+                base["mnc_len"] = ml
+        except (TypeError, ValueError):
+            pass
+
+    if "ip_family" in raw and raw["ip_family"] in ("ipv4", "ipv6", "dual"):
+        base["ip_family"] = raw["ip_family"]
+    if "ipsec_3gpp" in raw and raw["ipsec_3gpp"] in ("auto", "on", "off"):
+        base["ipsec_3gpp"] = raw["ipsec_3gpp"]
+    if "sip_transport" in raw and raw["sip_transport"] in ("udp", "tcp"):
+        base["sip_transport"] = raw["sip_transport"]
+    if "force_natt" in raw:
+        base["force_natt"] = bool(raw["force_natt"])
+
+    int_bounds = {
+        "epdg_port": (1, 65535),
+        "dpd_interval": (15, 3600),
+        "nat_keepalive": (5, 300),
+        "reg_expires": (120, 86400),
+        "priority": (-1000, 1000),
+    }
+    for ik, (lo, hi) in int_bounds.items():
+        if ik in raw and raw[ik] is not None:
+            try:
+                iv = int(raw[ik])
+                if lo <= iv <= hi:
+                    base[ik] = iv
+            except (TypeError, ValueError):
+                pass
+
+    if "dh_group" in raw and raw["dh_group"] is not None:
+        try:
+            dh = int(raw["dh_group"])
+            if dh in _ALLOWED_DH_GROUPS:
+                base["dh_group"] = dh
+        except (TypeError, ValueError):
+            pass
+    if isinstance(raw.get("dh_fallbacks"), (list, tuple)):
+        fb = []
+        for x in raw["dh_fallbacks"]:
+            try:
+                iv = int(x)
+                if iv in _ALLOWED_DH_GROUPS and iv not in fb:
+                    fb.append(iv)
+            except (TypeError, ValueError):
+                pass
+        if fb:
+            base["dh_fallbacks"] = fb
+
+    alt_mncs = [re.sub(r"[^0-9]", "", x)[:3] for x in _normalize_str_list(raw.get("alt_mncs"))]
+    alt_mncs = [x for x in alt_mncs if x]
+    if alt_mncs:
+        base["alt_mncs"] = alt_mncs
+
+    spn_raw = raw.get("match_spn") if "match_spn" in raw else raw.get("spn")
+    spn_list = _normalize_str_list(spn_raw)
+    if spn_list:
+        base["match_spn"] = spn_list
+
+    iccid_raw = raw.get("match_iccid_prefix") if "match_iccid_prefix" in raw else (
+        raw.get("iccid_prefix") if "iccid_prefix" in raw else raw.get("iccid_prefixes")
+    )
+    iccid_list = [re.sub(r"[^0-9]", "", x) for x in _normalize_str_list(iccid_raw)]
+    iccid_list = [x for x in iccid_list if x]
+    if iccid_list:
+        base["match_iccid_prefix"] = iccid_list
+
+    gid_raw = raw.get("match_gid1") if "match_gid1" in raw else raw.get("gid1")
+    gid_list = [re.sub(r"[^0-9A-Fa-f]", "", x).upper() for x in _normalize_str_list(gid_raw)]
+    gid_list = [x for x in gid_list if x]
+    if gid_list:
+        base["match_gid1"] = gid_list
+
+    base["external"] = True
+    base["source_file"] = str(source_file or "")
+    return base
+
+
+def load_external_presets(profiles_dir=None) -> dict:
+    """Load optional operator override JSON files from /etc/mu300/vowifi-profiles.d/*.json."""
+    dpath = _resolve_profiles_dir(profiles_dir)
+    if not dpath.is_dir():
+        return {}
+    out = {}
+    try:
+        entries = sorted(dpath.glob("*.json"))
+    except OSError:
+        return {}
+    for fp in entries:
+        if fp.name.startswith("."):
+            continue
+        try:
+            if not fp.is_file() or fp.stat().st_size > _MAX_PROFILE_FILE_BYTES:
+                continue
+            parsed = json.loads(fp.read_text(encoding="utf-8", errors="ignore"))
+        except Exception:
+            continue
+
+        if isinstance(parsed, dict) and ("profiles" in parsed or "presets" in parsed):
+            rows = parsed.get("profiles") if isinstance(parsed.get("profiles"), list) else parsed.get("presets")
+            rows = rows if isinstance(rows, list) else []
+            fallback = ""
+        elif isinstance(parsed, list):
+            rows = parsed
+            fallback = ""
+        elif isinstance(parsed, dict):
+            rows = [parsed]
+            fallback = fp.stem.lower()
+        else:
+            continue
+
+        for row in rows:
+            norm = _normalize_external_preset(row, fallback_id=fallback, source_file=fp.name)
+            if norm:
+                out[norm["id"]] = norm
     return out
 
 
-def get_preset(preset_id):
+def _merged_presets(profiles_dir=None) -> tuple:
+    merged = {k: _copy_preset(v) for k, v in CARRIER_PRESETS.items()}
+    ext = load_external_presets(profiles_dir=profiles_dir)
+    extra_ids = []
+    for k, v in ext.items():
+        merged[k] = _copy_preset(v)
+        if k not in PRESET_ORDER:
+            extra_ids.append(k)
+    order = [k for k in PRESET_ORDER if k not in ("auto", "custom")]
+    order.extend(sorted(extra_ids))
+    order.extend(["auto", "custom"])
+    return merged, order
+
+
+def list_presets(profiles_dir=None):
+    """Return ordered list of carrier preset dicts (copies), including external overrides."""
+    merged, order = _merged_presets(profiles_dir=profiles_dir)
+    return [_copy_preset(merged[k]) for k in order if k in merged]
+
+
+def get_preset(preset_id, profiles_dir=None):
     """Return a copy of the requested preset dict, falling back to DEFAULT_PRESET."""
+    merged, _ = _merged_presets(profiles_dir=profiles_dir)
     key = str(preset_id or DEFAULT_PRESET).strip().lower()
-    item = CARRIER_PRESETS.get(key) or CARRIER_PRESETS[DEFAULT_PRESET]
+    item = merged.get(key) or merged[DEFAULT_PRESET]
     return _copy_preset(item)
 
 
-def match_preset_by_plmn(mcc, mnc):
-    """Match a known carrier preset from MCC + MNC (returns preset dict or None)."""
+def match_preset_by_plmn(mcc, mnc, spn: str = "", iccid: str = "", gid1: str = "", profiles_dir=None):
+    """
+    Match best carrier preset by MCC + MNC plus optional MVNO signals
+    (SPN, ICCID prefix, GID1 hex prefix), merging external overrides.
+    """
     mcc_s = re.sub(r"[^0-9]", "", str(mcc or ""))
     mnc_s = re.sub(r"[^0-9]", "", str(mnc or ""))
     if len(mcc_s) != 3 or not mnc_s:
         return None
     cand_mncs = {mnc_s, mnc_s.zfill(2), mnc_s.zfill(3)}
-    for key in PRESET_ORDER:
-        p = CARRIER_PRESETS[key]
-        if p["mcc"] != mcc_s:
+    spn_s = str(spn or "").strip()
+    iccid_s = re.sub(r"[^0-9]", "", str(iccid or ""))
+    gid1_s = re.sub(r"[^0-9A-Fa-f]", "", str(gid1 or "")).upper()
+
+    merged, order = _merged_presets(profiles_dir=profiles_dir)
+    best = None
+    best_rank = None
+
+    for idx, key in enumerate(order):
+        if key in ("auto", "custom"):
             continue
-        p_mncs = [p["mnc"]] + list(p.get("alt_mncs") or [])
-        if any(pm in cand_mncs or pm.zfill(2) in cand_mncs or pm.zfill(3) in cand_mncs for pm in p_mncs if pm):
-            return _copy_preset(p)
-    return None
+        p = merged.get(key)
+        if not p or p.get("mcc") != mcc_s:
+            continue
+        p_mncs = [p.get("mnc", "")] + list(p.get("alt_mncs") or [])
+        if not any(pm in cand_mncs or pm.zfill(2) in cand_mncs or pm.zfill(3) in cand_mncs for pm in p_mncs if pm):
+            continue
+
+        score = 10
+        iccid_pfxs = p.get("match_iccid_prefix") or []
+        if iccid_pfxs:
+            hits = [len(pfx) for pfx in iccid_pfxs if iccid_s and iccid_s.startswith(pfx)]
+            if not hits:
+                continue
+            score += 40 + min(max(hits), 15)
+
+        gid_pfxs = p.get("match_gid1") or []
+        if gid_pfxs:
+            hits = [len(gp) for gp in gid_pfxs if gid1_s and gid1_s.startswith(gp)]
+            if not hits:
+                continue
+            score += 30 + min(max(hits), 10)
+
+        spn_pats = p.get("match_spn") or []
+        if spn_pats:
+            if not spn_s:
+                continue
+            spn_low = spn_s.lower()
+            matched_spn = any(
+                fnmatch.fnmatchcase(spn_low, pat.lower()) if ("*" in pat or "?" in pat) else (spn_low == pat.lower())
+                for pat in spn_pats
+            )
+            if not matched_spn:
+                continue
+            score += 20
+
+        rank = (score, 1 if p.get("external") else 0, int(p.get("priority") or 0), -idx)
+        if best_rank is None or rank > best_rank:
+            best_rank = rank
+            best = p
+
+    return _copy_preset(best) if best else None
 
 
 def derive_3gpp_fqdns(imsi_or_mcc, mnc=None, mnc_len=2):

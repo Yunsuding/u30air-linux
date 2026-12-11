@@ -360,6 +360,154 @@ class OpenSourcePhase3VoWiFiTests(unittest.TestCase):
             "keepalive-modal",
         ):
             self.assertIn(req_id, dom_ids)
+        self.assertNotIn("Phase 3", html_txt)
+
+    def test_tg_html_cards_msisdn_propagation_and_external_presets(self):
+        # 1. TelegramBotWorker HTML formatting, escaping, truncation, editMessageText & fallbacks
+        sample_msgs = {
+            "items": [
+                {
+                    "id": "m1",
+                    "direction": "inbound",
+                    "kind": "sms",
+                    "channel": "vowifi",
+                    "unread": True,
+                    "peer": "+447000111222",
+                    "card_label": "Demo Card",
+                    "card_phone": "+447000999888",
+                    "time": "2026-12-11 22:52:50",
+                    "otp_code": "3B1AH",
+                    "text": "You missed \n1 call(s) <script>&alert(1)</script>   \n\n\nLine 3",
+                },
+                {
+                    "id": "m2",
+                    "direction": "inbound",
+                    "kind": "sms",
+                    "channel": "cellular",
+                    "unread": False,
+                    "peer": "DemoOp",
+                    "card_label": "SIM 1",
+                    "card_phone": "+8613800138000",
+                    "time": "2026-12-11 22:10:00",
+                    "otp_code": "",
+                    "text": "Normal text",
+                },
+            ]
+        }
+        bot = tg_bot.TelegramBotWorker(
+            get_config_cb=lambda: {"tg_bot_enabled": True, "tg_bot_token": "555:TOK-ALPHA", "tg_chat_id": "42"},
+            get_status_cb=lambda: {"status": {"state": "stopped", "state_label": "已停止", "epdg_ip": "", "epdg_port": 0, "msisdn": "+447000999888"}},
+            list_sms_cb=lambda n=5: sample_msgs,
+            send_sms_cb=lambda to, txt: {"ok": 1, "msg": "sent"},
+            control_vowifi_cb=lambda act: {"ok": 1, "msg": "ok"},
+            list_esim_cb=lambda: {
+                "profiles": [
+                    {"iccid": "89441000000000001234", "iccid_masked": "894410••••••1234", "nickname": "Demo Card", "phone": "+447000999888", "enabled": True},
+                    {"iccid": "89441000000000005678", "iccid_masked": "894410••••••5678", "nickname": "Backup Card", "phone": "", "enabled": False},
+                ]
+            },
+            enable_esim_cb=lambda i, a="": {"ok": 1, "msg": "switched"},
+            list_keepalive_cb=lambda: [{"label": "Demo Card", "phone": "+447000999888", "days_left": 12, "due_date": "2027-06-01"}],
+            api_call_cb=lambda tok, meth, payload: {"ok": True},
+        )
+
+        sms_act = bot.handle_update({"message": {"chat": {"id": 42}, "text": "/sms 5"}}, dispatch=False)
+        sms_txt = sms_act[0][1]["text"]
+        self.assertEqual(sms_act[0][1]["parse_mode"], "HTML")
+        self.assertIn("<code>+447000111222</code>", sms_txt)
+        self.assertIn("Demo Card (+447000999888) · VoWiFi · 12-11 22:52", sms_txt)
+        self.assertIn("<blockquote>You missed\n1 call(s) &lt;script&gt;&amp;alert(1)&lt;/script&gt;\n\nLine 3</blockquote>", sms_txt)
+        self.assertNotIn("<script>", sms_txt)
+
+        cb_act = bot.handle_update(
+            {"callback_query": {"id": "cb1", "data": "cb:cmd:sms:3", "message": {"message_id": 77, "chat": {"id": 42}}}},
+            dispatch=True,
+        )
+        self.assertEqual(cb_act[1][0], "editMessageText")
+        self.assertEqual(cb_act[1][1]["message_id"], 77)
+
+        st_txt = bot.handle_update({"message": {"chat": {"id": 42}, "text": "/status"}}, dispatch=False)[0][1]["text"]
+        self.assertNotIn("--:0", st_txt)
+        self.assertIn("<code>+447000999888</code>", st_txt)
+
+        es_act = bot.handle_update({"message": {"chat": {"id": 42}, "text": "/esim"}}, dispatch=False)
+        self.assertIn("📞 <code>+447000999888</code> · <i>ICCID …1234</i>", es_act[0][1]["text"])
+        self.assertIn("<i>未获取号码 · ICCID </i><code>…5678</code>", es_act[0][1]["text"])
+        self.assertTrue(es_act[0][1]["reply_markup"]["inline_keyboard"][0][0]["callback_data"].startswith("cb:esim:"))
+
+        push_html = tg_bot.format_push_message_html(
+            "收到 VoWiFi 新短信",
+            "发件人: +447000111222\n通道: vowifi\n内容:\nOTP <3B1AH>  ",
+            category="sms",
+            otp_code="3B1AH",
+            meta={"card_label": "Demo Card", "card_phone": "+447000999888"},
+        )
+        self.assertLess(len(push_html), 4096)
+        self.assertIn("• 接收卡：Demo Card <code>+447000999888</code>", push_html)
+        self.assertIn("<blockquote>OTP &lt;3B1AH&gt;</blockquote>", push_html)
+
+        # 2. Server MSISDN sync & HTML push dispatch
+        with tempfile.TemporaryDirectory(prefix="u30air-oss-msisdn-") as td:
+            td_p = Path(td)
+            cards_f = str(td_p / "sim_cards.json")
+            push_f = str(td_p / "comm-push.json")
+            ev_f = str(td_p / "comm-events.json")
+            retry_f = str(td_p / "retry.json")
+            ext_dir = td_p / "vowifi-profiles.d"
+            ext_dir.mkdir(parents=True, exist_ok=True)
+            rq = push_extra.PushReliabilityQueue(path=retry_f, backoff_steps=(60,), dedup_window=60.0)
+            tg_posts = []
+
+            def _mock_post(url, payload, headers=None, timeout=8):
+                tg_posts.append((url, payload))
+                return 200, json.dumps({"ok": True})
+
+            with mock.patch.object(SERVER, "SIM_CARDS_FILE", cards_f), \
+                 mock.patch.object(SERVER, "COMM_PUSH_CONF_FILE", push_f), \
+                 mock.patch.object(SERVER, "COMM_EVENTS_FILE", ev_f), \
+                 mock.patch.object(SERVER, "_PUSH_RETRY_QUEUE", rq), \
+                 mock.patch.object(SERVER, "_post_json_url", side_effect=_mock_post), \
+                 mock.patch.object(SERVER, "_sync_tg_bot_worker", return_value=None):
+                SERVER.save_sim_card_profile({"iccid": "89441000000000001234", "nickname": "Demo Card"})
+                self.assertTrue(SERVER._sync_vowifi_msisdn_to_cards_db("+447000999888", iccid="89441000000000001234"))
+                SERVER.save_sim_card_profile({"iccid": "89441000000000001234", "phone": "+447000555666"})
+                self.assertFalse(SERVER._sync_vowifi_msisdn_to_cards_db("+447000999888", iccid="89441000000000001234"))
+                enriched = SERVER._enrich_euicc_overview_phones({
+                    "ok": 1,
+                    "profiles": [{"iccid": "89441000000000001234", "iccid_masked": "894410••••••1234", "enabled": True}],
+                })
+                self.assertEqual(enriched["profiles"][0]["phone"], "+447000555666")
+                SERVER.save_comm_push_conf({"enabled": True, "tg_bot_token": "888:TOK-BETA", "tg_chat_id": "321"})
+                dp = SERVER.dispatch_comm_push(
+                    "收到 VoWiFi 新短信",
+                    "内容:\nCode 654321",
+                    otp_code="654321",
+                    meta={"card_label": "Demo Card", "card_phone": "+447000555666"},
+                    force=True,
+                    only_channel="telegram",
+                )
+                self.assertEqual(dp["ok"], 1)
+                self.assertEqual(tg_posts[0][1].get("parse_mode"), "HTML")
+
+            # 3. External preset loader
+            self.assertEqual(sim_aka.decode_ef_spn(b"\x00DemoMVNO\xff\xff"), "DemoMVNO")
+            self.assertEqual(sim_aka.decode_ef_gid1(b"\xB1\xFF\xFF"), "B1")
+            (ext_dir / "10-demo.json").write_text(json.dumps({
+                "id": "demo_mvno_uk",
+                "name": "Demo MVNO UK",
+                "mcc": "234",
+                "mnc": "15",
+                "epdg_host": "epdg.mvno.example.org",
+                "ims_domain": "ims.mvno.example.org",
+                "match_spn": ["Demo*"],
+                "match_iccid_prefix": ["89441099"],
+                "match_gid1": ["B1"],
+            }), encoding="utf-8")
+            (ext_dir / "99-bad.json").write_text("{bad", encoding="utf-8")
+            with mock.patch.dict(os.environ, {"MU300_VOWIFI_PROFILES_DIR": str(ext_dir)}):
+                m_mvno = presets.match_preset_by_plmn("234", "15", spn="DemoMobile", iccid="8944109900001234", gid1="B100")
+                self.assertIsNotNone(m_mvno)
+                self.assertEqual(m_mvno["id"], "demo_mvno_uk")
 
 
 if __name__ == "__main__":
