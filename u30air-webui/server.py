@@ -7826,6 +7826,31 @@ def handle_vowifi_api(method, req_data):
             return {"ok": 0, "error": "短信内容长度需在 1~600 字之间"}
         return mod.send_ctl_command({"cmd": "send_sms", "to": to_num, "text": text}, timeout=25.0)
 
+    if method == "vowifi.ussd":
+        act = str(req_data.get("action") or "send").strip().lower()
+        code = str(req_data.get("code") or "").strip()
+        if act not in ("send", "reply", "close"):
+            return {"ok": 0, "error": f"不支持的 USSI 操作: {act}"}
+        if act != "close":
+            if not (1 <= len(code) <= 64) or any(ord(c) < 0x20 or ord(c) > 0x7E for c in code):
+                return {"ok": 0, "error": "USSI 指令需为 1~64 位可见 ASCII 字符（例：*#100#）"}
+        return mod.send_ussd(code, action=act)
+
+    if method == "vowifi.entitlement":
+        return mod.check_entitlement()
+
+    if method == "vowifi.call":
+        act = str(req_data.get("action") or "").strip().lower()
+        to_num = str(req_data.get("to") or "").strip()
+        digits = str(req_data.get("digits") or "").strip()
+        if act not in ("dial", "answer", "reject", "hangup", "dtmf"):
+            return {"ok": 0, "error": f"不支持的通话信令操作: {act}"}
+        if act == "dial" and not re.fullmatch(r"\+?[0-9*#]{2,24}", to_num):
+            return {"ok": 0, "error": "被叫号码格式不合法（仅允许 + 与数字/*/#，长度 2~24）"}
+        if act == "dtmf" and not re.fullmatch(r"[0-9*#A-Da-d]{1,16}", digits):
+            return {"ok": 0, "error": "DTMF 按键需为 1~16 位 0-9/*/#/A-D"}
+        return mod.control_call(act, to=to_num, digits=digits)
+
     if method == "vowifi.messages":
         limit = int(req_data.get("limit") or 50)
         return {"ok": 1, "messages": mod.load_messages(limit)}

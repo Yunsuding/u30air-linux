@@ -509,6 +509,47 @@ class OpenSourcePhase3VoWiFiTests(unittest.TestCase):
                 self.assertIsNotNone(m_mvno)
                 self.assertEqual(m_mvno["id"], "demo_mvno_uk")
 
+    def test_p3_2_ims_go_engine_and_api_controls(self):
+        self.assertEqual(VOWIFI_CLI.default_config()["engine"], "python")
+
+        with tempfile.TemporaryDirectory(prefix="u30air-oss-imsgo-") as td:
+            td_p = Path(td)
+            conf_f = str(td_p / "vowifi.json")
+            st_f = str(td_p / "vowifi-status.json")
+            cdir = td_p / "ims-go"
+            cdir.mkdir(parents=True, exist_ok=True)
+            (cdir / "wfc.json").write_text("{}", encoding="utf-8")
+            fake_bin = str(td_p / "mu300-ims-go")
+            Path(fake_bin).write_bytes(b"#!/bin/sh\necho ok\n")
+
+            with mock.patch.object(VOWIFI_CLI, "CONF_FILE", conf_f), \
+                 mock.patch.object(VOWIFI_CLI, "STATUS_FILE", st_f), \
+                 mock.patch.dict(os.environ, {"MU300_IMS_GO_BIN": str(td_p / "missing"), "MU300_IMS_GO_CARRIER_DIR": str(cdir)}):
+                with self.assertRaises(ValueError):
+                    VOWIFI_CLI.validate_and_save_config({"engine": "ims-go"})
+                self.assertFalse(VOWIFI_CLI.env_readiness()["ims_go"]["available"])
+
+            fake_ver = json.dumps({"ok": 1, "engine": "ims-go", "version": "0.1.0", "license": "GPL-3.0", "features": ["ussi", "ts43"]})
+            with mock.patch.object(VOWIFI_CLI, "CONF_FILE", conf_f), \
+                 mock.patch.object(VOWIFI_CLI, "STATUS_FILE", st_f), \
+                 mock.patch.dict(os.environ, {"MU300_IMS_GO_BIN": fake_bin, "MU300_IMS_GO_CARRIER_DIR": str(cdir)}), \
+                 mock.patch.object(VOWIFI_CLI.os.path, "isfile", side_effect=lambda p: p == fake_bin or p.endswith("wfc.json")), \
+                 mock.patch.object(VOWIFI_CLI.os, "access", side_effect=lambda p, m: p == fake_bin), \
+                 mock.patch.object(VOWIFI_CLI.subprocess, "run", return_value=mock.MagicMock(returncode=0, stdout=fake_ver)):
+                self.assertEqual(VOWIFI_CLI.validate_and_save_config({"engine": "ims-go"})["engine"], "ims-go")
+                self.assertTrue(VOWIFI_CLI.env_readiness()["ims_go"]["available"])
+
+        with mock.patch.object(SERVER, "_get_vowifi_module", return_value=VOWIFI_CLI):
+            self.assertEqual(SERVER.handle_vowifi_api("vowifi.ussd", {"action": "bad"})["ok"], 0)
+            self.assertEqual(SERVER.handle_vowifi_api("vowifi.call", {"action": "dial", "to": "invalid"})["ok"], 0)
+            self.assertEqual(SERVER.handle_vowifi_api("vowifi.call", {"action": "dtmf", "digits": "x!"})["ok"], 0)
+
+        html_txt = (OPEN_SOURCE_ROOT / "u30air-webui" / "web" / "index.html").read_text(encoding="utf-8")
+        dom_ids = re.findall(r'\bid="([^"]+)"', html_txt)
+        self.assertEqual([k for k, c in collections.Counter(dom_ids).items() if c > 1], [])
+        for req_id in ("vowifi-engine-select", "vowifi-imsgo-tools-card", "vowifi-ussd-code", "vowifi-ts43-output", "vowifi-call-state"):
+            self.assertIn(req_id, dom_ids)
+
 
 if __name__ == "__main__":
     unittest.main()

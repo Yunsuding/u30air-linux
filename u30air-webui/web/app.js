@@ -5399,7 +5399,7 @@ function isVowifiInboxVisible() {
 }
 
 function syncVowifiPolling(stateStr) {
-  const activeStates = new Set(['starting', 'waiting_sim', 'suspended_sim_active', 'probing', 'ike_connecting', 'ims_registering', 'registered', 'backoff_wait']);
+  const activeStates = new Set(['starting', 'waiting_sim', 'suspended_sim_active', 'entitlement_check', 'probing', 'ike_connecting', 'ims_registering', 'registered', 'backoff_wait']);
   if (isVowifiVisible() && activeStates.has(stateStr)) {
     if (!vowifiStatusTimer) {
       vowifiStatusTimer = setInterval(() => {
@@ -5467,7 +5467,7 @@ function renderVowifiStatus(res, fillForm = false, skipFormFill = false) {
   }
   if (pill) {
     pill.className = `px-2.5 py-0.5 rounded-full text-[11px] font-mono border ${badgeCls}`;
-    pill.textContent = label;
+    pill.textContent = st.engine === 'ims-go' ? `${label} · ims-go` : label;
   }
 
   const heroVoPill = document.getElementById('esim-hero-vowifi-pill');
@@ -5544,7 +5544,8 @@ function renderVowifiStatus(res, fillForm = false, skipFormFill = false) {
     }
   }
 
-  // Env chips
+  // Env chips & ims-go readiness
+  const ig = (res.env && res.env.ims_go) || {};
   const envEl = document.getElementById('vowifi-env-chips');
   if (envEl && res.env) {
     const lcOk = Boolean(res.env.libcrypto && res.env.libcrypto.ok);
@@ -5553,9 +5554,48 @@ function renderVowifiStatus(res, fillForm = false, skipFormFill = false) {
       ['/dev/net/tun', Boolean(res.env.tun_available)],
       ['XFRM', Boolean(res.env.xfrm_available)],
     ];
-    envEl.innerHTML = chips.map(([name, ok]) => (
+    let htmlChips = chips.map(([name, ok]) => (
       `<span class="px-2 py-0.5 rounded-md text-[10px] font-mono border ${ok ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' : 'bg-rose-500/15 text-rose-300 border-rose-500/30'}">${escapeHtml(name)} ${ok ? '✓' : '✗'}</span>`
     )).join('');
+    const igLabel = ig.available ? `ims-go v${ig.version || '0.1'} ✓` : 'ims-go 未安装';
+    const igCls = ig.available
+      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+      : 'bg-slate-800 text-slate-400 border-slate-700';
+    htmlChips += `<span class="px-2 py-0.5 rounded-md text-[10px] font-mono border ${igCls}" title="${escapeHtml(ig.path || '')}">${escapeHtml(igLabel)}</span>`;
+    envEl.innerHTML = htmlChips;
+  }
+
+  const igHint = document.getElementById('vowifi-imsgo-hint');
+  if (igHint) {
+    const curEng = String(st.engine || cfg.engine || 'python');
+    if (!ig.available) {
+      igHint.textContent = '⚠️ 未检测到外置 /opt/mu300/bin/mu300-ims-go 二进制；当前可正常使用 Python 轻量引擎，或部署后切换。';
+    } else if (curEng === 'ims-go' && state === 'registered') {
+      igHint.textContent = `✅ 当前正以 ims-go v${ig.version || '0.1'}（${ig.ims_go_version || 'gVisor'}）运行并注册成功，可直接执行下方 USSI / TS.43 / 通话信令操作（实时音频流规划于 P3-2b）。`;
+    } else if (curEng === 'ims-go') {
+      igHint.textContent = `引擎已配置为 ims-go v${ig.version || '0.1'}，当前隧道状态为「${badgeText}」，启动并注册后可使用下方 USSI / TS.43 / 通话信令功能。`;
+    } else {
+      igHint.textContent = `外置 ims-go v${ig.version || '0.1'}（${ig.size_mb || '--'} MB · GPL-3.0 独立子进程）已安装就绪；日常纯短信建议保持 Python 轻量引擎，需 USSI / TS.43 / 通话信令时请在左侧切为 ims-go 并重启隧道。`;
+    }
+  }
+  const ts43Badge = document.getElementById('vowifi-ts43-files-badge');
+  if (ts43Badge) {
+    ts43Badge.textContent = `ims.json: ${ig.has_ims_json ? '✓' : '✗'} · wfc.json: ${ig.has_wfc_json ? '✓' : '✗'}`;
+  }
+  const callStEl = document.getElementById('vowifi-call-state');
+  if (callStEl) {
+    const ac = st.active_call;
+    if (ac && ac.state) {
+      const peer = ac.from || ac.to || '对方';
+      callStEl.textContent = `${ac.direction === 'incoming' ? '来电' : '去电'} ${peer} · ${ac.state}`;
+      callStEl.className = 'px-2 py-0.5 rounded text-[10px] font-mono bg-amber-500/20 text-amber-300 border border-amber-500/40 font-bold';
+    } else {
+      callStEl.textContent = '当前无活动通话';
+      callStEl.className = 'px-2 py-0.5 rounded text-[10px] font-mono bg-slate-800 text-slate-400 border border-slate-700';
+    }
+  }
+  if (st.entitlement) {
+    renderVowifiEntitlementResult(st.entitlement);
   }
 
   // Diagnostic logs
@@ -5593,6 +5633,7 @@ function renderVowifiStatus(res, fillForm = false, skipFormFill = false) {
     const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v ?? ''; };
     const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
 
+    setVal('vowifi-engine-select', cfg.engine || 'python');
     setVal('vowifi-route-mode', cfg.route_mode || 'auto');
     setVal('vowifi-socks5-host', cfg.socks5_host || '');
     setVal('vowifi-socks5-port', cfg.socks5_port || 1080);
@@ -5689,6 +5730,7 @@ function collectVowifiFormPayload() {
   const val = (id, d = '') => { const el = document.getElementById(id); return el ? el.value : d; };
   const chk = (id, d = false) => { const el = document.getElementById(id); return el ? Boolean(el.checked) : d; };
   const payload = {
+    engine: val('vowifi-engine-select', 'python'),
     preset: val('vowifi-preset-select', 'vodafone_nl'),
     route_mode: val('vowifi-route-mode', 'auto'),
     socks5_host: val('vowifi-socks5-host', '').trim(),
@@ -5771,6 +5813,75 @@ async function controlVowifiService(action) {
   } else {
     showToast('操作失败: ' + ((res && res.error) || ''), false);
   }
+}
+
+function renderVowifiEntitlementResult(ent) {
+  const outEl = document.getElementById('vowifi-ts43-output');
+  if (!outEl || !ent) return;
+  outEl.classList.remove('hidden');
+  const wsUrl = String(ent.websheet_url || '').trim();
+  const safeWs = wsUrl.startsWith('https://') ? wsUrl : '';
+  const statusTxt = ent.entitled ? '✅ 已授权激活 (entitled)' : (ent.pending ? '⏳ 等待确认 (pending)' : `⚠️ 操作: ${ent.action || 'unknown'}`);
+  outEl.innerHTML = `
+    <div class="text-emerald-300 font-semibold">${escapeHtml(statusTxt)}${ent.scheme ? ` · 协议: ${escapeHtml(ent.scheme)}` : ''}</div>
+    ${ent.carrier ? `<div>运营商: ${escapeHtml(ent.carrier)}${ent.msisdn ? ` · 号码: ${escapeHtml(ent.msisdn)}` : ''}</div>` : ''}
+    ${ent.detail ? `<div class="text-amber-300">说明: ${escapeHtml(ent.detail)}</div>` : ''}
+    ${safeWs ? `<div>认证页面: <a href="${escapeHtml(safeWs)}" target="_blank" rel="noopener noreferrer" class="text-cyan-300 underline break-all">${escapeHtml(safeWs)}</a></div>` : ''}
+  `;
+}
+
+async function sendVowifiUssd(action) {
+  const inputEl = document.getElementById('vowifi-ussd-code');
+  const outEl = document.getElementById('vowifi-ussd-output');
+  const code = inputEl ? inputEl.value.trim() : '';
+  if (action !== 'close' && !code) {
+    showToast('请先输入 USSI 指令或回复内容', false);
+    return;
+  }
+  showToast('正在执行 USSI 交互...');
+  const res = await apiCall('vowifi.ussd', { action, code });
+  if (outEl) {
+    outEl.classList.remove('hidden');
+    if (res && res.ok) {
+      outEl.textContent = `${res.message || '完成'}\n[状态: ${res.closed ? '会话已结束' : '等待继续回复'}${res.error_code ? ` · code=${res.error_code}` : ''}]`;
+    } else {
+      outEl.textContent = `错误: ${(res && res.error) || 'USSI 执行失败'}`;
+    }
+  }
+  showToast((res && res.ok) ? 'USSI 响应已返回' : ((res && res.error) || 'USSI 执行失败'), Boolean(res && res.ok));
+}
+
+async function checkVowifiEntitlement() {
+  showToast('正在检查 GSMA TS.43 / WFC 开通资格...');
+  const res = await apiCall('vowifi.entitlement', {});
+  if (res && res.ok) {
+    renderVowifiEntitlementResult(res);
+    showToast(res.entitled ? 'WFC 资格检查通过' : '已获取 WFC 资格检查结果');
+    loadVowifiStatus(false, true);
+  } else {
+    const outEl = document.getElementById('vowifi-ts43-output');
+    if (outEl) {
+      outEl.classList.remove('hidden');
+      outEl.innerHTML = `<div class="text-amber-300">${escapeHtml((res && res.error) || 'TS.43 检查失败')}</div>`;
+    }
+    showToast((res && res.error) || 'TS.43 检查失败', false);
+  }
+}
+
+async function controlVowifiCall(action) {
+  const to = (document.getElementById('vowifi-call-to') || {}).value || '';
+  const digits = (document.getElementById('vowifi-call-dtmf') || {}).value || '';
+  if (action === 'dial' && !to.trim()) {
+    showToast('请先输入被叫号码', false);
+    return;
+  }
+  if (action === 'dtmf' && !digits.trim()) {
+    showToast('请先输入 DTMF 按键', false);
+    return;
+  }
+  const res = await apiCall('vowifi.call', { action, to: to.trim(), digits: digits.trim() });
+  showToast((res && res.ok) ? (res.msg || '通话指令已执行') : ((res && res.error) || '通话指令失败'), Boolean(res && res.ok));
+  loadVowifiStatus(false, true);
 }
 
 async function runVowifiSimCheck() {

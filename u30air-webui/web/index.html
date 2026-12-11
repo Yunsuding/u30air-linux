@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>U30Air Linux · 智能控制台</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='1' x2='1' y2='0'%3E%3Cstop offset='0' stop-color='%2306b6d4'/%3E%3Cstop offset='1' stop-color='%234f46e5'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Ctext x='32' y='41' text-anchor='middle' fill='%23fff' font-family='system-ui,sans-serif' font-weight='900' font-size='26'%3E5G%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/app.css?v=08c362a2">
+  <link rel="stylesheet" href="/app.css?v=1f0006cd">
 </head>
 <body class="bg-[#0b0f19] text-slate-200 font-sans antialiased min-h-screen flex flex-col scrollbar-thin selection:bg-cyan-500 selection:text-white relative">
 
@@ -1177,6 +1177,14 @@
 
             <div class="space-y-3">
               <div>
+                <label class="block text-slate-300 font-medium mb-1">底层隧道引擎</label>
+                <select id="vowifi-engine-select" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-cyan-500">
+                  <option value="python">Python 轻量引擎（默认 · SMS / 拒接）</option>
+                  <option value="ims-go">ims-go 外置引擎（GPL-3.0 · USSI / TS.43 / 通话信令）</option>
+                </select>
+              </div>
+
+              <div>
                 <label class="block text-slate-300 font-medium mb-1">运营商预设</label>
                 <select id="vowifi-preset-select" onchange="onVowifiPresetChange()" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-cyan-500"></select>
                 <div id="vowifi-preset-notes" class="mt-2 p-2.5 rounded-xl bg-slate-900/70 border border-slate-800 text-[11px] text-slate-300 leading-relaxed"></div>
@@ -1392,6 +1400,65 @@
               <div id="vowifi-simcheck-box" class="hidden p-3 rounded-xl bg-slate-900/80 border border-slate-800 space-y-1.5 font-mono text-[11px]"></div>
               <div id="vowifi-probe-box" class="hidden space-y-2"></div>
             </div>
+
+            <details id="vowifi-imsgo-tools-card" class="glass-card rounded-2xl p-5 space-y-3">
+              <summary class="cursor-pointer font-semibold text-white text-sm flex items-center justify-between gap-2 select-none">
+                <span>🚀 外置 ims-go 扩展能力（USSI / TS.43 / 通话信令）</span>
+                <span class="px-2 py-0.5 rounded text-[10px] font-mono bg-slate-800 text-slate-300 border border-slate-700">GPL-3.0 独立子进程</span>
+              </summary>
+              <div class="space-y-3 pt-2 border-t border-slate-800/80">
+                <div id="vowifi-imsgo-hint" class="p-2.5 rounded-xl bg-slate-900/75 border border-slate-800 text-[11px] text-slate-300 leading-relaxed">
+                  提示：需在左侧「底层隧道引擎」切换为 ims-go 并保存/重启隧道后激活；日常纯短信收发与保号可继续保持 Python 轻量引擎（约 27 MB 内存）。实时浏览器麦克风/扬声器语音音频流规划为后续 P3-2b 扩展。
+                </div>
+
+                <!-- USSI (USSD over IMS) -->
+                <div class="p-3 rounded-xl bg-slate-900/75 border border-slate-800 space-y-2">
+                  <div class="flex items-center justify-between">
+                    <span class="font-semibold text-cyan-300">📟 USSI (USSD over IMS)</span>
+                    <span class="text-[10px] text-slate-400">支持多轮查询与会话回复</span>
+                  </div>
+                  <div class="flex flex-wrap items-center gap-2">
+                    <input id="vowifi-ussd-code" type="text" placeholder="输入指令或回复内容（例：*#100# 或 1）" class="flex-1 min-w-[160px] bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+                    <button type="button" onclick="sendVowifiUssd('send')" class="px-3 py-1.5 rounded-lg bg-cyan-600/25 hover:bg-cyan-600/35 text-cyan-200 border border-cyan-500/40 font-semibold transition">发送</button>
+                    <button type="button" onclick="sendVowifiUssd('reply')" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition">回复</button>
+                    <button type="button" onclick="sendVowifiUssd('close')" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-rose-950 text-slate-300 hover:text-rose-300 border border-slate-700 transition">结束会话</button>
+                  </div>
+                  <pre id="vowifi-ussd-output" class="hidden p-2.5 rounded-lg bg-slate-950 border border-slate-800 text-[11px] font-mono text-emerald-300 whitespace-pre-wrap break-words max-h-36 overflow-y-auto"></pre>
+                </div>
+
+                <!-- GSMA TS.43 / WFC Entitlement -->
+                <div class="p-3 rounded-xl bg-slate-900/75 border border-slate-800 space-y-2">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <span class="font-semibold text-purple-300">🪪 GSMA TS.43 / WFC 开通资格检查</span>
+                    <span id="vowifi-ts43-files-badge" class="px-2 py-0.5 rounded text-[10px] font-mono bg-slate-800 text-slate-400 border border-slate-700">/etc/mu300/ims-go: 未检测</span>
+                  </div>
+                  <div class="flex flex-wrap items-center gap-2">
+                    <button type="button" onclick="checkVowifiEntitlement()" class="px-3 py-1.5 rounded-lg bg-purple-600/25 hover:bg-purple-600/35 text-purple-200 border border-purple-500/40 font-semibold transition">🔎 检查 TS.43 WFC 资格</button>
+                    <span class="text-[11px] text-slate-400">可按 ims-go 格式在 <code class="font-mono text-slate-300">/etc/mu300/ims-go/wfc.json</code> 补充运营商规则</span>
+                  </div>
+                  <div id="vowifi-ts43-output" class="hidden p-2.5 rounded-lg bg-slate-950 border border-slate-800 text-[11px] font-mono text-slate-200 space-y-1"></div>
+                </div>
+
+                <!-- Voice Call Signaling + DTMF -->
+                <div class="p-3 rounded-xl bg-slate-900/75 border border-slate-800 space-y-2">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <span class="font-semibold text-amber-300">📞 通话信令与 DTMF 交互</span>
+                    <span id="vowifi-call-state" class="px-2 py-0.5 rounded text-[10px] font-mono bg-slate-800 text-slate-400 border border-slate-700">当前无活动通话</span>
+                  </div>
+                  <div class="flex flex-wrap items-center gap-2">
+                    <input id="vowifi-call-to" type="text" placeholder="被叫号码（例：+44800...）" class="flex-1 min-w-[150px] bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+                    <button type="button" onclick="controlVowifiCall('dial')" class="px-3 py-1.5 rounded-lg bg-emerald-600/25 hover:bg-emerald-600/35 text-emerald-200 border border-emerald-500/40 font-semibold transition">📞 拨出</button>
+                    <button type="button" onclick="controlVowifiCall('answer')" class="px-2.5 py-1.5 rounded-lg bg-cyan-600/25 hover:bg-cyan-600/35 text-cyan-200 border border-cyan-500/40 transition">接听</button>
+                    <button type="button" onclick="controlVowifiCall('hangup')" class="px-2.5 py-1.5 rounded-lg bg-rose-600/25 hover:bg-rose-600/35 text-rose-200 border border-rose-500/40 transition">拒接/挂断</button>
+                  </div>
+                  <div class="flex flex-wrap items-center gap-2">
+                    <input id="vowifi-call-dtmf" type="text" placeholder="DTMF 按键（例：123#）" class="w-40 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+                    <button type="button" onclick="controlVowifiCall('dtmf')" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-200 border border-slate-700 transition">发送 DTMF</button>
+                    <span class="text-[10px] text-slate-500">（关闭「来电自动拒接」可在此手动接听或挂断）</span>
+                  </div>
+                </div>
+              </div>
+            </details>
 
             <div class="glass-card rounded-2xl p-5 space-y-3">
               <div class="flex items-center justify-between pb-2 border-b border-slate-800">
@@ -3148,6 +3215,6 @@
   </div>
 
   <!-- 核心逻辑脚本 (模块化外置强缓存) -->
-  <script src="/app.js?v=dc5632e0" defer></script>
+  <script src="/app.js?v=eadd92c2" defer></script>
 </body>
 </html>

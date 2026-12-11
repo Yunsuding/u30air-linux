@@ -16,6 +16,7 @@ import selectors
 import signal
 import socket
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -93,6 +94,8 @@ MESSAGES_FILE = os.environ.get("MU300_VOWIFI_MESSAGES", "/etc/mu300/vowifi-messa
 EVENTS_FILE = os.environ.get("MU300_VOWIFI_EVENTS", "/run/mu300/vowifi-events.jsonl")
 CTL_SOCK_PATH = os.environ.get("MU300_VOWIFI_SOCK", "/run/mu300/vowifi-ctl.sock")
 PID_FILE = os.environ.get("MU300_VOWIFI_PID", "/run/mu300/vowifi.pid")
+IMS_GO_BIN = os.environ.get("MU300_IMS_GO_BIN", "/opt/mu300/bin/mu300-ims-go")
+IMS_GO_CARRIER_DIR = os.environ.get("MU300_IMS_GO_CARRIER_DIR", "/etc/mu300/ims-go")
 
 MAX_MESSAGES = _STORE_MAX_MESSAGES
 MAX_LOG_EVENTS = 40
@@ -102,6 +105,7 @@ STATE_LABELS = {
     "starting": "正在启动预检...",
     "waiting_sim": "等待副卡写入/启用有效 eSIM",
     "suspended_sim_active": "已暂停 (目标卡槽当前正作主卡上网)",
+    "entitlement_check": "正在执行运营商 WFC / TS.43 资格检查...",
     "probing": "正在选择可用传输路由...",
     "ike_connecting": "正在与运营商 ePDG 建立 IKEv2/EAP-AKA 隧道...",
     "ims_registering": "隧道已通，正在向 IMS P-CSCF 鉴权注册...",
@@ -114,6 +118,7 @@ HOST_RE = re.compile(r"^[A-Za-z0-9.\-:\[\]]{0,253}$")
 IMS_APN_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,98}[A-Za-z0-9])?$")
 ICCID_RE = re.compile(r"^[0-9A-Fa-f]{15,22}$")
 CARD_POLICY_KEYS = (
+    "engine",
     "preset",
     "route_mode",
     "epdg_host",
@@ -168,6 +173,7 @@ def _load_json(path: str, default=None):
 def default_config() -> dict:
     p = get_preset(DEFAULT_PRESET)
     return {
+        "engine": "python",
         "preset": DEFAULT_PRESET,
         "slot": 2,
         "route_mode": "auto",
@@ -299,6 +305,16 @@ def delete_card_policy(iccid: str) -> dict:
 def validate_and_save_config(patch: dict) -> dict:
     cur = load_config()
     data = dict(patch or {})
+
+    if "engine" in data:
+        eng = str(data["engine"] or "python").strip().lower()
+        if eng not in ("python", "ims-go"):
+            raise ValueError("不支持的 VoWiFi 引擎，仅支持 python 或 ims-go")
+        if eng == "ims-go":
+            bin_path = os.environ.get("MU300_IMS_GO_BIN", IMS_GO_BIN)
+            if not (os.path.isfile(bin_path) and os.access(bin_path, os.X_OK)):
+                raise ValueError(f"未检测到外置 ims-go 二进制 ({bin_path})，请先构建或部署后再切换")
+        cur["engine"] = eng
 
     if "preset" in data:
         p_id = str(data["preset"] or DEFAULT_PRESET).strip().lower()
@@ -437,6 +453,44 @@ def emit_push_event(ev: dict):
         os.close(fd)
 
 
+def get_ims_go_info() -> dict:
+    bin_path = os.environ.get("MU300_IMS_GO_BIN", IMS_GO_BIN)
+    carrier_dir = os.environ.get("MU300_IMS_GO_CARRIER_DIR", IMS_GO_CARRIER_DIR)
+    info = {
+        "available": False,
+        "path": bin_path,
+        "version": "",
+        "go_version": "",
+        "ims_go_version": "",
+        "license": "GPL-3.0",
+        "features": [],
+        "size_mb": 0.0,
+        "carrier_dir": carrier_dir,
+        "has_ims_json": os.path.isfile(os.path.join(carrier_dir, "ims.json")),
+        "has_wfc_json": os.path.isfile(os.path.join(carrier_dir, "wfc.json")),
+    }
+    if os.path.isfile(bin_path):
+        try:
+            info["size_mb"] = round(os.path.getsize(bin_path) / (1024 * 1024), 2)
+        except OSError:
+            pass
+    if os.path.isfile(bin_path) and os.access(bin_path, os.X_OK):
+        try:
+            proc = subprocess.run([bin_path, "version"], capture_output=True, text=True, timeout=3)
+            if proc.returncode == 0 and proc.stdout.strip():
+                parsed = json.loads(proc.stdout.strip().splitlines()[-1])
+                if isinstance(parsed, dict) and parsed.get("ok"):
+                    info["available"] = True
+                    info["version"] = str(parsed.get("version") or "")
+                    info["go_version"] = str(parsed.get("go_version") or "")
+                    info["ims_go_version"] = str(parsed.get("ims_go_version") or "")
+                    info["license"] = str(parsed.get("license") or "GPL-3.0")
+                    info["features"] = list(parsed.get("features") or [])
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            pass
+    return info
+
+
 def env_readiness() -> dict:
     lc = libcrypto_info()
     tun_ok = os.path.exists("/dev/net/tun")
@@ -447,6 +501,7 @@ def env_readiness() -> dict:
         "tun_available": tun_ok,
         "xfrm_available": xfrm_ok,
         "ip_available": ip_ok,
+        "ims_go": get_ims_go_info(),
     }
 
 
@@ -468,6 +523,7 @@ def get_status() -> dict:
         st = {
             "state": "stopped",
             "state_label": STATE_LABELS["stopped"],
+            "engine": cfg.get("engine", "python"),
             "pid": 0,
             "started_at": "",
             "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -520,6 +576,39 @@ def send_ctl_command(payload: dict, timeout: float = 12.0) -> dict:
         return {"ok": 0, "error": str(exc)}
     finally:
         s.close()
+
+
+def _require_ims_go_running():
+    st = _load_json(STATUS_FILE, {})
+    if not st or not _daemon_alive(st):
+        return {"ok": 0, "error": "VoWiFi 守护进程尚未启动，请先切换到 ims-go 引擎并启动隧道"}
+    if str(st.get("engine") or "python").strip().lower() != "ims-go":
+        return {"ok": 0, "error": "该功能需将 VoWiFi 底层引擎切换为 ims-go 并重启隧道后使用"}
+    return None
+
+
+def send_ussd(code: str = "", action: str = "send") -> dict:
+    err = _require_ims_go_running()
+    if err:
+        return err
+    return send_ctl_command({"cmd": "ussd", "action": str(action or "send"), "code": str(code or "")}, timeout=30.0)
+
+
+def check_entitlement() -> dict:
+    err = _require_ims_go_running()
+    if err:
+        return err
+    return send_ctl_command({"cmd": "entitlement"}, timeout=35.0)
+
+
+def control_call(action: str, to: str = "", digits: str = "") -> dict:
+    err = _require_ims_go_running()
+    if err:
+        return err
+    return send_ctl_command(
+        {"cmd": "call", "action": str(action or ""), "to": str(to or ""), "digits": str(digits or "")},
+        timeout=25.0,
+    )
 
 
 class VowifiDaemon:
@@ -1248,6 +1337,90 @@ class VowifiDaemon:
                 pass
 
 
+def run_ims_go_daemon() -> int:
+    bin_path = os.environ.get("MU300_IMS_GO_BIN", IMS_GO_BIN)
+    carrier_dir = os.environ.get("MU300_IMS_GO_CARRIER_DIR", IMS_GO_CARRIER_DIR)
+    if not (os.path.isfile(bin_path) and os.access(bin_path, os.X_OK)):
+        sys.stderr.write(f"外置 ims-go 二进制不可用: {bin_path}\n")
+        return 1
+
+    cfg = load_config()
+    eff_cfg = dict(cfg)
+    preset = get_preset(eff_cfg.get("preset") or DEFAULT_PRESET)
+    carrier_name = preset.get("name") or eff_cfg.get("preset") or ""
+
+    # Best-effort card policy + P3-1 external preset match before spawning external engine
+    try:
+        sim_prof = read_sim_ims_profile(slot=int(cfg.get("slot") or 2), preset_hint=cfg.get("preset") or DEFAULT_PRESET)
+        internal = sim_prof.get("_internal") or {}
+        cur_iccid = internal.get("iccid") or ""
+        imsi = internal.get("imsi") or ""
+        if cur_iccid:
+            eff_cfg, pol_hit = apply_card_policy(cur_iccid, cfg)
+            if pol_hit:
+                preset = get_preset(eff_cfg.get("preset") or DEFAULT_PRESET)
+                carrier_name = preset.get("name") or carrier_name
+        if str(eff_cfg.get("preset") or "").lower() == "auto" and imsi:
+            derived = derive_3gpp_fqdns(imsi, mnc_len=sim_prof.get("mnc_len", 2))
+            mcc_s = sim_prof.get("mcc") or derived.get("mcc") or ""
+            mnc_s = sim_prof.get("mnc") or derived.get("mnc") or ""
+            mp = match_preset_by_plmn(mcc_s, mnc_s, spn=sim_prof.get("spn") or "", iccid=cur_iccid, gid1=sim_prof.get("gid1") or "")
+            if mp:
+                eff_cfg = dict(eff_cfg)
+                carrier_name = mp.get("name") or carrier_name
+                for mk in ("epdg_host", "ims_domain", "apn", "sip_transport", "epdg_port", "reg_expires", "nat_keepalive"):
+                    if not eff_cfg.get(mk) and mp.get(mk):
+                        eff_cfg[mk] = mp[mk]
+            elif sim_prof.get("epdg_fqdn") or sim_prof.get("ims_domain"):
+                eff_cfg["epdg_host"] = eff_cfg.get("epdg_host") or sim_prof.get("epdg_fqdn") or ""
+                eff_cfg["ims_domain"] = eff_cfg.get("ims_domain") or sim_prof.get("ims_domain") or ""
+    except Exception:
+        pass
+
+    cmd = [
+        bin_path,
+        "run",
+        "--config", CONF_FILE,
+        "--status", STATUS_FILE,
+        "--messages", MESSAGES_FILE,
+        "--events", EVENTS_FILE,
+        "--sock", CTL_SOCK_PATH,
+        "--pid", PID_FILE,
+        "--carrier-dir", carrier_dir,
+        "--carrier-name", str(carrier_name),
+        "--epdg-host", str(eff_cfg.get("epdg_host") or preset.get("epdg_host") or ""),
+        "--ims-domain", str(eff_cfg.get("ims_domain") or preset.get("ims_domain") or ""),
+        "--apn", str(eff_cfg.get("apn") or preset.get("apn") or "ims"),
+        "--sip-transport", str(eff_cfg.get("sip_transport") or preset.get("sip_transport") or "tcp"),
+        "--epdg-port", str(int(eff_cfg.get("epdg_port") or preset.get("epdg_port") or 500)),
+        "--reg-expires", str(int(eff_cfg.get("reg_expires") or preset.get("reg_expires") or 3600)),
+        "--nat-keepalive", str(int(eff_cfg.get("nat_keepalive") or preset.get("nat_keepalive") or 25)),
+    ]
+    if eff_cfg.get("smsc"):
+        cmd.extend(["--smsc", str(eff_cfg["smsc"])])
+
+    proc = subprocess.Popen(cmd)
+
+    def _fwd_sig(signum, _frame):
+        if proc.poll() is None:
+            try:
+                proc.send_signal(signum)
+            except OSError:
+                pass
+
+    signal.signal(signal.SIGTERM, _fwd_sig)
+    signal.signal(signal.SIGINT, _fwd_sig)
+    try:
+        return proc.wait()
+    except KeyboardInterrupt:
+        _fwd_sig(signal.SIGTERM, None)
+        try:
+            return proc.wait(timeout=8)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            return 1
+
+
 def run_selftest() -> dict:
     """Self-contained on-device verification of crypto, IKE/ESP, AKA, and 3GPP SMS PDU."""
     checks = {}
@@ -1349,6 +1522,18 @@ def main():
     p_pdel.add_argument("--iccid", required=True, help="目标 eSIM ICCID")
 
     sub.add_parser("selftest", help="离线/真机全协议自检")
+    sub.add_parser("engine-info", help="检查外置 ims-go 二进制与载波配置就绪情况")
+
+    p_ussd = sub.add_parser("ussd", help="通过 ims-go 发送/回复/关闭 USSI 会话")
+    p_ussd.add_argument("--action", default="send", choices=["send", "reply", "close"])
+    p_ussd.add_argument("--code", default="")
+
+    sub.add_parser("entitlement", help="通过 ims-go 发起 GSMA TS.43 / WFC 资格检查")
+
+    p_call = sub.add_parser("call", help="通过 ims-go 发起或控制通话信令")
+    p_call.add_argument("--action", required=True, choices=["dial", "answer", "reject", "hangup", "dtmf"])
+    p_call.add_argument("--to", default="")
+    p_call.add_argument("--digits", default="")
 
     args = parser.parse_args()
 
@@ -1419,7 +1604,21 @@ def main():
     if args.cmd == "selftest":
         print(json.dumps(run_selftest(), ensure_ascii=False))
         return
+    if args.cmd == "engine-info":
+        print(json.dumps({"ok": 1, "ims_go": get_ims_go_info()}, ensure_ascii=False))
+        return
+    if args.cmd == "ussd":
+        print(json.dumps(send_ussd(args.code, action=args.action), ensure_ascii=False))
+        return
+    if args.cmd == "entitlement":
+        print(json.dumps(check_entitlement(), ensure_ascii=False))
+        return
+    if args.cmd == "call":
+        print(json.dumps(control_call(args.action, to=args.to, digits=args.digits), ensure_ascii=False))
+        return
     if args.cmd == "daemon":
+        if load_config().get("engine") == "ims-go":
+            sys.exit(run_ims_go_daemon())
         daemon = VowifiDaemon()
 
         def _sig_handler(_signum, _frame):
