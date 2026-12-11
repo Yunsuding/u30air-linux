@@ -239,4 +239,4 @@ bash standalone/upstream-installer/uninstall.sh
 
 ---
 
-> 下一步：系统刷好进入面板后，请继续阅读 **[`docs/USER_GUIDE.md`](./docs/USER_GUIDE.md)** 了解 5 分钟上手设置、各功能模块实战与高频排障 FAQ。
+> 下一步：系统刷好进入面板后，请继续阅读 **[`docs/USER_GUIDE.md`](./USER_GUIDE.md)** 了解 5 分钟上手设置、各功能模块实战与高频排障 FAQ。

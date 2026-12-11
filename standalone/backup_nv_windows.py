@@ -110,8 +110,8 @@ def main():
     serial = adb.run("get-serialno")
     if serial.startswith("MU300LINUX"):
         raise SystemExit(
-            f"错误：当前设备 ({serial}) 正在运行 MU300 Linux，而非原厂 Android！\n"
-            "若需备份原厂 Android 分区表与 NV 校准数据，请先切回 Android (sudo mu300-next-boot android && sudo reboot)。"
+            f"错误：当前设备 ({serial}) 正在运行 U30Air Linux / Ubuntu，而非原厂 Android！\n"
+            "若需备份原厂 Android 分区表与 NV 校准数据，请先切回 Android (sudo /opt/mu300/bin/mu300-next-boot android && sudo reboot)。"
         )
 
     uid = adb.su("id -u", check=False)

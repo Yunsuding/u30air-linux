@@ -47,8 +47,8 @@
 | 你当前设备所处状态 | 推荐入口 | 预计耗时 |
 | :--- | :--- | :---: |
 | **① 原厂 Android（尚未 Root）** | 先用浏览器打开仓库内离线图文指引 `standalone/upstream-installer/site/zh/install/index.html` 完成 Magisk Root，再走 **路径 A** | 15~25 分钟 |
-| **② 原厂 Android（已安装 Magisk Root）** | 按下方 **[路径 A](#-路径-a原厂-root-android--全离线刷入满血-ubuntu-2404)** 执行第 0~2 步（保命备份 NV → 刷底座 → 一键注入） | ~10 分钟 |
-| **③ 已刷过早期 `mu300-linux` (Ubuntu 24.04 + k5.4)** | 若还没装过改版 VPN/Mihomo 离线包，跑一次 `provision_device.py --mode clean`；已有全套运行环境可直接走 **[路径 B](#-路径-b已在运行-ubuntu-2404-底座--直接安装或热更新)** | ~1 分钟 |
+| **② 原厂 Android（已安装 Magisk Root）** | 按下方 **[路径 A](#路径-a原厂-root-android--全离线刷入满血-ubuntu-2404)** 执行第 0~2 步（保命备份 NV → 刷底座 → 一键注入） | ~10 分钟 |
+| **③ 已刷过早期 `mu300-linux` (Ubuntu 24.04 + k5.4)** | 若还没装过改版 VPN/Mihomo 离线包，跑一次 `provision_device.py --mode clean`；已有全套运行环境可直接走 **[路径 B](#路径-b已在运行-ubuntu-2404-底座--直接安装或热更新)** | ~1 分钟 |
 | **④ 已经安装旧版 `U30Air Linux` / 面板** | 本地 `git pull` 后运行 `python deploy.py --with-runtime` 平滑热更新（保留 Wi-Fi、订阅与策略规则） | ~15 秒 |
 | **⑤ 当前运行 OpenWrt 测试版** | 需先切回/恢复至原厂 Android（确保内核为展锐原厂 `5.4` 分支），再按 **路径 A** 全离线刷入 | ~15 分钟 |
 

@@ -47,8 +47,8 @@ With earlier upstream `mu300-linux` shifting focus to OpenWrt, **U30Air Linux** 
 | Your Current Device State | Recommended Path | Est. Time |
 | :--- | :--- | :---: |
 | **Stock Android (not rooted yet)** | Root with Magisk first (see local offline guide `standalone/upstream-installer/site/zh/install/index.html`), then follow **Track A** | 15–25 min |
-| **Stock Rooted Android (Magisk)** | Follow **[Track A](#-track-a-flash-a-stock-rooted-android-u30-air-100-offline)** (Step 0 NV backup → Step 1 clean base → Step 2 provision) | ~10 min |
-| **Already running `mu300-linux` (Ubuntu 24.04 + k5.4)** | Run `provision_device.py --mode clean` once if you do not have our patched VPN/Mihomo bundle yet; otherwise use **[Track B](#-track-b-already-running-ubuntu-2404-base)** | ~1 min |
+| **Stock Rooted Android (Magisk)** | Follow **[Track A](#track-a-flash-a-stock-rooted-android-u30-air-100-offline)** (Step 0 NV backup → Step 1 clean base → Step 2 provision) | ~10 min |
+| **Already running `mu300-linux` (Ubuntu 24.04 + k5.4)** | Run `provision_device.py --mode clean` once if you do not have our patched VPN/Mihomo bundle yet; otherwise use **[Track B](#track-b-already-running-ubuntu-2404-base)** | ~1 min |
 | **Updating an existing `U30Air Linux` setup** | `git pull && python deploy.py --with-runtime` (preserves Wi-Fi, subscriptions & policies) | ~15 sec |
 
 ---

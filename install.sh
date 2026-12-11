@@ -266,6 +266,6 @@ LAN_IP="${LAN_IP:-192.168.78.1}"
 
 echo ""
 echo "=================================================================="
-echo "  u30air-webui installed and running!"
+echo "  U30Air Linux Web Console installed and running!"
 echo "  Web Console URL: http://${LAN_IP}:8080/"
 echo "=================================================================="

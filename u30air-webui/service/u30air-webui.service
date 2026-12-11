@@ -1,5 +1,5 @@
 [Unit]
-Description=U30 Air Modern Lightweight WebUI Daemon
+Description=U30Air Linux Modern Lightweight WebUI Daemon
 After=network.target network-online.target
 Wants=network-online.target
 

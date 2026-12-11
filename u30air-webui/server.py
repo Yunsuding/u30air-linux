@@ -6051,7 +6051,9 @@ class WebUIHandler(BaseHTTPRequestHandler):
                 return
             res = run_mu300_api("backup.export")
             bfile = res.get("file", "") if isinstance(res, dict) else ""
-            bname = res.get("name", "mu300-backup.tar.gz") if isinstance(res, dict) else "mu300-backup.tar.gz"
+            bname = res.get("name", "u30air-backup.tar.gz") if isinstance(res, dict) else "u30air-backup.tar.gz"
+            if isinstance(bname, str) and bname.startswith("mu300-"):
+                bname = "u30air-" + bname[len("mu300-"):]
             if bfile and os.path.exists(bfile):
                 with open(bfile, "rb") as f:
                     content = f.read()
