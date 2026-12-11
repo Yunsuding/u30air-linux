@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>U30Air Linux · 智能控制台</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='1' x2='1' y2='0'%3E%3Cstop offset='0' stop-color='%2306b6d4'/%3E%3Cstop offset='1' stop-color='%234f46e5'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Ctext x='32' y='41' text-anchor='middle' fill='%23fff' font-family='system-ui,sans-serif' font-weight='900' font-size='26'%3E5G%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/app.css?v=96057b7f">
+  <link rel="stylesheet" href="/app.css?v=9edd2aa1">
 </head>
 <body class="bg-[#0b0f19] text-slate-200 font-sans antialiased min-h-screen flex flex-col scrollbar-thin selection:bg-cyan-500 selection:text-white relative">
 
@@ -894,6 +894,9 @@
               <option value="2" selected>目标卡槽: SIM 2 (内置/改装槽)</option>
               <option value="1">目标卡槽: SIM 1 (外置卡槽)</option>
             </select>
+            <button onclick="resetStandbyEsimSlot()" id="btn-esim-sim-reset" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-amber-950/60 text-amber-300 border border-slate-700 text-xs font-semibold transition" title="当待机副卡 AT/芯片偶发无响应时单次软复位卡槽（不影响主流量卡）">
+              🔌 复位待机副卡
+            </button>
             <button onclick="loadEsimOverview(true)" id="btn-esim-refresh" class="px-3.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-xs font-semibold transition">
               🔄 刷新芯片与号码
             </button>
@@ -1326,9 +1329,21 @@
                 </div>
               </details>
 
-              <button onclick="saveVowifiConfig()" class="w-full py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-semibold text-xs transition shadow-lg shadow-cyan-950/40">
-                💾 保存 VoWiFi 配置
-              </button>
+              <label class="flex items-center gap-2 text-[11px] text-slate-300 pt-1 cursor-pointer">
+                <input id="vowifi-auto-start-on-switch" type="checkbox" class="rounded border-slate-600 bg-slate-800 text-cyan-500">
+                <span>切到此 eSIM 号码后自动拉起 VoWiFi（按卡专属策略生效）</span>
+              </label>
+
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <button onclick="saveVowifiConfig()" class="w-full py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-semibold text-xs transition shadow-lg shadow-cyan-950/40">
+                  💾 保存 VoWiFi 配置
+                </button>
+                <button onclick="saveCurrentVowifiPolicy()" class="w-full py-2.5 rounded-xl bg-purple-600/30 hover:bg-purple-600/45 text-purple-200 border border-purple-500/40 font-semibold text-xs transition">
+                  📌 存为当前卡专属策略
+                </button>
+              </div>
+
+              <div id="vowifi-card-policies-box" class="space-y-1.5 pt-1"></div>
             </div>
           </div>
 
@@ -1357,13 +1372,37 @@
               <div id="vowifi-probe-box" class="hidden space-y-2"></div>
             </div>
 
-            <!-- 快捷发送 VoWiFi 保号短信 & 收件/来电记录 -->
+            <!-- 统一短信会话收件箱 & 保号外发 -->
             <div class="glass-card rounded-2xl p-5 space-y-3.5">
               <div class="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-800">
-                <h4 class="font-semibold text-white text-sm">💬 VoWiFi 短信收发与来电记录</h4>
-                <button onclick="clearVowifiMessages()" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-rose-950/60 text-slate-400 hover:text-rose-300 border border-slate-700 transition">
-                  清空记录
-                </button>
+                <div class="flex items-center gap-2">
+                  <h4 class="font-semibold text-white text-sm">💬 统一短信会话收件箱 &amp; 保号外发</h4>
+                  <span id="vowifi-unread-badge" class="hidden px-2 py-0.5 rounded-full text-[10px] font-mono bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">0 未读</span>
+                </div>
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <button onclick="setVowifiInboxView('threads')" id="btn-vowifi-view-threads" class="px-2 py-1 rounded-lg bg-cyan-600/30 text-cyan-200 border border-cyan-500/40 text-[11px] font-semibold transition">对话</button>
+                  <button onclick="setVowifiInboxView('timeline')" id="btn-vowifi-view-timeline" class="px-2 py-1 rounded-lg bg-slate-800 text-slate-300 border border-slate-700 text-[11px] transition">时间轴</button>
+                  <button onclick="markAllVowifiRead()" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-[11px] transition">全部已读</button>
+                  <button onclick="exportVowifiMessages('html')" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-[11px] font-mono transition">HTML</button>
+                  <button onclick="exportVowifiMessages('json')" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-[11px] font-mono transition">JSON</button>
+                  <button onclick="exportVowifiMessages('csv')" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-[11px] font-mono transition">CSV</button>
+                  <button onclick="clearVowifiMessages()" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-rose-950/60 text-slate-400 hover:text-rose-300 border border-slate-700 text-[11px] transition">
+                    清空
+                  </button>
+                </div>
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                <select id="vowifi-inbox-card" onchange="onVowifiInboxFilterChange()" class="sm:col-span-3 bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1.5 text-slate-200 text-[11px] focus:outline-none focus:border-cyan-500">
+                  <option value="">全部卡片</option>
+                </select>
+                <select id="vowifi-inbox-channel" onchange="onVowifiInboxFilterChange()" class="sm:col-span-3 bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1.5 text-slate-200 text-[11px] focus:outline-none focus:border-cyan-500">
+                  <option value="all">全部通道 (VoWiFi + 蜂窝)</option>
+                  <option value="vowifi">仅 VoWiFi IMS</option>
+                  <option value="cellular">仅蜂窝短信</option>
+                </select>
+                <input id="vowifi-inbox-search" type="text" oninput="onVowifiInboxFilterChange(true)" placeholder="搜索号码 / 验证码 / 关键词..." class="sm:col-span-5 bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1.5 text-white text-[11px] focus:outline-none focus:border-cyan-500">
+                <button onclick="loadVowifiMessages(true)" class="sm:col-span-1 px-2 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 transition" title="同步最新蜂窝与 VoWiFi 消息">🔄</button>
               </div>
 
               <div class="grid grid-cols-1 sm:grid-cols-12 gap-2">
@@ -1374,7 +1413,16 @@
                 </button>
               </div>
 
-              <div id="vowifi-messages-list" class="space-y-2 max-h-52 overflow-y-auto scrollbar-thin">
+              <div id="vowifi-inbox-pane" class="grid grid-cols-1 md:grid-cols-12 gap-3">
+                <div id="vowifi-threads-list" class="md:col-span-5 space-y-1.5 max-h-72 overflow-y-auto scrollbar-thin pr-1">
+                  <div class="text-slate-500 text-center py-6">暂无会话记录</div>
+                </div>
+                <div id="vowifi-thread-detail" class="md:col-span-7 bg-slate-950/70 border border-slate-800 rounded-xl p-3 max-h-72 overflow-y-auto scrollbar-thin space-y-2">
+                  <div class="text-slate-500 text-center py-10">点击左侧号码查看对话与一键复制验证码</div>
+                </div>
+              </div>
+
+              <div id="vowifi-messages-list" class="hidden space-y-2 max-h-72 overflow-y-auto scrollbar-thin">
                 <div class="text-slate-500 text-center py-4">暂无 VoWiFi 短信或来电记录</div>
               </div>
             </div>
@@ -1548,6 +1596,58 @@
                   <input type="password" id="comm-wh-secret" placeholder="可选" class="w-full mt-1 bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-1.5 text-white font-mono">
                 </div>
               </div>
+
+              <div class="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-900/70 border border-slate-800">
+                <label class="flex items-center gap-1.5 cursor-pointer">
+                  <input type="checkbox" id="comm-tg-bot-enabled" class="rounded border-slate-700 text-cyan-500">
+                  <span class="text-slate-200 font-medium">启用 Telegram Bot 双向指令 (/status /sms /send /esim)</span>
+                </label>
+                <span id="comm-tg-bot-status" class="text-[11px] font-mono text-slate-500">未启用 (0 线程)</span>
+              </div>
+
+              <details class="rounded-xl bg-slate-900/50 border border-slate-800 p-2.5 space-y-2.5">
+                <summary class="cursor-pointer text-[11px] text-cyan-300 font-semibold select-none">⚙️ 更多推送通道（PushPlus / 邮件 SMTP）、关键词过滤与重试队列</summary>
+                <div class="space-y-2.5 pt-2">
+                  <div>
+                    <div class="flex justify-between text-[11px]">
+                      <label class="text-slate-400">PushPlus Token (微信推送)</label>
+                      <span id="comm-pushplus-status" class="text-slate-500 font-mono">未配置</span>
+                    </div>
+                    <input type="password" id="comm-pushplus-token" placeholder="输入 PushPlus Token" class="w-full mt-1 bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-1.5 text-white font-mono">
+                  </div>
+
+                  <div class="pt-1 border-t border-slate-800/80 space-y-2">
+                    <div class="flex justify-between text-[11px]">
+                      <span class="text-slate-400">SMTP 邮件通知</span>
+                      <span id="comm-smtp-status" class="text-slate-500 font-mono">未配置</span>
+                    </div>
+                    <div class="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                      <input type="text" id="comm-smtp-host" placeholder="smtp.example.com" class="sm:col-span-2 bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-1.5 text-white font-mono">
+                      <input type="number" id="comm-smtp-port" value="465" class="bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-1.5 text-white font-mono">
+                      <select id="comm-smtp-tls" class="bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-1.5 text-white font-mono">
+                        <option value="ssl">SSL</option>
+                        <option value="starttls">STARTTLS</option>
+                        <option value="none">无加密</option>
+                      </select>
+                    </div>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <input type="text" id="comm-smtp-user" placeholder="SMTP 账号" class="bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-1.5 text-white font-mono">
+                      <input type="password" id="comm-smtp-pass" placeholder="SMTP 授权码/密码" class="bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-1.5 text-white font-mono">
+                    </div>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <input type="text" id="comm-smtp-from" placeholder="发件邮箱 (可留空同账号)" class="bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-1.5 text-white font-mono">
+                      <input type="text" id="comm-smtp-to" placeholder="收件邮箱 (多个逗号分隔)" class="bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-1.5 text-white font-mono">
+                    </div>
+                  </div>
+
+                  <div>
+                    <label class="text-slate-400 text-[11px]">短信关键词屏蔽列表（命中则跳过推送，换行或逗号分隔）</label>
+                    <textarea id="comm-keyword-blocklist" rows="2" placeholder="如：退订, 营销, 推广" class="w-full mt-1 bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-1.5 text-white text-[11px]"></textarea>
+                  </div>
+
+                  <div id="comm-retry-stats" class="text-[11px] font-mono text-slate-400">重试队列：待重试 0 条</div>
+                </div>
+              </details>
             </div>
 
             <div class="flex gap-2 pt-1">
@@ -2766,6 +2866,6 @@
   </div>
 
   <!-- 核心逻辑脚本 (模块化外置强缓存) -->
-  <script src="/app.js?v=7a87c390" defer></script>
+  <script src="/app.js?v=6058fcf9" defer></script>
 </body>
 </html>

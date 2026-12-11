@@ -1,6 +1,9 @@
+from datetime import date, datetime, timedelta, timezone
 import hashlib
+import hmac
 import importlib.machinery
 import importlib.util
+import json
 import os
 import struct
 import sys
@@ -20,7 +23,7 @@ VOWIFI_LIB_DIR = STANDALONE_DIR / "device-runtime" / "opt-mu300" / "lib"
 if str(VOWIFI_LIB_DIR) not in sys.path:
     sys.path.insert(0, str(VOWIFI_LIB_DIR))
 
-from vowifi import crypto, ikev2_esp, ims_sip, presets, sim_aka, sms_pdu  # noqa: E402
+from vowifi import crypto, ikev2_esp, ims_sip, presets, push_extra, sim_aka, sms_pdu, sms_store, tg_bot  # noqa: E402
 
 SPEC_SERVER = importlib.util.spec_from_file_location("u30air_oss_server_p3", OPEN_SOURCE_ROOT / "u30air-webui" / "server.py")
 SERVER = importlib.util.module_from_spec(SPEC_SERVER)
@@ -208,6 +211,71 @@ class OpenSourcePhase3VoWiFiTests(unittest.TestCase):
         with mock.patch.object(SERVER, "_VOWIFI_MOD", None), \
              mock.patch.object(SERVER, "VOWIFI_BIN_CANDIDATES", (str(VOWIFI_BIN_PATH),)):
             self.assertIsNotNone(SERVER._get_vowifi_module())
+
+    def test_p0_p1_p2_bidirectional_store_push_and_bot(self):
+        # Bidirectional Gm SA + LV RP-DATA + OTP + SCTS TZ
+        gm = ikev2_esp.GmEspSa(100, 200, b"\x11" * 16, b"\x22" * 20, local_ip="10.0.0.2", pcscf_ip="10.1.0.1", port_c=50601, port_s=50600, local_port_c=45453, local_port_s=45454)
+        w1 = gm.wrap_ip_packet(b"\x45\x00\x00\x20\x00\x01\x00\x00\x40\x06\x00\x00\x0a\x00\x00\x02\x0a\x01\x00\x01" + struct.pack("!HHII", 45453, 50600, 1, 0))
+        w4 = gm.wrap_ip_packet(b"\x45\x00\x00\x20\x00\x02\x00\x00\x40\x06\x00\x00\x0a\x00\x00\x02\x0a\x01\x00\x01" + struct.pack("!HHII", 45454, 50601, 2, 0))
+        self.assertEqual(struct.unpack("!II", w1[20:28])[0], 200)
+        self.assertEqual(struct.unpack("!II", w4[20:28])[0], 100)
+
+        self.assertEqual(sms_store.extract_otp_code("OTP for your request is '3B1AH'. It will expire in 20 minutes."), "3B1AH")
+        self.assertEqual(sms_store.extract_otp_code("It will expire in 20 minutes."), "")
+        exp_utc = datetime(2026, 12, 11, 11, 5, 8, tzinfo=timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M:%S")
+        self.assertEqual(sms_pdu._decode_scts(bytes([0x62, 0x21, 0x11, 0x11, 0x50, 0x80, 0x00])), exp_utc)
+
+        with tempfile.TemporaryDirectory(prefix="u30air-oss-p1p2-") as td:
+            td_p = Path(td)
+            msg_f = str(td_p / "messages.json")
+            ka_f = str(td_p / "keepalive.json")
+            retry_f = str(td_p / "retry.json")
+            sms_store.append_message({
+                "id": "in-1",
+                "direction": "inbound",
+                "kind": "sms",
+                "slot": 2,
+                "iccid_masked": "894410••••••9000",
+                "channel": "vowifi",
+                "unread": True,
+                "peer": "=SUM(A1)",
+                "text": "<b>Your verification code is '3B1AH'</b>",
+                "otp_code": "",
+                "time": "2026-12-11 19:05:08",
+            }, path=msg_f)
+            grouped = sms_store.merge_and_group_threads(sms_store.load_messages(path=msg_f))
+            self.assertEqual(grouped["total_unread"], 1)
+            self.assertEqual(grouped["items"][0]["otp_code"], "3B1AH")
+            csv_p = sms_store.export_messages_payload(grouped["items"], fmt="csv")
+            self.assertIn("'=SUM(A1)", csv_p["content"])
+            html_p = sms_store.export_messages_payload(grouped["items"], fmt="html")
+            self.assertNotIn("<b>Your", html_p["content"])
+
+            d_soon = (date.today() - timedelta(days=175)).strftime("%Y-%m-%d")
+            sms_store.set_keepalive("89441012345678909000", label="Test", cycle_days=180, last_activity=d_soon, path=ka_f)
+            self.assertEqual(len(sms_store.collect_due_keepalive_alerts(path=ka_f)), 1)
+            self.assertEqual(sms_store.collect_due_keepalive_alerts(path=ka_f), [])
+
+            sig = push_extra.sign_webhook_hmac("k", b"abc")
+            self.assertEqual(sig, "sha256=" + hmac.new(b"k", b"abc", hashlib.sha256).hexdigest())
+            rq = push_extra.PushReliabilityQueue(path=retry_f, backoff_steps=(5,), dedup_window=30.0)
+            iid = rq.enqueue("sms", "t", "b", now=10.0)
+            self.assertEqual(len(rq.due_items(now=16.0)), 1)
+            rq.mark_result(iid, True, now=16.0)
+            self.assertEqual(rq.stats()["pending"], 0)
+
+            bot = tg_bot.TelegramBotWorker(
+                get_config_cb=lambda: {"tg_bot_enabled": False, "tg_bot_token": "x", "tg_chat_id": "1"},
+                get_status_cb=lambda: {},
+                list_sms_cb=lambda n=5: grouped,
+                send_sms_cb=lambda to, txt: {"ok": 1, "msg": "ok"},
+                control_vowifi_cb=lambda a: {"ok": 1},
+                list_esim_cb=lambda: {"profiles": []},
+                enable_esim_cb=lambda i, a="": {"ok": 1},
+                list_keepalive_cb=lambda: [],
+            )
+            bot.sync_state()
+            self.assertFalse(bot.get_state()["running"])
 
 
 if __name__ == "__main__":

@@ -1141,11 +1141,41 @@ def set_default_smdp_addr(slot=2, smdp=""):
     return {"ok": 1, "default_smdp": addr, "msg": f"已将芯片默认 SM-DP+ 服务器设为 {addr}"}
 
 
+def reset_standby_sim_slot(slot=2):
+    """Perform safe single-shot radio/SIM slot re-enumeration on a standby SIM slot only."""
+    s_num = 2 if int(slot or 2) == 2 else 1
+    if os.path.exists("/run/mu300/sim-switching"):
+        return {"ok": 0, "slot": s_num, "error": "当前正在执行双卡切换，无法复位卡槽"}
+    if get_active_sim_slot_num() == s_num:
+        return {"ok": 0, "slot": s_num, "error": f"拒绝复位当前活跃上网卡槽 SIM {s_num}"}
+
+    bridge = Mu300AtFifoBridge(slot=s_num)
+    steps = []
+    try:
+        bridge.acquire_at_lock(wait_sec=25)
+        r0 = bridge.send_at("AT+CFUN=0", timeout_sec=8)
+        steps.append({"cmd": "AT+CFUN=0", "reply": r0.strip()[:120]})
+        time.sleep(1.0)
+        r2 = bridge.send_at("AT+SFUN=2", timeout_sec=8)
+        steps.append({"cmd": "AT+SFUN=2", "reply": r2.strip()[:120]})
+        time.sleep(1.5)
+        return {
+            "ok": 1,
+            "slot": s_num,
+            "steps": steps,
+            "msg": f"SIM {s_num} 待机副卡射频/卡槽已完成复位",
+        }
+    except Exception as exc:
+        return {"ok": 0, "slot": s_num, "steps": steps, "error": str(exc)}
+    finally:
+        bridge.release_at_lock()
+
+
 def main():
     parser = argparse.ArgumentParser(description="U30 Air eUICC (eSIM) Manager")
     parser.add_argument("cmd", choices=[
         "info", "enable", "disable", "delete", "nickname",
-        "download", "notif-process", "notif-remove", "set-smdp", "parse-lpa",
+        "download", "notif-process", "notif-remove", "set-smdp", "parse-lpa", "sim-reset",
     ])
     parser.add_argument("--slot", type=int, default=2, choices=[1, 2])
     parser.add_argument("--iccid", default="")
@@ -1189,6 +1219,8 @@ def main():
         out = remove_notifications(slot=args.slot, seq=args.seq)
     elif args.cmd == "set-smdp":
         out = set_default_smdp_addr(slot=args.slot, smdp=args.smdp)
+    elif args.cmd == "sim-reset":
+        out = reset_standby_sim_slot(slot=args.slot)
     else:
         out = {"ok": 0, "error": "unknown command"}
 

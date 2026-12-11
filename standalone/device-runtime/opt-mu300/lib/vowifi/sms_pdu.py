@@ -6,6 +6,7 @@ codec with full GSM 7-bit default alphabet + extension table, UCS-2, and UDH
 multipart concatenation reassembly / segmentation.
 """
 
+from datetime import datetime, timedelta, timezone
 import math
 import re
 import time
@@ -200,7 +201,24 @@ def _decode_scts(scts: bytes) -> str:
     for b in scts[:6]:
         vals.append(((b & 0x0F) * 10) + ((b >> 4) & 0x0F))
     yr, mo, dy, hr, mn, sc = vals
-    return f"20{yr:02d}-{mo:02d}-{dy:02d} {hr:02d}:{mn:02d}:{sc:02d}"
+    tz_b = scts[6]
+    lo = tz_b & 0x0F
+    hi = (tz_b >> 4) & 0x0F
+    sign = -1 if (lo & 0x08) else 1
+    quarters = (lo & 0x07) * 10 + hi
+    try:
+        dt = datetime(
+            2000 + yr,
+            mo,
+            dy,
+            hr,
+            mn,
+            sc,
+            tzinfo=timezone(timedelta(minutes=sign * quarters * 15)),
+        )
+        return dt.astimezone().strftime("%Y-%m-%d %H:%M:%S")
+    except (ValueError, OverflowError):
+        return f"20{yr:02d}-{mo:02d}-{dy:02d} {hr:02d}:{mn:02d}:{sc:02d}"
 
 
 def _parse_udh(ud: bytes) -> tuple:

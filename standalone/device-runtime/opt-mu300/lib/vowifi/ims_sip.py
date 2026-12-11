@@ -795,6 +795,7 @@ class ImsSipClient:
             ruri = f"sip:{sc_addr or 'smsc'}@{self.ims_domain};user=phone" if sc_addr else f"sip:{self.ims_domain}"
         from_uri = f"sip:{self.msisdn}@{self.ims_domain}" if self.msisdn else self.impu
 
+        all_acked = True
         for cur_rp_mr, rp_bytes in parts:
             evt = threading.Event()
             self._pending_rp[cur_rp_mr] = {"event": evt, "res": None}
@@ -819,9 +820,11 @@ class ImsSipClient:
                         rp_st = self._pending_rp[cur_rp_mr]["res"]
                         if rp_st and not rp_st.get("ok"):
                             raise RuntimeError(f"短信发送被运营商网关拒绝 (RP-ERROR cause={rp_st.get('cause')})")
+                    else:
+                        all_acked = False
             finally:
                 self._pending_rp.pop(cur_rp_mr, None)
-        return {"ok": True, "parts": len(parts)}
+        return {"ok": True, "parts": len(parts), "delivery_status": "ack" if all_acked else "accepted"}
 
     def deregister(self):
         if not self.registered or not self.sock:

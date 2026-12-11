@@ -4084,7 +4084,10 @@ def guess_carrier_from_ids(iccid="", imsi="", oper_code=""):
     return ""
 
 def extract_sms_otp(text):
-    """智能提取短信中的 4~8 位数字验证码 (兼容中英文常见模板，避开手机号与年份)"""
+    """智能提取短信中的 4~8 位数字或字母数字混合验证码（兼容 Vodafone/VOXI 等引号码）"""
+    store_mod = _get_vowifi_helper("vowifi.sms_store")
+    if store_mod is not None:
+        return store_mod.extract_otp_code(text)
     msg = str(text or "")
     if not msg:
         return ""
@@ -5052,8 +5055,18 @@ def load_comm_push_conf():
         "bark_url": "",
         "tg_bot_token": "",
         "tg_chat_id": "",
+        "tg_bot_enabled": False,
         "webhook_url": "",
         "webhook_secret": "",
+        "pushplus_token": "",
+        "smtp_host": "",
+        "smtp_port": 465,
+        "smtp_user": "",
+        "smtp_pass": "",
+        "smtp_from": "",
+        "smtp_to": "",
+        "smtp_tls": "ssl",
+        "keyword_blocklist": "",
         "push_sms": True,
         "push_calls": True,
         "auto_hangup_calls": False,
@@ -5062,6 +5075,14 @@ def load_comm_push_conf():
     for k, v in default_cfg.items():
         cfg.setdefault(k, v)
     return cfg
+
+def _mask_token_str(val):
+    s = str(val or "").strip()
+    if not s:
+        return ""
+    if len(s) > 12:
+        return f"{s[:6]}••••{s[-4:]}"
+    return "••••"
 
 def get_comm_push_public_view():
     cfg = load_comm_push_conf()
@@ -5080,7 +5101,8 @@ def get_comm_push_public_view():
             return s[:12] + "••••"
 
     tok = str(cfg.get("tg_bot_token") or "").strip()
-    tok_masked = (tok[:6] + "••••" + tok[-4:]) if len(tok) > 12 else ("••••" if tok else "")
+    pp_tok = str(cfg.get("pushplus_token") or "").strip()
+    q_obj = _get_push_retry_queue()
     return {
         "ok": 1,
         "config": {
@@ -5088,21 +5110,35 @@ def get_comm_push_public_view():
             "bark_configured": bool(cfg.get("bark_url")),
             "bark_preview": _mask_secret_url(cfg.get("bark_url")),
             "tg_configured": bool(tok and cfg.get("tg_chat_id")),
-            "tg_token_preview": tok_masked,
+            "tg_token_preview": _mask_token_str(tok),
             "tg_chat_id": str(cfg.get("tg_chat_id") or ""),
+            "tg_bot_enabled": bool(cfg.get("tg_bot_enabled", False)),
             "webhook_configured": bool(cfg.get("webhook_url")),
             "webhook_preview": _mask_secret_url(cfg.get("webhook_url")),
             "webhook_secret_set": bool(cfg.get("webhook_secret")),
+            "pushplus_configured": bool(pp_tok),
+            "pushplus_preview": _mask_token_str(pp_tok),
+            "smtp_configured": bool(cfg.get("smtp_host") and cfg.get("smtp_to")),
+            "smtp_host": str(cfg.get("smtp_host") or ""),
+            "smtp_port": int(cfg.get("smtp_port") or 465),
+            "smtp_user": str(cfg.get("smtp_user") or ""),
+            "smtp_pass_set": bool(cfg.get("smtp_pass")),
+            "smtp_from": str(cfg.get("smtp_from") or ""),
+            "smtp_to": str(cfg.get("smtp_to") or ""),
+            "smtp_tls": str(cfg.get("smtp_tls") or "ssl"),
+            "keyword_blocklist": str(cfg.get("keyword_blocklist") or ""),
             "push_sms": bool(cfg.get("push_sms", True)),
             "push_calls": bool(cfg.get("push_calls", True)),
             "auto_hangup_calls": bool(cfg.get("auto_hangup_calls", False)),
         },
+        "retry_queue": q_obj.stats() if q_obj else {"pending": 0, "max_items": 40, "last_error": ""},
+        "tg_bot": _get_tg_bot_worker_state(),
         "events": events[:20] if isinstance(events, list) else [],
     }
 
 def save_comm_push_conf(req_data):
     cfg = load_comm_push_conf()
-    for bool_k in ("enabled", "push_sms", "push_calls", "auto_hangup_calls"):
+    for bool_k in ("enabled", "push_sms", "push_calls", "auto_hangup_calls", "tg_bot_enabled"):
         if bool_k in req_data:
             cfg[bool_k] = bool(req_data[bool_k])
     if "bark_url" in req_data:
@@ -5116,7 +5152,7 @@ def save_comm_push_conf(req_data):
         if "••••" not in v:
             cfg["tg_bot_token"] = v
     if "tg_chat_id" in req_data:
-        cfg["tg_chat_id"] = str(req_data["tg_chat_id"] or "").strip()[:48]
+        cfg["tg_chat_id"] = str(req_data["tg_chat_id"] or "").strip()[:96]
     if "webhook_url" in req_data:
         v = str(req_data["webhook_url"] or "").strip()
         if v == "" or v.startswith(("http://", "https://")):
@@ -5125,17 +5161,54 @@ def save_comm_push_conf(req_data):
             return {"ok": 0, "error": "Webhook 地址需以 http:// 或 https:// 开头"}
     if "webhook_secret" in req_data:
         v = str(req_data["webhook_secret"] or "").strip()
-        if v != "••••":
+        if "••••" not in v:
             cfg["webhook_secret"] = v[:128]
+    if "pushplus_token" in req_data:
+        v = str(req_data["pushplus_token"] or "").strip()
+        if "••••" not in v:
+            cfg["pushplus_token"] = v[:128]
+    if "smtp_host" in req_data:
+        cfg["smtp_host"] = str(req_data["smtp_host"] or "").strip()[:128]
+    if "smtp_port" in req_data:
+        try:
+            sp = int(req_data["smtp_port"] or 465)
+            if not (1 <= sp <= 65535):
+                return {"ok": 0, "error": "SMTP 端口必须在 1~65535 之间"}
+            cfg["smtp_port"] = sp
+        except (TypeError, ValueError):
+            return {"ok": 0, "error": "SMTP 端口格式无效"}
+    if "smtp_tls" in req_data:
+        tls_v = str(req_data["smtp_tls"] or "ssl").strip().lower()
+        if tls_v not in ("ssl", "starttls", "none"):
+            return {"ok": 0, "error": "SMTP 加密方式仅支持 ssl / starttls / none"}
+        cfg["smtp_tls"] = tls_v
+    for sk, max_l in (("smtp_user", 128), ("smtp_from", 128), ("smtp_to", 256), ("keyword_blocklist", 1024)):
+        if sk in req_data:
+            cfg[sk] = str(req_data[sk] or "").strip()[:max_l]
+    if "smtp_pass" in req_data:
+        v = str(req_data["smtp_pass"] or "")
+        if "••••" not in v:
+            cfg["smtp_pass"] = v[:128]
+
     if req_data.get("clear_bark"):
         cfg["bark_url"] = ""
     if req_data.get("clear_tg"):
         cfg["tg_bot_token"] = ""
         cfg["tg_chat_id"] = ""
+        cfg["tg_bot_enabled"] = False
     if req_data.get("clear_webhook"):
         cfg["webhook_url"] = ""
         cfg["webhook_secret"] = ""
+    if req_data.get("clear_pushplus"):
+        cfg["pushplus_token"] = ""
+    if req_data.get("clear_smtp"):
+        cfg["smtp_host"] = ""
+        cfg["smtp_user"] = ""
+        cfg["smtp_pass"] = ""
+        cfg["smtp_from"] = ""
+        cfg["smtp_to"] = ""
     _atomic_write_text(COMM_PUSH_CONF_FILE, json.dumps(cfg, ensure_ascii=False, indent=2), mode=0o600)
+    _sync_tg_bot_worker()
     res = get_comm_push_public_view()
     res["msg"] = "通知推送与来电规则已保存"
     return res
@@ -5154,21 +5227,37 @@ def record_comm_event(kind, title, detail, ok=True):
     cur["items"] = items[:30]
     _atomic_write_text(COMM_EVENTS_FILE, json.dumps(cur, ensure_ascii=False), mode=0o600)
 
-def _post_json_url(url, payload, headers=None, timeout=8):
+def _post_bytes_url(url, raw_bytes, headers=None, timeout=8):
     hdrs = {"Content-Type": "application/json; charset=utf-8", "User-Agent": "U30Air-WebUI/1.0"}
     if headers:
         hdrs.update(headers)
-    data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(url, data=data, headers=hdrs, method="POST")
+    req = urllib.request.Request(url, data=raw_bytes, headers=hdrs, method="POST")
     ctx = ssl.create_default_context()
     with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
         return resp.status, resp.read(4096).decode("utf-8", errors="ignore")
 
-def dispatch_comm_push(title, body, category="sms", otp_code="", meta=None, force=False):
-    """向已配置的 Bark / Telegram Bot / 自定义 Webhook 并发投递短信、验证码、来电或切卡告警"""
+def _post_json_url(url, payload, headers=None, timeout=8):
+    data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    return _post_bytes_url(url, data, headers=headers, timeout=timeout)
+
+def dispatch_comm_push(title, body, category="sms", otp_code="", meta=None, force=False, _from_retry=False):
+    """向已配置的 Bark / Telegram / PushPlus / 邮件 / Webhook 并发投递通知（含关键词过滤、去重与重试入队）"""
     cfg = load_comm_push_conf()
     if not force and not cfg.get("enabled"):
         return {"ok": 0, "skipped": True, "error": "推送总开关未启用"}
+
+    extra_mod = _get_vowifi_helper("vowifi.push_extra")
+    if not force and extra_mod:
+        hit_kw = extra_mod.is_blocked_by_keywords(title, body, cfg.get("keyword_blocklist", ""))
+        if hit_kw:
+            record_comm_event(category, f"[已过滤] {title}", f"命中屏蔽词: {hit_kw}", ok=True)
+            return {"ok": 0, "skipped": True, "blocked_keyword": hit_kw}
+
+    retry_q = _get_push_retry_queue()
+    if not force and not _from_retry and retry_q:
+        fp = retry_q.make_fingerprint(category, title, body)
+        if retry_q.is_duplicate(fp):
+            return {"ok": 0, "skipped": True, "dedup": True}
 
     results = []
     bark_url = str(cfg.get("bark_url") or "").strip().rstrip("/")
@@ -5199,20 +5288,28 @@ def dispatch_comm_push(title, body, category="sms", otp_code="", meta=None, forc
     tg_tok = str(cfg.get("tg_bot_token") or "").strip()
     tg_chat = str(cfg.get("tg_chat_id") or "").strip()
     if tg_tok and tg_chat:
-        try:
-            tg_u = f"https://api.telegram.org/bot{tg_tok}/sendMessage"
-            tg_text = f"📡 {title}\n\n{body}" + (f"\n\n🔑 验证码: {otp_code}" if otp_code else "")
-            code, _ = _post_json_url(tg_u, {"chat_id": tg_chat, "text": tg_text}, timeout=8)
-            results.append(("Telegram", 200 <= code < 300, f"HTTP {code}"))
-        except Exception as e:
-            results.append(("Telegram", False, str(e)[:80]))
+        primary_chat = next((x.strip() for x in re.split(r"[\s,]+", tg_chat) if x.strip()), "")
+        if primary_chat:
+            try:
+                tg_u = f"https://api.telegram.org/bot{tg_tok}/sendMessage"
+                tg_text = f"📡 {title}\n\n{body}" + (f"\n\n🔑 验证码: {otp_code}" if otp_code else "")
+                code, _ = _post_json_url(tg_u, {"chat_id": primary_chat, "text": tg_text}, timeout=8)
+                results.append(("Telegram", 200 <= code < 300, f"HTTP {code}"))
+            except Exception as e:
+                results.append(("Telegram", False, str(e)[:80]))
+
+    pp_tok = str(cfg.get("pushplus_token") or "").strip()
+    if pp_tok and extra_mod:
+        ok_pp, det_pp = extra_mod.send_pushplus(pp_tok, title, body, otp_code=otp_code, timeout=8.0)
+        results.append(("PushPlus", ok_pp, det_pp))
+
+    if cfg.get("smtp_host") and cfg.get("smtp_to") and extra_mod:
+        ok_mail, det_mail = extra_mod.send_smtp_email(cfg, title, body, otp_code=otp_code, timeout=10.0)
+        results.append(("Email", ok_mail, det_mail))
 
     wh_url = str(cfg.get("webhook_url") or "").strip()
     if wh_url:
         try:
-            wh_hdrs = {}
-            if cfg.get("webhook_secret"):
-                wh_hdrs["X-Webhook-Secret"] = str(cfg["webhook_secret"])
             wh_payload = {
                 "event": category,
                 "title": title,
@@ -5221,17 +5318,26 @@ def dispatch_comm_push(title, body, category="sms", otp_code="", meta=None, forc
                 "meta": meta or {},
                 "timestamp": int(time.time()),
             }
-            code, _ = _post_json_url(wh_url, wh_payload, headers=wh_hdrs, timeout=8)
+            raw_bytes = json.dumps(wh_payload, ensure_ascii=False).encode("utf-8")
+            wh_hdrs = {}
+            sec = str(cfg.get("webhook_secret") or "").strip()
+            if sec:
+                wh_hdrs["X-Webhook-Secret"] = sec
+                if extra_mod:
+                    wh_hdrs["X-Webhook-Signature-256"] = extra_mod.sign_webhook_hmac(sec, raw_bytes)
+            code, _ = _post_bytes_url(wh_url, raw_bytes, headers=wh_hdrs, timeout=8)
             results.append(("Webhook", 200 <= code < 300, f"HTTP {code}"))
         except Exception as e:
             results.append(("Webhook", False, str(e)[:80]))
 
     if not results:
-        return {"ok": 0, "error": "尚未配置任何推送通道（Bark / Telegram / Webhook）"}
+        return {"ok": 0, "error": "尚未配置任何推送通道（Bark / Telegram / PushPlus / Email / Webhook）"}
 
     any_ok = any(r[1] for r in results)
     summary = "；".join(f"{name}: {'成功' if ok_f else ('失败 ' + det)}" for name, ok_f, det in results)
     record_comm_event(category, title, summary, ok=any_ok)
+    if not any_ok and not force and not _from_retry and retry_q:
+        retry_q.enqueue(category, title, body, otp_code=otp_code, meta=meta or {}, error=summary)
     return {"ok": 1 if any_ok else 0, "summary": summary, "channels": [{"name": n, "ok": o, "detail": d} for n, o, d in results]}
 
 def start_flash_switch(target_slot=2, duration_sec=120, return_on_sms=True, radio_only=True):
@@ -5633,7 +5739,9 @@ def start_comm_and_quota_watcher():
         clip_armed_slot = None
         last_sms_poll = 0.0
         last_quota_poll = 0.0
+        last_keepalive_poll = 0.0
         auto_switched_iccids = set()
+        _sync_tg_bot_worker()
 
         # 初始化已有短信已读指纹，避免服务重启时重复推送历史旧短信
         seen_data = _load_json_dict(COMM_PUSH_SEEN_FILE, {"sms": []})
@@ -5753,6 +5861,17 @@ def start_comm_and_quota_watcher():
 
                 # 4. 消费 Phase 3 VoWiFi 守护进程产出的短信/来电推送队列
                 _drain_vowifi_push_events()
+
+                # 5. 推送失败退避重试与 6 小时保号周期到期巡检
+                _drain_push_retry_queue()
+                if now - last_keepalive_poll >= 21600:
+                    last_keepalive_poll = now
+                    store_mod = _get_vowifi_helper("vowifi.sms_store")
+                    if store_mod:
+                        for al in store_mod.collect_due_keepalive_alerts():
+                            record_comm_event("keepalive", al["title"], al["body"], ok=True)
+                            if p_cfg.get("enabled"):
+                                dispatch_comm_push(al["title"], al["body"], category="keepalive", meta=al)
             except Exception as e:
                 print(f"[CommWatcher] {e}")
 
@@ -6586,7 +6705,29 @@ def get_euicc_overview_cached(slot=2, force=False):
     finally:
         lk.release()
 
+    if (
+        isinstance(res, dict)
+        and not res.get("ok")
+        and s_num != get_active_sim_slot_idx() + 1
+        and not EUICC_DOWNLOAD_STATE.get("running")
+        and mod.find_lpac_bin()
+        and s_num not in _EUICC_RESET_ATTEMPTED
+        and not any(x in str(res.get("error") or "") for x in ("非法", "无效", "缺少"))
+    ):
+        _EUICC_RESET_ATTEMPTED.add(s_num)
+        _quiesce_vowifi_for_slot(s_num)
+        if lk.acquire(timeout=20.0):
+            try:
+                rst = mod.reset_standby_sim_slot(slot=s_num)
+                if rst.get("ok"):
+                    res = mod.get_full_euicc_overview(slot=s_num)
+                    if isinstance(res, dict) and res.get("ok"):
+                        res["sim_reset_recovered"] = True
+            finally:
+                lk.release()
+
     if isinstance(res, dict) and res.get("ok"):
+        _EUICC_RESET_ATTEMPTED.discard(s_num)
         EUICC_OVERVIEW_CACHE[s_num] = {"time": time.time(), "data": dict(res)}
         # 同步标记 sim-slots-cache 中的 is_euicc 字段，使移动网络页自动展示 eSIM 徽标
         slot_cache = load_sim_slot_cache()
@@ -6785,12 +6926,30 @@ def handle_euicc_api(method, req_data):
     if EUICC_DOWNLOAD_STATE.get("running"):
         return {"ok": 0, "error": "当前正在下载写入新 eSIM，请等待写卡完成后再执行其他操作"}
 
-    vowifi_quiesced = _quiesce_vowifi_for_slot(s_num) if method in ("euicc.enable", "euicc.disable", "euicc.delete") else False
+    vowifi_quiesced = _quiesce_vowifi_for_slot(s_num) if method in ("euicc.enable", "euicc.disable", "euicc.delete", "euicc.sim_reset") else False
+
+    if method == "euicc.sim_reset" and s_num == get_active_sim_slot_idx() + 1:
+        return {"ok": 0, "error": f"拒绝复位当前活跃上网卡槽 SIM {s_num}"}
 
     lk = AT_SLOT_LOCKS[s_num - 1]
     if not lk.acquire(timeout=20.0):
         return {"ok": 0, "error": f"SIM {s_num} AT 串口正忙，请稍后重试"}
+    res = None
+    should_check_autostart = False
     try:
+        if method == "euicc.sim_reset":
+            res = mod.reset_standby_sim_slot(slot=s_num)
+            _invalidate_euicc_cache(s_num)
+            if res.get("ok"):
+                probe_sim_slot(s_num, power_sim=True, check_euicc=True)
+                _invalidate_cellular_caches()
+                res["overview"] = mod.get_full_euicc_overview(slot=s_num)
+                if res["overview"].get("ok"):
+                    EUICC_OVERVIEW_CACHE[s_num] = {"time": time.time(), "data": dict(res["overview"])}
+            if vowifi_quiesced and isinstance(res, dict):
+                res["vowifi_quiesced"] = True
+            return res
+
         if method in ("euicc.enable", "euicc.disable"):
             act = "enable" if method == "euicc.enable" else "disable"
             res = mod.switch_profile_state(
@@ -6809,7 +6968,33 @@ def handle_euicc_api(method, req_data):
                     EUICC_OVERVIEW_CACHE[s_num] = {"time": time.time(), "data": dict(res["overview"])}
             if vowifi_quiesced and isinstance(res, dict):
                 res["vowifi_quiesced"] = True
-            return res
+            should_check_autostart = bool(method == "euicc.enable" and isinstance(res, dict) and res.get("ok") and s_num != get_active_sim_slot_idx() + 1)
+    finally:
+        lk.release()
+
+    if isinstance(res, dict):
+        if should_check_autostart:
+            mod_v = _get_vowifi_module()
+            req_iccid = re.sub(r"[^0-9A-Fa-f]", "", str(req_data.get("iccid") or "")).upper()
+            if mod_v and req_iccid:
+                v_cfg = mod_v.load_config()
+                pol = (v_cfg.get("card_policies") or {}).get(req_iccid) or {}
+                if int(v_cfg.get("slot") or 2) == s_num and bool(pol.get("auto_start_on_switch")):
+                    if lk.acquire(timeout=10.0):
+                        try:
+                            prof = mod_v.read_sim_ims_profile(slot=s_num, preset_hint=pol.get("preset") or v_cfg.get("preset") or "vodafone_nl")
+                        finally:
+                            lk.release()
+                    else:
+                        prof = {}
+                    if prof.get("ready_for_vowifi") and (prof.get("_internal") or {}).get("iccid") == req_iccid:
+                        proc = subprocess.run(["systemctl", "start", VOWIFI_SERVICE], capture_output=True, text=True, timeout=15)
+                        res["vowifi_auto_started"] = (proc.returncode == 0)
+        return res
+
+    if not lk.acquire(timeout=20.0):
+        return {"ok": 0, "error": f"SIM {s_num} AT 串口正忙，请稍后重试"}
+    try:
 
         if method == "euicc.delete":
             res = mod.delete_profile(
@@ -6873,6 +7058,11 @@ VOWIFI_SERVICE = "mu300-vowifi.service"
 VOWIFI_EVENTS_PATH = os.environ.get("MU300_VOWIFI_EVENTS", "/run/mu300/vowifi-events.jsonl")
 _VOWIFI_MOD = None
 _VOWIFI_MOD_LOCK = threading.Lock()
+_PUSH_RETRY_QUEUE = None
+_TG_BOT_WORKER = None
+_TG_BOT_LOCK = threading.Lock()
+_CELLULAR_SMS_CACHE = {"time": 0.0, "slot": 0, "data": []}
+_EUICC_RESET_ATTEMPTED = set()
 VOWIFI_PROBE_LOCK = threading.Lock()
 VOWIFI_PROBE_STATE = {
     "running": False,
@@ -6904,6 +7094,177 @@ def _get_vowifi_module():
                 except Exception as e:
                     print(f"[VoWiFi Loader] 加载 {rp} 失败: {e}")
         return None
+
+
+def _get_vowifi_helper(mod_name):
+    if _get_vowifi_module() is None:
+        vowifi_lib = os.path.abspath(os.path.join(os.path.dirname(BASE_DIR), "standalone", "device-runtime", "opt-mu300", "lib"))
+        if os.path.isdir(vowifi_lib) and vowifi_lib not in sys.path:
+            sys.path.insert(0, vowifi_lib)
+    try:
+        return __import__(mod_name, fromlist=["*"])
+    except Exception:
+        return None
+
+
+def _get_push_retry_queue():
+    global _PUSH_RETRY_QUEUE
+    if _PUSH_RETRY_QUEUE is not None:
+        return _PUSH_RETRY_QUEUE
+    extra_mod = _get_vowifi_helper("vowifi.push_extra")
+    if extra_mod:
+        _PUSH_RETRY_QUEUE = extra_mod.PushReliabilityQueue()
+    return _PUSH_RETRY_QUEUE
+
+
+def _drain_push_retry_queue():
+    q = _get_push_retry_queue()
+    if not q:
+        return
+    for item in q.due_items():
+        r = dispatch_comm_push(
+            item.get("title") or "重试通知",
+            item.get("body") or "",
+            category=item.get("category") or "sms",
+            otp_code=item.get("otp_code") or "",
+            meta=item.get("meta") or {},
+            force=False,
+            _from_retry=True,
+        )
+        if r.get("blocked_keyword"):
+            q.mark_result(item["id"], True)
+        else:
+            q.mark_result(item["id"], bool(r.get("ok")), error=r.get("summary") or r.get("error") or "")
+
+
+def _sync_tg_bot_worker():
+    global _TG_BOT_WORKER
+    cfg = load_comm_push_conf()
+    want = bool(cfg.get("tg_bot_enabled") and str(cfg.get("tg_bot_token") or "").strip() and str(cfg.get("tg_chat_id") or "").strip())
+    with _TG_BOT_LOCK:
+        if not want and _TG_BOT_WORKER is None:
+            return
+        if _TG_BOT_WORKER is None:
+            bot_mod = _get_vowifi_helper("vowifi.tg_bot")
+            if bot_mod is None:
+                return
+            _TG_BOT_WORKER = bot_mod.TelegramBotWorker(
+                get_config_cb=load_comm_push_conf,
+                get_status_cb=lambda: handle_vowifi_api("vowifi.status", {}),
+                list_sms_cb=lambda n=5: handle_vowifi_api("vowifi.inbox", {"include_cellular": True}) or {},
+                send_sms_cb=lambda to, txt: handle_vowifi_api("vowifi.send_sms", {"to": to, "text": txt}),
+                control_vowifi_cb=lambda act: handle_vowifi_api("vowifi.status" if act == "status" else f"vowifi.{act}", {}),
+                list_esim_cb=lambda: get_euicc_overview_cached(slot=2),
+                enable_esim_cb=lambda iccid, aid="": handle_euicc_api("euicc.enable", {"slot": 2, "iccid": iccid, "isdp_aid": aid}),
+                list_keepalive_cb=lambda: (_get_vowifi_helper("vowifi.sms_store").list_keepalive() if _get_vowifi_helper("vowifi.sms_store") else []),
+            )
+        _TG_BOT_WORKER.sync_state()
+
+
+def _get_tg_bot_worker_state():
+    cfg = load_comm_push_conf()
+    if _TG_BOT_WORKER is not None:
+        return _TG_BOT_WORKER.get_state()
+    tok = str(cfg.get("tg_bot_token") or "").strip()
+    chat = str(cfg.get("tg_chat_id") or "").strip()
+    return {
+        "enabled": bool(cfg.get("tg_bot_enabled", False)),
+        "configured": bool(cfg.get("tg_bot_enabled") and tok and chat),
+        "running": False,
+        "last_poll_at": "",
+        "last_error": "",
+        "handled_count": 0,
+    }
+
+
+def _collect_card_labels(mod):
+    labels = {"slot:1": "SIM 1", "slot:2": "SIM 2"}
+    ov = (EUICC_OVERVIEW_CACHE.get(2) or {}).get("data") or {}
+    for p in (ov.get("profiles") or []):
+        lbl = str(p.get("nickname") or p.get("provider") or p.get("profile_name") or "").strip()
+        if not lbl:
+            continue
+        im = str(p.get("iccid_masked") or "").strip()
+        if im:
+            labels[im] = lbl
+        iccid_clean = re.sub(r"[^0-9A-Fa-f]", "", str(p.get("iccid") or "")).upper()
+        if len(iccid_clean) >= 4:
+            labels[iccid_clean[-4:]] = lbl
+    for rec in ((load_sim_cards_db().get("cards") or {}).values()):
+        if not isinstance(rec, dict):
+            continue
+        lbl = str(rec.get("nickname") or rec.get("operator") or "").strip()
+        iccid_raw = str(rec.get("iccid") or "").strip()
+        if lbl and iccid_raw:
+            labels[mask_iccid(iccid_raw)] = lbl
+            iccid_clean = re.sub(r"[^0-9A-Fa-f]", "", iccid_raw).upper()
+            if len(iccid_clean) >= 4:
+                labels.setdefault(iccid_clean[-4:], lbl)
+    try:
+        san_pol = (mod.sanitize_config(mod.load_config()).get("card_policies") or {})
+        for disp_k, pol in san_pol.items():
+            lbl = str((pol or {}).get("label") or "").strip()
+            if lbl:
+                labels.setdefault(disp_k.split("#", 1)[0], lbl)
+                suf = str((pol or {}).get("iccid_suffix") or "").strip()
+                if suf:
+                    labels.setdefault(suf, lbl)
+    except Exception:
+        pass
+    return labels
+
+
+def _build_unified_inbox(mod, req_data):
+    store_mod = _get_vowifi_helper("vowifi.sms_store")
+    if store_mod is None:
+        msgs = mod.load_messages(int(req_data.get("limit") or 50))
+        return {"ok": 1, "total_unread": 0, "count": len(msgs), "thread_count": 0, "cards": [], "threads": [], "items": msgs, "messages": msgs}
+
+    vowifi_msgs = mod.load_messages(500)
+    cellular_msgs = []
+    cellular_ok = True
+    if req_data.get("include_cellular", True):
+        now = time.time()
+        active_slot = get_active_sim_slot_idx() + 1
+        force_cell = bool(req_data.get("force_cellular", False))
+        if not force_cell and _CELLULAR_SMS_CACHE["slot"] == active_slot and (now - _CELLULAR_SMS_CACHE["time"] < 20.0):
+            cellular_msgs = list(_CELLULAR_SMS_CACHE["data"])
+        else:
+            try:
+                slot_cache = load_sim_slot_cache()
+                cur_iccid = str((slot_cache.get(str(active_slot - 1)) or {}).get("iccid") or "")
+                iccid_m = mask_iccid(cur_iccid) if cur_iccid else ""
+                sms_res = list_slot_sms(active_slot)
+                if sms_res.get("ok"):
+                    for m in (sms_res.get("messages") or []):
+                        item = dict(m)
+                        item.setdefault("direction", "inbound")
+                        item.setdefault("kind", "sms")
+                        item["channel"] = "cellular"
+                        item["slot"] = active_slot
+                        if iccid_m and not item.get("iccid_masked"):
+                            item["iccid_masked"] = iccid_m
+                        item.setdefault("unread", False)
+                        cellular_msgs.append(item)
+                    _CELLULAR_SMS_CACHE.update({"time": now, "slot": active_slot, "data": list(cellular_msgs)})
+                else:
+                    cellular_ok = False
+            except Exception:
+                cellular_ok = False
+
+    labels = _collect_card_labels(mod)
+    grouped = store_mod.merge_and_group_threads(
+        vowifi_msgs,
+        cellular_msgs=cellular_msgs,
+        card_labels=labels,
+        channel=str(req_data.get("channel") or "all"),
+        card=str(req_data.get("card") or ""),
+        query=str(req_data.get("query") or ""),
+        kind=str(req_data.get("kind") or "all"),
+    )
+    grouped["cellular_ok"] = cellular_ok
+    grouped["messages"] = grouped["items"][: max(1, int(req_data.get("limit") or 100))]
+    return grouped
 
 
 def _systemctl_flag(args):
@@ -7096,6 +7457,114 @@ def handle_vowifi_api(method, req_data):
     if method == "vowifi.messages_clear":
         mod.clear_messages()
         return {"ok": 1, "messages": [], "msg": "已清空 VoWiFi 消息记录"}
+
+    if method == "vowifi.policy_save":
+        try:
+            cfg_patch = req_data.get("config") if isinstance(req_data.get("config"), dict) else None
+            if cfg_patch:
+                mod.validate_and_save_config(cfg_patch)
+            cur_cfg = mod.load_config()
+            s_num = 1 if int(req_data.get("slot") or cur_cfg.get("slot") or 2) == 1 else 2
+            iccid_val = str(req_data.get("iccid") or "").strip()
+            label_val = str(req_data.get("label") or "").strip()
+            if not iccid_val:
+                ov = (EUICC_OVERVIEW_CACHE.get(s_num) or {}).get("data") or {}
+                for p in (ov.get("profiles") or []):
+                    if p.get("enabled") and p.get("iccid"):
+                        iccid_val = str(p["iccid"])
+                        if not label_val:
+                            label_val = str(p.get("nickname") or p.get("provider") or p.get("profile_name") or "").strip()
+                        break
+            if not iccid_val:
+                lk = AT_SLOT_LOCKS[s_num - 1]
+                if not lk.acquire(timeout=15.0):
+                    return {"ok": 0, "error": f"SIM {s_num} AT 串口正忙，无法读取当前卡 ICCID"}
+                try:
+                    prof = mod.read_sim_ims_profile(slot=s_num, preset_hint=cur_cfg.get("preset") or "vodafone_nl")
+                    iccid_val = str((prof.get("_internal") or {}).get("iccid") or "")
+                finally:
+                    lk.release()
+            if not iccid_val:
+                return {"ok": 0, "error": f"未能识别 SIM {s_num} 当前卡片 ICCID"}
+            saved = mod.save_card_policy(iccid_val, label=label_val)
+            res = _get_vowifi_full_status(mod)
+            res["config"] = mod.sanitize_config(saved)
+            res["msg"] = f"已保存当前卡专属 VoWiFi 策略 ({label_val or mod.mask_iccid(iccid_val)})"
+            return res
+        except Exception as exc:
+            return {"ok": 0, "error": str(exc)}
+
+    if method == "vowifi.policy_delete":
+        key_val = str(req_data.get("key") or req_data.get("iccid") or "").strip()
+        try:
+            saved = mod.delete_card_policy(key_val)
+            res = _get_vowifi_full_status(mod)
+            res["config"] = mod.sanitize_config(saved)
+            res["msg"] = "已移除该卡专属 VoWiFi 策略"
+            return res
+        except Exception as exc:
+            return {"ok": 0, "error": str(exc)}
+
+    if method == "vowifi.inbox":
+        return _build_unified_inbox(mod, req_data)
+
+    if method == "vowifi.mark_read":
+        store_mod = _get_vowifi_helper("vowifi.sms_store")
+        if store_mod is None:
+            return {"ok": 1, "marked": 0}
+        cnt = store_mod.mark_messages_read(
+            path=mod.MESSAGES_FILE,
+            peer=str(req_data.get("peer") or ""),
+            iccid_masked=str(req_data.get("iccid_masked") or ""),
+            ids=req_data.get("ids"),
+            mark_all=bool(req_data.get("all")),
+        )
+        return {"ok": 1, "marked": cnt}
+
+    if method == "vowifi.export_messages":
+        store_mod = _get_vowifi_helper("vowifi.sms_store")
+        if store_mod is None:
+            return {"ok": 0, "error": "短信导出组件未就绪"}
+        try:
+            inbox = _build_unified_inbox(mod, req_data)
+            fmt = str(req_data.get("format") or "html").strip().lower()
+            return store_mod.export_messages_payload(inbox.get("items") or [], fmt=fmt)
+        except Exception as exc:
+            return {"ok": 0, "error": str(exc)}
+
+    if method == "vowifi.keepalive_list":
+        store_mod = _get_vowifi_helper("vowifi.sms_store")
+        return {"ok": 1, "items": store_mod.list_keepalive() if store_mod else []}
+
+    if method == "vowifi.keepalive_set":
+        store_mod = _get_vowifi_helper("vowifi.sms_store")
+        if store_mod is None:
+            return {"ok": 0, "error": "保号提醒组件未就绪"}
+        try:
+            store_mod.set_keepalive(
+                identifier=str(req_data.get("iccid") or req_data.get("key") or ""),
+                label=str(req_data.get("label") or ""),
+                cycle_days=int(req_data.get("cycle_days") or 180),
+                last_activity=str(req_data.get("last_activity") or ""),
+                note=str(req_data.get("note") or ""),
+                enabled=bool(req_data.get("enabled", True)),
+            )
+            return {"ok": 1, "items": store_mod.list_keepalive(), "msg": "保号周期提醒已保存"}
+        except Exception as exc:
+            return {"ok": 0, "error": str(exc)}
+
+    if method == "vowifi.keepalive_touch":
+        store_mod = _get_vowifi_helper("vowifi.sms_store")
+        if store_mod is None:
+            return {"ok": 0, "error": "保号提醒组件未就绪"}
+        ident = str(req_data.get("iccid") or req_data.get("key") or "").strip()
+        ok_t = store_mod.touch_keepalive(ident, activity_date=str(req_data.get("last_activity") or ""), note=str(req_data.get("note") or ""))
+        if not ok_t:
+            return {"ok": 0, "error": "请先为该卡设置保号周期"}
+        return {"ok": 1, "items": store_mod.list_keepalive(), "msg": "已更新最近保号活跃日期"}
+
+    if method == "vowifi.bot_status":
+        return {"ok": 1, "bot": _get_tg_bot_worker_state()}
 
     return {"ok": 0, "error": f"未知的 VoWiFi 接口: {method}"}
 

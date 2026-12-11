@@ -76,6 +76,14 @@ from vowifi.sms_pdu import (
     decode_rp_status,
     encode_rp_data_submit,
 )
+from vowifi.sms_store import (
+    MAX_MESSAGES as _STORE_MAX_MESSAGES,
+    append_message as _store_append_message,
+    clear_messages as _store_clear_messages,
+    extract_otp_code,
+    load_messages as _store_load_messages,
+    touch_keepalive,
+)
 from vowifi.transport import resolve_host_udp
 from vowifi.tun import VwifiTun
 
@@ -86,7 +94,7 @@ EVENTS_FILE = os.environ.get("MU300_VOWIFI_EVENTS", "/run/mu300/vowifi-events.js
 CTL_SOCK_PATH = os.environ.get("MU300_VOWIFI_SOCK", "/run/mu300/vowifi-ctl.sock")
 PID_FILE = os.environ.get("MU300_VOWIFI_PID", "/run/mu300/vowifi.pid")
 
-MAX_MESSAGES = 200
+MAX_MESSAGES = _STORE_MAX_MESSAGES
 MAX_LOG_EVENTS = 40
 
 STATE_LABELS = {
@@ -124,6 +132,7 @@ CARD_POLICY_KEYS = (
     "socks5_host",
     "socks5_port",
     "socks5_user",
+    "auto_start_on_switch",
 )
 
 
@@ -184,6 +193,7 @@ def default_config() -> dict:
         "socks5_port": 1080,
         "socks5_user": "",
         "socks5_pass": "",
+        "auto_start_on_switch": False,
         "card_policies": {},
     }
 
@@ -260,11 +270,27 @@ def save_card_policy(iccid: str, label: str = "") -> dict:
 
 
 def delete_card_policy(iccid: str) -> dict:
-    iccid_norm = _normalize_iccid(iccid)
+    raw = str(iccid or "").strip()
+    if not raw:
+        raise ValueError("缺少要删除的卡片策略标识")
     cur = load_config()
     policies = dict(cur.get("card_policies") or {})
-    if iccid_norm in policies:
-        del policies[iccid_norm]
+    if raw in policies:
+        del policies[raw]
+    else:
+        norm = re.sub(r"[^0-9A-Fa-f]", "", raw).upper()
+        if norm and norm in policies:
+            del policies[norm]
+        else:
+            matched = [
+                k for k in policies
+                if mask_iccid(k) == raw or f"{mask_iccid(k)}#{k[-4:]}" == raw
+            ]
+            if matched:
+                for k in matched:
+                    del policies[k]
+            else:
+                _normalize_iccid(raw)
     cur["card_policies"] = policies
     _atomic_write_json(CONF_FILE, cur, mode=0o600)
     return cur
@@ -364,7 +390,7 @@ def validate_and_save_config(patch: dict) -> dict:
                 raise ValueError(f"{int_k} 必须在 {lo}~{hi} 之间")
             cur[int_k] = val
 
-    for bk in ("force_natt", "subscribe_reg", "reject_calls", "push_sms", "push_calls"):
+    for bk in ("force_natt", "subscribe_reg", "reject_calls", "push_sms", "push_calls", "auto_start_on_switch"):
         if bk in data:
             cur[bk] = bool(data[bk])
 
@@ -387,34 +413,16 @@ def validate_and_save_config(patch: dict) -> dict:
     return cur
 
 
-def extract_otp_code(text: str) -> str:
-    s = str(text or "")
-    if re.search(r"验证码|动态码|校验码|code|otp|pin|passcode|verification|confirm", s, re.I):
-        m = re.search(r"(?<![0-9])([0-9]{4,8})(?![0-9])", s)
-        if m:
-            return m.group(1)
-    return ""
-
-
 def load_messages(limit: int = 50) -> list:
-    data = _load_json(MESSAGES_FILE, {"items": []})
-    items = data.get("items") if isinstance(data, dict) else []
-    if not isinstance(items, list):
-        items = []
-    return items[:max(1, int(limit or 50))]
+    return _store_load_messages(path=MESSAGES_FILE, limit=limit)
 
 
 def append_message(record: dict):
-    data = _load_json(MESSAGES_FILE, {"items": []})
-    items = data.get("items") if isinstance(data, dict) else []
-    if not isinstance(items, list):
-        items = []
-    items.insert(0, record)
-    _atomic_write_json(MESSAGES_FILE, {"items": items[:MAX_MESSAGES]}, mode=0o600)
+    _store_append_message(record, path=MESSAGES_FILE, max_items=MAX_MESSAGES)
 
 
 def clear_messages():
-    _atomic_write_json(MESSAGES_FILE, {"items": []}, mode=0o600)
+    _store_clear_messages(path=MESSAGES_FILE)
 
 
 def emit_push_event(ev: dict):
@@ -528,6 +536,7 @@ class VowifiDaemon:
         self.sip = None
         self.gm_sa = None
         self.ctl_sock = None
+        self.active_iccid = ""
         self.started_at = time.strftime("%Y-%m-%d %H:%M:%S")
         self.active_info = {
             "carrier": "",
@@ -608,18 +617,53 @@ class VowifiDaemon:
                     resp = {"ok": 0, "error": "当前 VoWiFi IMS 尚未注册就绪，无法发短信"}
                 else:
                     cfg = load_config()
-                    r = self.sip.send_sms(to_num, text, smsc=cfg.get("smsc") or "", timeout=20.0)
-                    append_message({
-                        "id": f"out-{int(time.time() * 1000)}",
-                        "direction": "outbound",
-                        "kind": "sms",
-                        "slot": cfg["slot"],
-                        "peer": to_num,
-                        "text": text,
-                        "otp_code": "",
-                        "time": time.strftime("%Y-%m-%d %H:%M:%S"),
-                    })
-                    resp = {"ok": 1, "msg": f"已通过 VoWiFi 发送短信至 {to_num}（{r['parts']} 段）"}
+                    iccid_m = self.active_info.get("iccid_masked", "")
+                    try:
+                        r = self.sip.send_sms(to_num, text, smsc=cfg.get("smsc") or "", timeout=20.0)
+                        d_st = r.get("delivery_status") or "accepted"
+                        append_message({
+                            "id": f"out-{int(time.time() * 1000)}",
+                            "direction": "outbound",
+                            "kind": "sms",
+                            "slot": cfg["slot"],
+                            "iccid_masked": iccid_m,
+                            "channel": "vowifi",
+                            "unread": False,
+                            "delivery_status": d_st,
+                            "error": "",
+                            "peer": to_num,
+                            "text": text,
+                            "otp_code": "",
+                            "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+                        })
+                        if self.active_iccid:
+                            try:
+                                touch_keepalive(self.active_iccid, note="outbound_vowifi_sms")
+                            except Exception:
+                                pass
+                        st_lbl = "RP-ACK 已送达" if d_st == "ack" else "网关已接收"
+                        resp = {
+                            "ok": 1,
+                            "delivery_status": d_st,
+                            "msg": f"已通过 VoWiFi 发送短信至 {to_num}（{r['parts']} 段 · {st_lbl}）",
+                        }
+                    except Exception as send_exc:
+                        append_message({
+                            "id": f"out-{int(time.time() * 1000)}",
+                            "direction": "outbound",
+                            "kind": "sms",
+                            "slot": cfg["slot"],
+                            "iccid_masked": iccid_m,
+                            "channel": "vowifi",
+                            "unread": False,
+                            "delivery_status": "failed",
+                            "error": str(send_exc)[:120],
+                            "peer": to_num,
+                            "text": text,
+                            "otp_code": "",
+                            "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+                        })
+                        resp = {"ok": 0, "error": str(send_exc)}
             else:
                 resp = {"ok": 0, "error": f"未知控制指令: {cmd}"}
             conn.sendall((json.dumps(resp, ensure_ascii=False) + "\n").encode("utf-8"))
@@ -662,6 +706,7 @@ class VowifiDaemon:
                 pass
             self.tun = None
         self.gm_sa = None
+        self.active_iccid = ""
         self.active_info.update({
             "iccid_masked": "",
             "epdg_ip": "",
@@ -841,6 +886,7 @@ class VowifiDaemon:
                     self.log(f"检测到副卡 ICCID 变更 ({mask_iccid(last_session_iccid)} -> {mask_iccid(cur_iccid)})，重建 VoWiFi 会话")
                     backoff_idx = 0
                 last_session_iccid = cur_iccid
+                self.active_iccid = cur_iccid
                 self.active_info["iccid_masked"] = sim_prof.get("iccid_masked") or ""
 
                 eff_cfg, policy_hit = apply_card_policy(cur_iccid, cfg)

@@ -1875,8 +1875,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 49550,
-      "sha256": "c7a17c96d3abf7967db05672f940a556719845762fd90fed10cf20e659d55e4a"
+      "size": 50866,
+      "sha256": "9433bb28634892f48870ad13b779245484c063ca1fd0f885dc6892be2a47eb2c"
     },
     {
       "device_path": "/opt/mu300/bin/mu300-extra",
