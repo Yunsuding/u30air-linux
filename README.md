@@ -11,8 +11,8 @@ Turn the budget **ZTE U30 Air 5G Pocket Router (Unisoc T760 / UMS9620)** into an
 
 With earlier upstream `mu300-linux` shifting focus to OpenWrt, **U30Air Linux** preserves and hardens the battle-tested **`Ubuntu 24.04.5 LTS + Vendor Linux 5.4.254 (v2026.10.27.2)`** stack so any ZTE U30 Air can be flashed, provisioned, and maintained **100% offline with zero upstream dependency**.
 
-> [!NOTE]
-> - **Works out of the box on unmodded single-SIM hardware**: All flashing, 5G RF controls, 0mA battery protection, Mihomo per-device routing, SMS/OTP push, and NFC tap-to-connect require zero soldering. Dual-SIM hot-switching and physical eSIM (`9eSIM` / `ESTK` / `5ber` / Infineon) web QR provisioning are optional features for units with a modded Slot-2 Nano SIM tray.
+> [!IMPORTANT]
+> - **SIM Hardware & Modding Caveat (Important for China Domestic Units)**: China-market ZTE U30 Air units ship with two factory-soldered ZTE cloud SIM chips and no external Nano-SIM tray (whereas international units include an external Nano-SIM slot). **This distribution is verified on SIM-modded units where stock ZTE cloud chips were replaced** (e.g., **SIM 1 replaced with a self-owned IoT/data card or Nano-SIM slot** + **SIM 2 modded with an eUICC white-card chip or Nano-SIM slot for `9eSIM` / `ESTK` / `5ber`**; single-slot modded units also work cleanly for all single-SIM features). Pure Ubuntu does not include ZTE's proprietary cloud-SIM activation service, and **unmodded China-domestic units keeping stock ZTE cloud chips have NOT been tested for cellular dialing**.
 > - **Device scope & F50 caveat**: Deeply verified on **ZTE U30 Air**. While ZTE F50 shares the same `ums9620_2h10_feimao` board and Unisoc T760 SoC in upstream `mu300-linux`, F50 lacks a battery and uses a different SIM layout—Stage-2 battery bypass (`EN_HIZ`), Slot-2 hot-switch, and NFC scripts in this distribution are **not verified on F50**.
 
 ---
@@ -32,13 +32,17 @@ With earlier upstream `mu300-linux` shifting focus to OpenWrt, **U30Air Linux** 
 
 ## 📸 Screenshots
 
-| **Overview Dashboard (5G SA & Telemetry)** | **Adaptive Multi-Subscription Mihomo Routing** |
+| **Overview Dashboard (5G SA, Live Throughput & 0mA Bypass)** | **Reader-Free Web eSIM QR Provisioning (`lpac` + Offline `jsQR`)** |
 | :---: | :---: |
-| ![Overview Dashboard](./docs/screenshots/overview.png) | ![VPN Multi-Subscription Routing](./docs/screenshots/vpn-routing.png) |
-| **Wi-Fi Clients & Dual-Stack Split Routing** | **SQC 0mA Hardware Bypass & 8-Zone Thermal Matrix** |
-| ![Wi-Fi Clients & Policy Binding](./docs/screenshots/wifi-clients.png) | ![Power & 8-Zone Thermal Matrix](./docs/screenshots/power-thermal.png) |
+| ![Overview Dashboard](./docs/screenshots/overview.png) | ![Reader-Free Web eSIM Provisioning](./docs/screenshots/esim-provisioning.png) |
+| **5-Step Cellular Check, Dual-SIM Hot-Switch & 5G Band Lock** | **SMS OTP Extraction, Bark / Telegram Push, USSD & Call Keep-Alive** |
+| ![Dual-SIM Hot-Switch & Band Lock](./docs/screenshots/dual-sim-network.png) | ![SMS OTP Push & USSD](./docs/screenshots/sms-push.png) |
+| **Adaptive Multi-Subscription Mihomo Routing & `XUDP` Badges** | **Streaming `<1 MB` Web Updater for Mihomo Kernel & Geo Databases** |
+| ![VPN Multi-Subscription Routing](./docs/screenshots/vpn-routing.png) | ![Mihomo & Geo Online Updater](./docs/screenshots/vpn-updater.png) |
+| **Wi-Fi Clients, Dual-Stack Policy Binding & `FM11NT08` NFC** | **SQC 0mA Bypass, `BQ2560x HIZ` Auto-Drain & 8-Zone Thermals** |
+| ![Wi-Fi Clients & NFC Tap-to-Connect](./docs/screenshots/wifi-clients.png) | ![Power Bypass & 8-Zone Thermal Matrix](./docs/screenshots/power-thermal.png) |
 
-> Captured with sanitized demo data. The live codebase also adds the **`eSIM 写卡`** provisioning tab, **`BQ2560x EN_HIZ`** plug-in auto-drain switch, and **`FM11NT08` NFC** tap-to-connect management.
+> All 8 high-DPI screenshots are rendered directly from the latest `U30Air Linux` frontend using sanitized demo telemetry.
 
 ---
 
@@ -66,8 +70,8 @@ With earlier upstream `mu300-linux` shifting focus to OpenWrt, **U30Air Linux** 
    - Spreads packet `NET_RX` softirqs across **CPU 1–3 (`RPS=0x0e` + `RFS`)** while **CPU 0** handles `multi-sipa-0` baseband IRQs and **CPU 4–7 (Cortex-A76)** run Mihomo with `geodata-loader: memconservative` (~25% lower proxy RAM) and `vm.swappiness=20`.
    - Includes 5-step cellular diagnostics, one-click `n41` / `n78` / `n28` band locking, 8-zone thermal matrix, Wi-Fi regulatory country switching (`CN`/`US`/`SG` unlocking 5 GHz `149–165` at 80 MHz), Wi-Fi repeater mode, and `FM11NT08` NFC tag sync.
 4. **Dual-SIM Hot-Switch, SMS/OTP Push & Reader-Free Web eSIM Provisioning**:
-   - **Standard hardware ready**: Dual-slot-aware SMS inbox with 4–8 digit OTP extraction, multi-channel push (**Bark / Telegram Bot / Webhook**), incoming call (`+CLIP`) auto-hangup alerts, interactive USSD (`*101#`), DTMF signaling dialer, and per-ICCID traffic quota alerts.
-   - **Modded Slot-2 Nano SIM ready**: Dedicated Slot-2 AT brokers (`mu300-atd4`/`atd5`), **non-intrusive 8-pin contact & `EF_DIR`/`ISD-R` probe** without dropping SIM 1, live `AT+SPSWDATA` hot-switch with 45s watchdog auto-rollback, `30–300s` timed OTP flash-switch, and built-in `lpac v2.3.0` + `mu300-euicc` PTY-AT APDU bridge with 100% offline browser QR decoding (`BarcodeDetector` + local `jsQR`) for **`9eSIM` / `ESTK` / `5ber` / Infineon U1–U6** cards.
+   - **Full Messaging & Keep-Alive Center**: Dual-slot-aware SMS inbox with 4–8 digit OTP extraction, multi-channel push (**Bark / Telegram Bot / Webhook**), incoming call (`+CLIP`) auto-hangup alerts, interactive USSD (`*101#`), DTMF signaling dialer, and per-ICCID traffic quota alerts.
+   - **Dual-SIM & Physical eUICC Ready (for Slot-2 Nano-SIM / eUICC chip mods)**: Dedicated Slot-2 AT brokers (`mu300-atd4`/`atd5`), **non-intrusive 8-pin contact & `EF_DIR`/`ISD-R` probe** without dropping SIM 1, live `AT+SPSWDATA` hot-switch with 45s watchdog auto-rollback, `30–300s` timed OTP flash-switch, and built-in `lpac v2.3.0` + `mu300-euicc` PTY-AT APDU bridge with 100% offline browser QR decoding (`BarcodeDetector` + local `jsQR`) for **`9eSIM` / `ESTK` / `5ber` / Infineon U1–U6** cards.
 5. **Safe Multi-Unit Offline Flashing (`standalone/`)**:
    - **`backup_nv_windows.py`**: Cross-platform ADB backup & SHA256 verifier for all 29 unique per-device IMEI, 5G RF calibration, and bootchain partitions before flashing.
    - **`fetch_offline_bundles.py`**: Tokenless HTTPS downloader with live progress output, strict SHA256 verification, `--essential-only` (`~231 MB`), and optional user-supplied `--mirror` release proxy support.

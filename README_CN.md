@@ -11,8 +11,8 @@
 
 由于早期上游 `mu300-linux` 已转向主攻 OpenWrt 分支，**U30Air Linux** 将经过实机长期验证的 **`Ubuntu 24.04.5 LTS + 展锐原厂 Linux 5.4.254 (v2026.10.27.2)`** 完整运行底座、跨平台离线刷机套件、改版 **Mihomo 透明代理**、**SQC 0mA 硬件旁路限充** 与仅占 `~15 MB` 内存的自研 `:8080` 控制台打包整合为一套 **100% 脱离上游在线依赖** 的独立维护发行版。
 
-> [!NOTE]
-> - **原装未拆机、未改卡槽可直接完整使用**：全套刷机、5G 射频控制、0mA 硬件防鼓包、Mihomo 按设备分流、短信转发与 NFC 一碰连均无需焊锡改卡。仅「双卡在线热切」与「网页端写实体 eSIM 卡」需要自行改装卡 2 Nano 卡槽后按需使用。
+> [!IMPORTANT]
+> - **SIM 卡硬件与改卡前提（国行必看）**：国行版 ZTE U30 Air 出厂无外置卡槽，主板两个卡位默认焊的是中兴官方内置双贴片云卡（国际版则自带外置 Nano 卡槽）。**本项目基于已拆掉原厂中兴贴片卡的改卡机实测验证**（例如：**SIM 1 换装自购物联网卡 / 改装 Nano 卡槽** + **SIM 2 改装 eSIM 小白卡或 Nano 卡槽插 `9eSIM` / `ESTK` / `5ber`**；仅改单卡/单卡槽的机器也可正常使用单卡全部功能）。纯 Ubuntu 下不含中兴原厂云卡激活/切网后台，**未在保留原厂中兴贴片卡的未改机上实测过蜂窝拨号**。
 > - **机型支持边界**：本项目针对 **ZTE U30 Air** 实机深度打磨与长期验证。同芯片/同主板（`ums9620_2h10_feimao` / T760）的 **ZTE F50** 无内置锂电池且卡槽定义不同，暂未针对二阶段全套脚本实测；其它机型（如 V50）请勿直接套用。
 
 ---
@@ -32,13 +32,17 @@
 
 ## 📸 界面预览 (Screenshots)
 
-| **全局概览大盘（5G SA 信号 / 实时吞吐 / 快捷锁频）** | **单/多订阅自适应融合与出口 IP 探测** |
+| **全局概览大盘（5G SA 信号 / 实时吞吐 / 0mA 旁路 / 快捷锁频）** | **免读卡器网页 eSIM 扫码写卡与多号管理 (`lpac` + 离线 `jsQR`)** |
 | :---: | :---: |
-| ![全局概览大盘](./docs/screenshots/overview.png) | ![多订阅自适应代理分流](./docs/screenshots/vpn-routing.png) |
-| **在线终端管理与按设备双栈分流绑定** | **SQC 0mA 硬件旁路限充与 8 温区传感器矩阵** |
-| ![在线终端与按设备分流](./docs/screenshots/wifi-clients.png) | ![硬件旁路限充与 8 区温控](./docs/screenshots/power-thermal.png) |
+| ![全局概览大盘](./docs/screenshots/overview.png) | ![免读卡器网页 eSIM 写卡](./docs/screenshots/esim-provisioning.png) |
+| **5 步蜂窝自检、双卡在线热切、无损 8 触点探测与 5G 锁频** | **双槽短信验证码自动提取、Bark / Telegram 推送与 USSD / 保号** |
+| ![双卡热切与 5G 锁频](./docs/screenshots/dual-sim-network.png) | ![短信验证码推送与 USSD](./docs/screenshots/sms-push.png) |
+| **单/多订阅自适应 Mihomo 融合、`XUDP` 协议徽章与出口探测** | **Mihomo 内核与 Geo 规则库网页一键流式热升级 (`<1 MB` 内存)** |
+| ![多订阅自适应代理分流](./docs/screenshots/vpn-routing.png) | ![Mihomo 与 Geo 在线热升级](./docs/screenshots/vpn-updater.png) |
+| **在线终端管理、按设备 IPv4/IPv6 双栈分流与 `FM11NT08` NFC** | **SQC 0mA 零循环旁路、`BQ2560x HIZ` 免拔线放电与 8 温区矩阵** |
+| ![在线终端与 NFC 一碰连](./docs/screenshots/wifi-clients.png) | ![硬件旁路限充与 8 区温控](./docs/screenshots/power-thermal.png) |
 
-> 以上预览图均使用脱敏演示数据截取，展示核心监控、Mihomo 融合分流、双栈客户端绑定与 8 温区矩阵布局；最新代码已在此基础上新增 **`eSIM 写卡`** 标签页、**`BQ2560x EN_HIZ` 免拔线自动放电** 与 **`FM11NT08` NFC 一碰连** 管理。
+> 以上 8 张高清预览图均由最新 `U30Air Linux` 开源前端配合 100% 脱敏演示数据实景渲染。
 
 ---
 
@@ -71,8 +75,8 @@
 - **射频与无线调优**：5 步蜂窝健康诊断、**`n41` / `n78` / `n28` 一键锁频**、秒级重拨、8 温区热力矩阵、**8 核三段式网络流水线**（`CPU 0` 硬中断 + `CPU 1–3` RPS/RFS 软中断 + `CPU 4–7` Cortex-A76 大核 Mihomo + `memconservative` 内存瘦身）；支持 Wi-Fi 国家码切换（`CN`/`US`/`SG` 解锁 5GHz `149–165` 80 MHz 穿墙信道）、无线中继与 `FM11NT08` NFC 一碰连标签管理。
 
 ### 4. 双卡在线热切、短信验证码推送与免读卡器网页 eSIM 写卡
-- **通用通信能力（原装单卡即可使用）**：双槽适配短信收发与 4~8 位验证码自动提取、**Bark / Telegram Bot / Webhook 多通道推送**、来电识别（`+CLIP`）自动拒接通知、交互式 USSD（`*101#` 等）、信令保号拨号盘（DTMF）与流量配额预警。
-- **双卡热切与网页写实体 eUICC（需改装卡 2 Nano 卡槽）**：独立卡 2 AT 代理（`mu300-atd4`/`atd5`），支持卡 1 不断网前提下对卡 2 执行 **8 脚物理触点 & `ISD-R` 无损探测**、45s 防失联自动回退切换上网卡、`30–300s` 闪切接码自动回切；内置 `lpac v2.3.0` + `mu300-euicc` PTY-AT 桥接与本地离线二维码识别（`BarcodeDetector` + `jsQR`），直接在网页粘贴/选图把海外 eSIM 写入 **`9eSIM` / `ESTK` / `5ber` / 英飞凌 U1–U6 小白卡**。
+- **全功能蜂窝通信中心（单/双改卡通用）**：双槽适配短信收发与 4~8 位验证码自动提取、**Bark / Telegram Bot / Webhook 多通道推送**、来电识别（`+CLIP`）自动拒接通知、交互式 USSD（`*101#` 等）、信令保号拨号盘（DTMF）与流量配额预警。
+- **双卡热切与网页写实体 eUICC（适用于双卡位改卡 / 焊贴片 eSIM 白卡或卡槽）**：独立卡 2 AT 代理（`mu300-atd4`/`atd5`），支持卡 1 不断网前提下对卡 2 执行 **8 脚物理触点 & `ISD-R` 无损探测**、45s 防失联自动回退切换上网卡、`30–300s` 闪切接码自动回切；内置 `lpac v2.3.0` + `mu300-euicc` PTY-AT 桥接与本地离线二维码识别（`BarcodeDetector` + `jsQR`），直接在网页粘贴/选图把海外 eSIM 写入 **`9eSIM` / `ESTK` / `5ber` / 英飞凌 U1–U6 小白卡**。
 
 ### 5. 全离线异机安全刷机与保命校准备份 (`standalone/`)
 - **一机一备绝不串号**：跨平台 `backup_nv_windows.py` 在刷前导出并 SHA256 校验本机独有的 29 个 IMEI / 5G 射频校准与引导分区；刷机包现场从本机 Android 分区提取固件，绝不跨机覆盖校准数据。
