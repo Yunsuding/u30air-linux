@@ -1,0 +1,16 @@
+[Unit]
+Description=U30 Air Phase 3 Userspace VoWiFi (SWu IKEv2 + IMS SMS-over-IP)
+After=network-online.target u30air-wait-uplink.service mu300-atd4.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /opt/mu300/bin/mu300-vowifi daemon
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=12
+MemoryMax=96M
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

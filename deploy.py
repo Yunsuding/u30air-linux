@@ -92,7 +92,12 @@ def upload_tree(sftp: paramiko.SFTPClient, local_dir: Path, remote_dir: str):
 
 
 def deploy(target_host: str = None, check_only: bool = False, with_runtime: bool = False):
-    for py_file in (LOCAL_DIR / "server.py", LOCAL_DIR / "bin" / "mu300-mihomo"):
+    for py_file in (
+        LOCAL_DIR / "server.py",
+        LOCAL_DIR / "bin" / "mu300-mihomo",
+        RUNTIME_BASE / "opt-mu300/bin/mu300-vowifi",
+        *(RUNTIME_BASE / "opt-mu300/lib/vowifi").glob("*.py"),
+    ):
         if py_file.exists():
             compile(py_file.read_bytes(), str(py_file), "exec")
 
@@ -143,10 +148,12 @@ def deploy(target_host: str = None, check_only: bool = False, with_runtime: bool
             (RUNTIME_BASE / "opt-mu300/bin/mobile-data", "/opt/mu300/bin/mobile-data", "755"),
             (RUNTIME_BASE / "opt-mu300/bin/sms", "/opt/mu300/bin/sms", "755"),
             (RUNTIME_BASE / "opt-mu300/bin/mu300-ussd", "/opt/mu300/bin/mu300-ussd", "755"),
+            (RUNTIME_BASE / "opt-mu300/bin/mu300-vowifi", "/opt/mu300/bin/mu300-vowifi", "755"),
             (RUNTIME_BASE / "systemd/mu300-atd4.service", "/etc/systemd/system/mu300-atd4.service", "644"),
             (RUNTIME_BASE / "systemd/mu300-atd5.service", "/etc/systemd/system/mu300-atd5.service", "644"),
             (RUNTIME_BASE / "systemd/mu300-sim-prepare.service", "/etc/systemd/system/mu300-sim-prepare.service", "644"),
             (RUNTIME_BASE / "systemd/mu300-sim-warmup.service", "/etc/systemd/system/mu300-sim-warmup.service", "644"),
+            (RUNTIME_BASE / "systemd/mu300-vowifi.service", "/etc/systemd/system/mu300-vowifi.service", "644"),
             (RUNTIME_BASE / "systemd/mu300-atd.service.d/u30air-slot0.conf", "/etc/systemd/system/mu300-atd.service.d/u30air-slot0.conf", "644"),
             (RUNTIME_BASE / "systemd/mu300-atd2.service.d/u30air-slot0.conf", "/etc/systemd/system/mu300-atd2.service.d/u30air-slot0.conf", "644"),
             (RUNTIME_BASE / "systemd/mu300-mobile-data.service.d/fast-redial.conf", "/etc/systemd/system/mu300-mobile-data.service.d/fast-redial.conf", "644"),
@@ -164,10 +171,22 @@ def deploy(target_host: str = None, check_only: bool = False, with_runtime: bool
             upload_tree(sftp, LOCAL_DIR, f"{REMOTE_TMP_DIR}/u30air-webui")
             src_euicc = RUNTIME_BASE / "opt-mu300/bin/mu300-euicc"
             src_lpac = RUNTIME_BASE / "opt-mu300/bin/lpac"
+            src_vowifi = RUNTIME_BASE / "opt-mu300/bin/mu300-vowifi"
+            src_vowifi_lib = RUNTIME_BASE / "opt-mu300/lib/vowifi"
+            src_vowifi_svc = RUNTIME_BASE / "systemd/mu300-vowifi.service"
             if src_euicc.exists():
                 upload_text_lf(sftp, src_euicc, f"{REMOTE_TMP_DIR}/mu300-euicc")
             if src_lpac.exists():
                 sftp.put(str(src_lpac), f"{REMOTE_TMP_DIR}/lpac")
+            if src_vowifi.exists():
+                upload_text_lf(sftp, src_vowifi, f"{REMOTE_TMP_DIR}/mu300-vowifi")
+            if src_vowifi_svc.exists():
+                upload_text_lf(sftp, src_vowifi_svc, f"{REMOTE_TMP_DIR}/mu300-vowifi.service")
+            vowifi_lib_files = sorted(src_vowifi_lib.glob("*.py")) if src_vowifi_lib.exists() else []
+            if vowifi_lib_files:
+                sftp_mkdir_p(sftp, f"{REMOTE_TMP_DIR}/vowifi_lib")
+                for vf in vowifi_lib_files:
+                    upload_text_lf(sftp, vf, f"{REMOTE_TMP_DIR}/vowifi_lib/{vf.name}")
             if with_runtime and RUNTIME_BASE.exists():
                 print("[*] Uploading standalone runtime & patched VPN scripts ...")
                 for idx, (lpath, _, _) in enumerate(runtime_sync_list):
@@ -198,9 +217,12 @@ def deploy(target_host: str = None, check_only: bool = False, with_runtime: bool
 
         print("[*] Running installer on device ...")
         euicc_install_cmd = (
-            f"mkdir -p /opt/mu300/bin && "
+            f"mkdir -p /opt/mu300/bin /opt/mu300/lib/vowifi && "
             f"if [ -f {REMOTE_TMP_DIR}/mu300-euicc ]; then install -o root -g root -m 755 {REMOTE_TMP_DIR}/mu300-euicc /opt/mu300/bin/mu300-euicc && ln -sf /opt/mu300/bin/mu300-euicc /usr/local/bin/mu300-euicc; fi && "
             f"if [ -f {REMOTE_TMP_DIR}/lpac ]; then install -o root -g root -m 755 {REMOTE_TMP_DIR}/lpac /opt/mu300/bin/lpac; fi && "
+            f"if [ -d {REMOTE_TMP_DIR}/vowifi_lib ]; then for vf in {REMOTE_TMP_DIR}/vowifi_lib/*.py; do install -o root -g root -m 644 \"$vf\" \"/opt/mu300/lib/vowifi/$(basename \"$vf\")\"; done; fi && "
+            f"if [ -f {REMOTE_TMP_DIR}/mu300-vowifi ]; then install -o root -g root -m 755 {REMOTE_TMP_DIR}/mu300-vowifi /opt/mu300/bin/mu300-vowifi && ln -sf /opt/mu300/bin/mu300-vowifi /usr/local/bin/mu300-vowifi; fi && "
+            f"if [ -f {REMOTE_TMP_DIR}/mu300-vowifi.service ]; then install -o root -g root -m 644 {REMOTE_TMP_DIR}/mu300-vowifi.service /etc/systemd/system/mu300-vowifi.service; fi && "
         )
         run_sudo(ssh, password, f"{rt_install_cmds}{euicc_install_cmd}bash {REMOTE_TMP_DIR}/install.sh --all -y && rm -rf {REMOTE_TMP_DIR}")
         print(f"\n[OK] Deployment finished! Open http://{host}:8080/ in your browser.")

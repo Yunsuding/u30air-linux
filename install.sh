@@ -143,6 +143,21 @@ if [[ -f "${SCRIPT_DIR}/standalone/device-runtime/opt-mu300/bin/lpac" ]]; then
   cp -f "${SCRIPT_DIR}/standalone/device-runtime/opt-mu300/bin/lpac" "${MU300_BIN_DIR}/lpac"
   chmod 755 "${MU300_BIN_DIR}/lpac"
 fi
+if [[ -d "${SCRIPT_DIR}/standalone/device-runtime/opt-mu300/lib/vowifi" ]]; then
+  mkdir -p /opt/mu300/lib/vowifi
+  cp -f "${SCRIPT_DIR}/standalone/device-runtime/opt-mu300/lib/vowifi/"*.py /opt/mu300/lib/vowifi/
+  chmod 644 /opt/mu300/lib/vowifi/*.py
+fi
+if [[ -f "${SCRIPT_DIR}/standalone/device-runtime/opt-mu300/bin/mu300-vowifi" ]]; then
+  mkdir -p "${MU300_BIN_DIR}"
+  cp -f "${SCRIPT_DIR}/standalone/device-runtime/opt-mu300/bin/mu300-vowifi" "${MU300_BIN_DIR}/mu300-vowifi"
+  chmod 755 "${MU300_BIN_DIR}/mu300-vowifi"
+  ln -sf "${MU300_BIN_DIR}/mu300-vowifi" /usr/local/bin/mu300-vowifi
+fi
+if [[ -f "${SCRIPT_DIR}/standalone/device-runtime/systemd/mu300-vowifi.service" ]]; then
+  cp -f "${SCRIPT_DIR}/standalone/device-runtime/systemd/mu300-vowifi.service" /etc/systemd/system/mu300-vowifi.service
+  chmod 644 /etc/systemd/system/mu300-vowifi.service
+fi
 cp -f "${SRC_DIR}/service/"* "${INSTALL_DIR}/service/"
 chmod 755 "${INSTALL_DIR}/server.py" "${INSTALL_DIR}/bin/mu300-mihomo" "${INSTALL_DIR}/bin/mu300-sqc-charge"
 
@@ -259,6 +274,10 @@ fi
 
 if systemctl is-active --quiet mu300-vpn.service 2>/dev/null; then
   systemctl restart mu300-vpn.service || true
+fi
+
+if systemctl is-active --quiet mu300-vowifi.service 2>/dev/null; then
+  systemctl restart mu300-vowifi.service || true
 fi
 
 LAN_IP="$(ip -4 addr show br-lan 2>/dev/null | awk '/inet / {split($2,a,"/"); print a[1]; exit}')"

@@ -1,0 +1,1301 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+mu300-vowifi: Userspace Phase 3 VoWiFi (SWu IKEv2/EAP-AKA + ESP + IMS SMS-over-IP)
+manager & daemon for ZTE U30 Air (mu300) Ubuntu 24.04 ARM64.
+Zero apt dependencies, zero idle RAM when stopped, isolated in routing table 218.
+"""
+
+import argparse
+import hashlib
+import hmac
+import json
+import os
+import re
+import selectors
+import signal
+import socket
+import struct
+import sys
+import threading
+import time
+
+# Allow importing `vowifi` from either /opt/mu300/lib or checkout sibling ../lib
+_HERE = os.path.dirname(os.path.abspath(__file__))
+for _lib_dir in (
+    os.environ.get("MU300_VOWIFI_LIB", ""),
+    "/opt/mu300/lib",
+    os.path.abspath(os.path.join(_HERE, "..", "lib")),
+):
+    if _lib_dir and os.path.isdir(_lib_dir) and _lib_dir not in sys.path:
+        sys.path.insert(0, _lib_dir)
+
+from vowifi.crypto import (
+    aes_cbc_decrypt,
+    aes_cbc_encrypt,
+    aes_gcm_decrypt,
+    aes_gcm_encrypt,
+    aes_xcbc_prf_128,
+    compute_dh_shared,
+    derive_eap_aka_keys,
+    derive_eap_aka_prime_keys,
+    generate_dh_keypair,
+    ike_prf_plus,
+    libcrypto_info,
+)
+from vowifi.ikev2_esp import (
+    ENCR_AES_CBC,
+    ENCR_AES_GCM_16,
+    INTEG_HMAC_SHA2_256_128,
+    EspSa,
+    GmEspSa,
+    SwuIkeClient,
+    build_ike_sa_init_packet,
+    parse_ike_sa_init_reply,
+    probe_epdg,
+)
+from vowifi.ims_sip import (
+    ImsSipClient,
+    compute_digest_aka_response,
+    parse_auth_challenge,
+    parse_security_server,
+    parse_sip_message,
+)
+from vowifi.presets import DEFAULT_PRESET, derive_3gpp_fqdns, get_preset, list_presets
+from vowifi.sim_aka import (
+    _get_euicc_module,
+    mask_iccid,
+    read_sim_ims_profile,
+    sanitize_sim_profile,
+    usim_authenticate,
+)
+from vowifi.sms_pdu import (
+    MultipartSmsBuffer,
+    build_rp_ack,
+    decode_rp_data,
+    decode_rp_status,
+    encode_rp_data_submit,
+)
+from vowifi.transport import resolve_host_udp
+from vowifi.tun import VwifiTun
+
+CONF_FILE = os.environ.get("MU300_VOWIFI_CONF", "/etc/mu300/vowifi.json")
+STATUS_FILE = os.environ.get("MU300_VOWIFI_STATUS", "/run/mu300/vowifi-status.json")
+MESSAGES_FILE = os.environ.get("MU300_VOWIFI_MESSAGES", "/etc/mu300/vowifi-messages.json")
+EVENTS_FILE = os.environ.get("MU300_VOWIFI_EVENTS", "/run/mu300/vowifi-events.jsonl")
+CTL_SOCK_PATH = os.environ.get("MU300_VOWIFI_SOCK", "/run/mu300/vowifi-ctl.sock")
+PID_FILE = os.environ.get("MU300_VOWIFI_PID", "/run/mu300/vowifi.pid")
+
+MAX_MESSAGES = 200
+MAX_LOG_EVENTS = 40
+
+STATE_LABELS = {
+    "stopped": "已停止 (0 MB 零占内存)",
+    "starting": "正在启动预检...",
+    "waiting_sim": "等待副卡写入/启用有效 eSIM",
+    "suspended_sim_active": "已暂停 (目标卡槽当前正作主卡上网)",
+    "probing": "正在选择可用传输路由...",
+    "ike_connecting": "正在与运营商 ePDG 建立 IKEv2/EAP-AKA 隧道...",
+    "ims_registering": "隧道已通，正在向 IMS P-CSCF 鉴权注册...",
+    "registered": "VoWiFi 已在线待机 (双卡 SMS-over-IP 就绪)",
+    "backoff_wait": "连接失败，退避等待自动重连...",
+    "error": "运行异常",
+}
+
+HOST_RE = re.compile(r"^[A-Za-z0-9.\-:\[\]]{0,253}$")
+IMS_APN_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,98}[A-Za-z0-9])?$")
+ICCID_RE = re.compile(r"^[0-9A-Fa-f]{15,22}$")
+CARD_POLICY_KEYS = (
+    "preset",
+    "route_mode",
+    "epdg_host",
+    "ims_domain",
+    "apn",
+    "smsc",
+    "epdg_port",
+    "force_natt",
+    "ip_family",
+    "dh_group",
+    "ipsec_3gpp",
+    "sip_transport",
+    "dpd_interval",
+    "nat_keepalive",
+    "reg_expires",
+    "socks5_host",
+    "socks5_port",
+    "socks5_user",
+)
+
+
+def _atomic_write_json(path: str, obj, mode: int = 0o600):
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    tmp = f"{path}.tmp.{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(obj, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+    try:
+        os.chmod(tmp, mode)
+    except OSError:
+        pass
+    os.replace(tmp, path)
+
+
+def _load_json(path: str, default=None):
+    if default is None:
+        default = {}
+    if os.path.exists(path):
+        try:
+            with open(path, "r", encoding="utf-8", errors="ignore") as f:
+                data = json.load(f)
+            if isinstance(data, type(default)):
+                return data
+        except Exception:
+            pass
+    return dict(default) if isinstance(default, dict) else list(default)
+
+
+def default_config() -> dict:
+    p = get_preset(DEFAULT_PRESET)
+    return {
+        "preset": DEFAULT_PRESET,
+        "slot": 2,
+        "route_mode": "auto",
+        "epdg_host": p["epdg_host"],
+        "ims_domain": p["ims_domain"],
+        "apn": p["apn"],
+        "smsc": "",
+        "epdg_port": int(p["epdg_port"]),
+        "force_natt": bool(p["force_natt"]),
+        "ip_family": p["ip_family"],
+        "dh_group": int(p["dh_group"]),
+        "ipsec_3gpp": p["ipsec_3gpp"],
+        "sip_transport": p["sip_transport"],
+        "dpd_interval": int(p["dpd_interval"]),
+        "nat_keepalive": int(p["nat_keepalive"]),
+        "reg_expires": int(p["reg_expires"]),
+        "subscribe_reg": True,
+        "reject_calls": True,
+        "reject_code": 486,
+        "push_sms": True,
+        "push_calls": True,
+        "socks5_host": "",
+        "socks5_port": 1080,
+        "socks5_user": "",
+        "socks5_pass": "",
+        "card_policies": {},
+    }
+
+
+def load_config() -> dict:
+    cfg = default_config()
+    raw = _load_json(CONF_FILE, {})
+    for k, v in raw.items():
+        if k == "card_policies":
+            cfg["card_policies"] = dict(v) if isinstance(v, dict) else {}
+        elif k in cfg:
+            cfg[k] = v
+    return cfg
+
+
+def sanitize_config(cfg: dict) -> dict:
+    out = dict(cfg or {})
+    pwd = str(out.pop("socks5_pass", "") or "")
+    out["socks5_pass_set"] = bool(pwd)
+    raw_policies = out.get("card_policies") if isinstance(out.get("card_policies"), dict) else {}
+    masked_policies = {}
+    for iccid_k, pol in raw_policies.items():
+        if not isinstance(pol, dict):
+            continue
+        norm_k = re.sub(r"[^0-9A-Fa-f]", "", str(iccid_k or "")).upper()
+        disp_k = mask_iccid(norm_k) or "UNKNOWN"
+        if disp_k in masked_policies and norm_k:
+            disp_k = f"{disp_k}#{norm_k[-4:]}"
+        pol_clean = {pk: pv for pk, pv in pol.items() if pk != "socks5_pass"}
+        pol_clean["iccid_suffix"] = norm_k[-4:] if len(norm_k) >= 4 else norm_k
+        masked_policies[disp_k] = pol_clean
+    out["card_policies"] = masked_policies
+    out["card_policy_count"] = len(masked_policies)
+    return out
+
+
+def _normalize_iccid(iccid: str) -> str:
+    norm = re.sub(r"[^0-9A-Fa-f]", "", str(iccid or "")).upper()
+    if not ICCID_RE.match(norm):
+        raise ValueError("无效的 ICCID 格式（需为 15~22 位数字或 HEX 字符）")
+    return norm
+
+
+def extract_card_policy_snapshot(cfg: dict, label: str = "") -> dict:
+    snap = {k: cfg[k] for k in CARD_POLICY_KEYS if k in cfg}
+    snap["label"] = str(label or "").strip()[:40]
+    snap["updated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    return snap
+
+
+def apply_card_policy(iccid: str, cfg: dict) -> tuple:
+    merged = dict(cfg or {})
+    norm = re.sub(r"[^0-9A-Fa-f]", "", str(iccid or "")).upper()
+    if not norm:
+        return merged, False
+    policies = cfg.get("card_policies") if isinstance(cfg, dict) and isinstance(cfg.get("card_policies"), dict) else {}
+    pol = policies.get(norm)
+    if not isinstance(pol, dict):
+        return merged, False
+    for k in CARD_POLICY_KEYS:
+        if k in pol:
+            merged[k] = pol[k]
+    return merged, True
+
+
+def save_card_policy(iccid: str, label: str = "") -> dict:
+    iccid_norm = _normalize_iccid(iccid)
+    cur = load_config()
+    policies = dict(cur.get("card_policies") or {})
+    policies[iccid_norm] = extract_card_policy_snapshot(cur, label=label)
+    cur["card_policies"] = policies
+    _atomic_write_json(CONF_FILE, cur, mode=0o600)
+    return cur
+
+
+def delete_card_policy(iccid: str) -> dict:
+    iccid_norm = _normalize_iccid(iccid)
+    cur = load_config()
+    policies = dict(cur.get("card_policies") or {})
+    if iccid_norm in policies:
+        del policies[iccid_norm]
+    cur["card_policies"] = policies
+    _atomic_write_json(CONF_FILE, cur, mode=0o600)
+    return cur
+
+
+def validate_and_save_config(patch: dict) -> dict:
+    cur = load_config()
+    data = dict(patch or {})
+
+    if "preset" in data:
+        p_id = str(data["preset"] or DEFAULT_PRESET).strip().lower()
+        cur["preset"] = p_id
+        # Apply preset defaults when switching preset unless explicit overrides are also sent
+        if p_id not in ("auto", "custom"):
+            p = get_preset(p_id)
+            for fk in ("epdg_host", "ims_domain", "apn", "epdg_port", "force_natt", "ip_family", "dh_group", "ipsec_3gpp", "sip_transport", "dpd_interval", "nat_keepalive", "reg_expires"):
+                if fk not in data:
+                    cur[fk] = p[fk]
+
+    if "slot" in data:
+        s = int(data["slot"])
+        if s not in (1, 2):
+            raise ValueError("目标卡槽只支持 1 或 2")
+        cur["slot"] = s
+
+    if "route_mode" in data:
+        rm = str(data["route_mode"] or "").strip().lower()
+        if rm not in ("auto", "default", "direct", "socks5"):
+            raise ValueError(f"无效的路由模式: {rm}")
+        cur["route_mode"] = rm
+
+    for hk in ("epdg_host", "ims_domain", "socks5_host"):
+        if hk in data:
+            hv = str(data[hk] or "").strip()
+            if not HOST_RE.match(hv):
+                raise ValueError(f"域名/主机格式不合法 ({hk})")
+            cur[hk] = hv
+
+    if "apn" in data:
+        apn_s = str(data["apn"] or "").strip()
+        if not apn_s:
+            cur["apn"] = "ims"
+        elif not IMS_APN_RE.match(apn_s):
+            raise ValueError("IMS APN 仅允许字母、数字、点、下划线或连字符")
+        else:
+            cur["apn"] = apn_s
+
+    if "smsc" in data:
+        cur["smsc"] = re.sub(r"[^0-9+]", "", str(data["smsc"] or ""))[:24]
+
+    if "epdg_port" in data:
+        pt = int(data["epdg_port"])
+        if not (1 <= pt <= 65535):
+            raise ValueError("ePDG 端口必须在 1~65535 之间")
+        cur["epdg_port"] = pt
+
+    if "socks5_port" in data:
+        sp = int(data["socks5_port"])
+        if not (1 <= sp <= 65535):
+            raise ValueError("SOCKS5 端口必须在 1~65535 之间")
+        cur["socks5_port"] = sp
+
+    if "dh_group" in data:
+        dh = int(data["dh_group"])
+        if dh not in (2, 14, 15, 16, 19, 20):
+            raise ValueError("DH 组仅支持 2 / 14 / 15 / 16 / 19 / 20")
+        cur["dh_group"] = dh
+
+    if "ip_family" in data:
+        fam = str(data["ip_family"] or "ipv4").strip().lower()
+        if fam not in ("ipv4", "ipv6"):
+            raise ValueError("隧道协议族仅支持 ipv4 或 ipv6")
+        cur["ip_family"] = fam
+
+    if "ipsec_3gpp" in data:
+        im = str(data["ipsec_3gpp"] or "auto").strip().lower()
+        if im not in ("auto", "on", "off"):
+            raise ValueError("ipsec_3gpp 仅支持 auto / on / off")
+        cur["ipsec_3gpp"] = im
+
+    if "sip_transport" in data:
+        st = str(data["sip_transport"] or "udp").strip().lower()
+        if st not in ("udp", "tcp"):
+            raise ValueError("SIP 传输协议仅支持 udp 或 tcp")
+        cur["sip_transport"] = st
+
+    if "reject_code" in data:
+        rc = int(data["reject_code"])
+        if rc not in (486, 603, 480):
+            raise ValueError("拒接状态码仅支持 486 / 603 / 480")
+        cur["reject_code"] = rc
+
+    for int_k, lo, hi in (("dpd_interval", 30, 600), ("nat_keepalive", 10, 120), ("reg_expires", 120, 86400)):
+        if int_k in data:
+            val = int(data[int_k])
+            if not (lo <= val <= hi):
+                raise ValueError(f"{int_k} 必须在 {lo}~{hi} 之间")
+            cur[int_k] = val
+
+    for bk in ("force_natt", "subscribe_reg", "reject_calls", "push_sms", "push_calls"):
+        if bk in data:
+            cur[bk] = bool(data[bk])
+
+    if "socks5_user" in data:
+        cur["socks5_user"] = str(data["socks5_user"] or "")[:128]
+    if data.get("clear_socks5_pass"):
+        cur["socks5_pass"] = ""
+    elif "socks5_pass" in data:
+        pv = str(data["socks5_pass"] or "")
+        if pv and "••••" not in pv:
+            cur["socks5_pass"] = pv[:128]
+
+    if data.get("save_for_iccid"):
+        iccid_norm = _normalize_iccid(data["save_for_iccid"])
+        policies = dict(cur.get("card_policies") or {})
+        policies[iccid_norm] = extract_card_policy_snapshot(cur, label=str(data.get("policy_label") or ""))
+        cur["card_policies"] = policies
+
+    _atomic_write_json(CONF_FILE, cur, mode=0o600)
+    return cur
+
+
+def extract_otp_code(text: str) -> str:
+    s = str(text or "")
+    if re.search(r"验证码|动态码|校验码|code|otp|pin|passcode|verification|confirm", s, re.I):
+        m = re.search(r"(?<![0-9])([0-9]{4,8})(?![0-9])", s)
+        if m:
+            return m.group(1)
+    return ""
+
+
+def load_messages(limit: int = 50) -> list:
+    data = _load_json(MESSAGES_FILE, {"items": []})
+    items = data.get("items") if isinstance(data, dict) else []
+    if not isinstance(items, list):
+        items = []
+    return items[:max(1, int(limit or 50))]
+
+
+def append_message(record: dict):
+    data = _load_json(MESSAGES_FILE, {"items": []})
+    items = data.get("items") if isinstance(data, dict) else []
+    if not isinstance(items, list):
+        items = []
+    items.insert(0, record)
+    _atomic_write_json(MESSAGES_FILE, {"items": items[:MAX_MESSAGES]}, mode=0o600)
+
+
+def clear_messages():
+    _atomic_write_json(MESSAGES_FILE, {"items": []}, mode=0o600)
+
+
+def emit_push_event(ev: dict):
+    parent = os.path.dirname(EVENTS_FILE)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    line = json.dumps(ev, ensure_ascii=False) + "\n"
+    fd = os.open(EVENTS_FILE, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    try:
+        os.write(fd, line.encode("utf-8"))
+    finally:
+        os.close(fd)
+
+
+def env_readiness() -> dict:
+    lc = libcrypto_info()
+    tun_ok = os.path.exists("/dev/net/tun")
+    xfrm_ok = os.path.exists("/proc/net/xfrm_stat")
+    ip_ok = os.path.exists("/usr/sbin/ip") or os.path.exists("/sbin/ip")
+    return {
+        "libcrypto": lc,
+        "tun_available": tun_ok,
+        "xfrm_available": xfrm_ok,
+        "ip_available": ip_ok,
+    }
+
+
+def _daemon_alive(status: dict) -> bool:
+    pid = int(status.get("pid") or 0)
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def get_status() -> dict:
+    cfg = load_config()
+    st = _load_json(STATUS_FILE, {})
+    if not st or not _daemon_alive(st):
+        st = {
+            "state": "stopped",
+            "state_label": STATE_LABELS["stopped"],
+            "pid": 0,
+            "started_at": "",
+            "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "slot": cfg["slot"],
+            "preset": cfg["preset"],
+            "carrier": get_preset(cfg["preset"])["name"],
+            "route_mode": cfg["route_mode"],
+            "epdg_host": cfg["epdg_host"],
+            "epdg_ip": "",
+            "epdg_port": 0,
+            "inner_ip4": "",
+            "inner_ip6": "",
+            "pcscf_ip": "",
+            "msisdn": "",
+            "registered": False,
+            "last_error": str(st.get("last_error") or ""),
+            "events": list(st.get("events") or []),
+        }
+    else:
+        st["state_label"] = STATE_LABELS.get(st.get("state", ""), st.get("state", ""))
+    return {
+        "ok": 1,
+        "status": st,
+        "config": sanitize_config(cfg),
+        "presets": list_presets(),
+        "env": env_readiness(),
+        "message_count": len(load_messages(MAX_MESSAGES)),
+    }
+
+
+def send_ctl_command(payload: dict, timeout: float = 12.0) -> dict:
+    if not os.path.exists(CTL_SOCK_PATH):
+        return {"ok": 0, "error": "VoWiFi 守护进程尚未启动"}
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(timeout)
+    try:
+        s.connect(CTL_SOCK_PATH)
+        s.sendall((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
+        buf = bytearray()
+        while True:
+            chunk = s.recv(4096)
+            if not chunk:
+                break
+            buf.extend(chunk)
+            if b"\n" in buf:
+                break
+        txt = bytes(buf).decode("utf-8", errors="replace").strip()
+        return json.loads(txt) if txt else {"ok": 0, "error": "守护进程未返回有效响应"}
+    except Exception as exc:
+        return {"ok": 0, "error": str(exc)}
+    finally:
+        s.close()
+
+
+class VowifiDaemon:
+    """Persistent VoWiFi tunnel & IMS SMS-over-IP daemon."""
+
+    def __init__(self):
+        self.stop_evt = threading.Event()
+        self.reregister_evt = threading.Event()
+        self.events = []
+        self.state = "starting"
+        self.last_error = ""
+        self.ike = None
+        self.tun = None
+        self.sip = None
+        self.gm_sa = None
+        self.ctl_sock = None
+        self.started_at = time.strftime("%Y-%m-%d %H:%M:%S")
+        self.active_info = {
+            "carrier": "",
+            "iccid_masked": "",
+            "route_mode": "",
+            "epdg_host": "",
+            "epdg_ip": "",
+            "epdg_port": 0,
+            "inner_ip4": "",
+            "inner_ip6": "",
+            "pcscf_ip": "",
+            "msisdn": "",
+            "registered": False,
+        }
+        self._lock = threading.Lock()
+
+    def log(self, msg: str, level: str = "info"):
+        line = f"[{time.strftime('%H:%M:%S')}] {msg}"
+        with self._lock:
+            self.events.insert(0, {"time": time.strftime("%Y-%m-%d %H:%M:%S"), "level": level, "msg": msg})
+            del self.events[MAX_LOG_EVENTS:]
+        sys.stderr.write(line + "\n")
+        sys.stderr.flush()
+        self.write_status()
+
+    def write_status(self):
+        cfg = load_config()
+        payload = {
+            "state": self.state,
+            "state_label": STATE_LABELS.get(self.state, self.state),
+            "pid": os.getpid(),
+            "started_at": self.started_at,
+            "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "slot": cfg["slot"],
+            "preset": cfg["preset"],
+            **self.active_info,
+            "last_error": self.last_error,
+            "events": list(self.events),
+        }
+        _atomic_write_json(STATUS_FILE, payload, mode=0o600)
+
+    def _setup_ctl_socket(self):
+        os.makedirs(os.path.dirname(CTL_SOCK_PATH) or "/run/mu300", exist_ok=True)
+        try:
+            if os.path.exists(CTL_SOCK_PATH):
+                os.unlink(CTL_SOCK_PATH)
+        except OSError:
+            pass
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(CTL_SOCK_PATH)
+        try:
+            os.chmod(CTL_SOCK_PATH, 0o600)
+        except OSError:
+            pass
+        srv.listen(8)
+        srv.setblocking(False)
+        self.ctl_sock = srv
+
+    def _handle_ctl_conn(self, conn):
+        try:
+            conn.settimeout(2.0)
+            raw = conn.recv(8192).decode("utf-8", errors="ignore").strip()
+            req = json.loads(raw) if raw else {}
+            cmd = str(req.get("cmd") or "").strip()
+            if cmd == "status":
+                resp = get_status()
+            elif cmd == "reregister":
+                self.reregister_evt.set()
+                resp = {"ok": 1, "msg": "已触发重连/重新注册"}
+            elif cmd == "send_sms":
+                to_num = str(req.get("to") or "").strip()
+                text = str(req.get("text") or "").strip()
+                if not re.fullmatch(r"\+?[0-9]{3,20}", to_num):
+                    resp = {"ok": 0, "error": "收件号码格式不合法（例：+31612345678）"}
+                elif not (1 <= len(text) <= 600):
+                    resp = {"ok": 0, "error": "短信内容长度需在 1~600 字之间"}
+                elif not self.sip or not self.sip.registered:
+                    resp = {"ok": 0, "error": "当前 VoWiFi IMS 尚未注册就绪，无法发短信"}
+                else:
+                    cfg = load_config()
+                    r = self.sip.send_sms(to_num, text, smsc=cfg.get("smsc") or "", timeout=20.0)
+                    append_message({
+                        "id": f"out-{int(time.time() * 1000)}",
+                        "direction": "outbound",
+                        "kind": "sms",
+                        "slot": cfg["slot"],
+                        "peer": to_num,
+                        "text": text,
+                        "otp_code": "",
+                        "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    })
+                    resp = {"ok": 1, "msg": f"已通过 VoWiFi 发送短信至 {to_num}（{r['parts']} 段）"}
+            else:
+                resp = {"ok": 0, "error": f"未知控制指令: {cmd}"}
+            conn.sendall((json.dumps(resp, ensure_ascii=False) + "\n").encode("utf-8"))
+        except Exception as exc:
+            try:
+                conn.sendall((json.dumps({"ok": 0, "error": str(exc)}, ensure_ascii=False) + "\n").encode("utf-8"))
+            except OSError:
+                pass
+        finally:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def _cleanup_session(self):
+        if self.sip:
+            try:
+                self.sip.deregister()
+            except Exception:
+                pass
+            try:
+                self.sip.close()
+            except Exception:
+                pass
+            self.sip = None
+        if self.ike:
+            try:
+                self.ike.send_delete()
+            except Exception:
+                pass
+            try:
+                self.ike.close()
+            except Exception:
+                pass
+            self.ike = None
+        if self.tun:
+            try:
+                self.tun.teardown()
+            except Exception:
+                pass
+            self.tun = None
+        self.gm_sa = None
+        self.active_info.update({
+            "iccid_masked": "",
+            "epdg_ip": "",
+            "epdg_port": 0,
+            "inner_ip4": "",
+            "inner_ip6": "",
+            "pcscf_ip": "",
+            "msisdn": "",
+            "registered": False,
+        })
+
+    def _resolve_effective_route(self, cfg: dict, host: str) -> str:
+        rm = str(cfg.get("route_mode") or "auto").lower()
+        if rm != "auto":
+            return rm
+        self.state = "probing"
+        self.write_status()
+        modes = ["default", "direct"]
+        socks_cfg = None
+        if cfg.get("socks5_host"):
+            socks_cfg = cfg
+            modes.append("socks5")
+        pr = probe_epdg(
+            host=host,
+            route_modes=modes,
+            ports=(int(cfg.get("epdg_port") or 500), 4500),
+            family=cfg.get("ip_family") or "ipv4",
+            dh_group=int(cfg.get("dh_group") or 14),
+            timeout=2.0,
+            socks5_cfg=socks_cfg,
+        )
+        if pr.get("best_route"):
+            best = pr["best_route"]
+            self.log(f"自动路由命中 {best['route_mode']} ({best['ip']}:{best['port']}, {best['rtt_ms']}ms)")
+            return best["route_mode"]
+        self.log("自动探测未收到 ePDG 应答，默认回退至 default 路径尝试握手", level="warn")
+        return "default"
+
+    def _on_inbound_sms(self, msg: dict):
+        cfg = load_config()
+        sender = str(msg.get("sender") or "未知号码")
+        text = str(msg.get("text") or "")
+        otp = extract_otp_code(text)
+        rec = {
+            "id": f"in-{int(time.time() * 1000)}",
+            "direction": "inbound",
+            "kind": "sms",
+            "slot": cfg["slot"],
+            "peer": sender,
+            "text": text,
+            "otp_code": otp,
+            "time": msg.get("timestamp") or time.strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        append_message(rec)
+        self.log(f"收到 VoWiFi 短信来自 {sender}{' (验证码 ' + otp + ')' if otp else ''}")
+        if cfg.get("push_sms", True):
+            title = f"[SIM {cfg['slot']} VoWiFi 短信] {('验证码 ' + otp) if otp else ('来自 ' + sender)}"
+            body = f"发件人: {sender}\n通道: VoWiFi IMS\n时间: {rec['time']}\n内容: {text}"
+            emit_push_event({"category": "sms", "title": title, "body": body, "otp_code": otp, "slot": cfg["slot"], "sender": sender})
+
+    def _on_inbound_call(self, call_info: dict):
+        cfg = load_config()
+        caller = str(call_info.get("caller") or "未知来电")
+        rec = {
+            "id": f"call-{int(time.time() * 1000)}",
+            "direction": "inbound",
+            "kind": "call",
+            "slot": cfg["slot"],
+            "peer": caller,
+            "text": f"VoWiFi 来电已按策略回绝 ({call_info.get('code', 486)})",
+            "otp_code": "",
+            "time": call_info.get("time") or time.strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        append_message(rec)
+        self.log(f"收到 VoWiFi 来电 {caller}，已返回 {call_info.get('code', 486)} 拒接")
+        if cfg.get("push_calls", True):
+            emit_push_event({
+                "category": "call",
+                "title": f"[SIM {cfg['slot']} VoWiFi 来电提醒] {caller}",
+                "body": f"来电号码: {caller}\n处理状态: 已自动拒接 ({call_info.get('code', 486)})\n时间: {rec['time']}",
+                "otp_code": "",
+                "slot": cfg["slot"],
+                "caller": caller,
+            })
+
+    def _on_gm_ipsec(self, info: dict):
+        self.gm_sa = GmEspSa(
+            spi_c=info["spi_c"],
+            spi_s=info["spi_s"],
+            ck_esp=info["ck"],
+            ik_esp=info["ik"],
+            ealg=info["ealg"],
+            alg=info["alg"],
+            local_ip=info["local_ip"],
+            pcscf_ip=info["pcscf_ip"],
+            port_c=info["port_c"],
+            port_s=info["port_s"],
+        )
+        self.log(f"已激活内层 IMS Gm ESP 保护 (alg={info['alg']}, ealg={info['ealg']})")
+
+    def _interruptible_sleep(self, seconds: float):
+        deadline = time.time() + float(seconds)
+        sel = selectors.DefaultSelector()
+        if self.ctl_sock:
+            sel.register(self.ctl_sock, selectors.EVENT_READ, data="ctl")
+        try:
+            while not self.stop_evt.is_set() and not self.reregister_evt.is_set():
+                rem = deadline - time.time()
+                if rem <= 0:
+                    break
+                for key, _ in sel.select(timeout=min(1.0, rem)):
+                    if key.data == "ctl":
+                        conn, _ = self.ctl_sock.accept()
+                        self._handle_ctl_conn(conn)
+        finally:
+            sel.close()
+
+    def run(self):
+        os.makedirs(os.path.dirname(PID_FILE) or "/run/mu300", exist_ok=True)
+        with open(PID_FILE, "w", encoding="utf-8") as pf:
+            pf.write(f"{os.getpid()}\n")
+
+        self._setup_ctl_socket()
+        # Clean up any leftover routes from a prior crashed run
+        VwifiTun().cleanup_routes()
+        backoff_steps = [10, 20, 40, 60, 120, 300]
+        backoff_idx = 0
+        last_session_iccid = ""
+
+        try:
+            while not self.stop_evt.is_set():
+                self.reregister_evt.clear()
+                cfg = load_config()
+                slot = int(cfg.get("slot") or 2)
+                preset = get_preset(cfg.get("preset") or DEFAULT_PRESET)
+                self.active_info["carrier"] = preset["name"]
+
+                # Guard 1: SIM switching or target slot currently active for WAN
+                euicc_mod = _get_euicc_module()
+                active_slot = euicc_mod.get_active_sim_slot_num() if euicc_mod else 1
+                if os.path.exists("/run/mu300/sim-switching") or active_slot == slot:
+                    self.state = "suspended_sim_active"
+                    self.last_error = f"SIM {slot} 当前正处于主流量上网状态或切卡中，已让出通道"
+                    self.write_status()
+                    self._interruptible_sleep(30)
+                    continue
+
+                # Guard 2: Short-lived USIM/ISIM check on target slot
+                sim_prof = read_sim_ims_profile(slot=slot, preset_hint=cfg.get("preset") or DEFAULT_PRESET)
+                if not sim_prof.get("ready_for_vowifi"):
+                    self.state = "waiting_sim"
+                    self.last_error = sim_prof.get("reason") or "副卡未准备就绪"
+                    self.log(self.last_error, level="warn")
+                    self.write_status()
+                    self._interruptible_sleep(60)
+                    continue
+
+                internal = sim_prof.get("_internal") or {}
+                cur_iccid = internal.get("iccid") or ""
+                imsi = internal.get("imsi") or ""
+                imei = internal.get("imei") or ""
+                smsc_psi = sim_prof.get("smsc_psi") or ""
+                if last_session_iccid and cur_iccid and cur_iccid != last_session_iccid:
+                    self.log(f"检测到副卡 ICCID 变更 ({mask_iccid(last_session_iccid)} -> {mask_iccid(cur_iccid)})，重建 VoWiFi 会话")
+                    backoff_idx = 0
+                last_session_iccid = cur_iccid
+                self.active_info["iccid_masked"] = sim_prof.get("iccid_masked") or ""
+
+                eff_cfg, policy_hit = apply_card_policy(cur_iccid, cfg)
+                if policy_hit:
+                    preset = get_preset(eff_cfg.get("preset") or DEFAULT_PRESET)
+                    self.active_info["carrier"] = preset["name"]
+                    self.log(f"已加载该 ICCID 专属 VoWiFi 策略 ({eff_cfg.get('preset')} / {eff_cfg.get('route_mode')})")
+
+                preset_id = str(eff_cfg.get("preset") or DEFAULT_PRESET).lower()
+                epdg_host = eff_cfg.get("epdg_host") or sim_prof.get("epdg_fqdn") or preset.get("epdg_host")
+                ims_domain = eff_cfg.get("ims_domain") or sim_prof.get("ims_domain") or preset.get("ims_domain")
+                if preset_id == "auto":
+                    epdg_host = sim_prof.get("epdg_fqdn") or epdg_host
+                    ims_domain = sim_prof.get("ims_domain") or ims_domain
+                nai = sim_prof.get("nai") or derive_3gpp_fqdns(imsi, sim_prof.get("mnc_len", 2)).get("nai", "")
+                impi = sim_prof.get("impi") or (f"{imsi}@{ims_domain}" if imsi and ims_domain else "")
+                impu = sim_prof.get("impu") or (f"sip:{imsi}@{ims_domain}" if imsi and ims_domain else "")
+                usim_aid = sim_prof.get("usim_aid") or ""
+                smsc = eff_cfg.get("smsc") or sim_prof.get("smsc") or ""
+
+                if not epdg_host or not ims_domain or not nai:
+                    self.state = "waiting_sim"
+                    self.last_error = "无法推导出有效的 ePDG / IMS 域名或 NAI"
+                    self.write_status()
+                    self._interruptible_sleep(60)
+                    continue
+
+                self.active_info["epdg_host"] = epdg_host
+                route_mode = self._resolve_effective_route(eff_cfg, epdg_host)
+                self.active_info["route_mode"] = route_mode
+
+                def _auth_cb(rand_b, autn_b):
+                    return usim_authenticate(
+                        slot=slot,
+                        rand_bytes=rand_b,
+                        autn_bytes=autn_b,
+                        aid=usim_aid,
+                        expected_iccid=cur_iccid,
+                    )
+
+                try:
+                    self.state = "ike_connecting"
+                    self.last_error = ""
+                    self.write_status()
+                    cand_epdg_ips = resolve_host_udp(
+                        epdg_host,
+                        family=eff_cfg.get("ip_family") or "ipv4",
+                        route_mode=route_mode if route_mode != "socks5" else "default",
+                        timeout=7.0,
+                    )
+                    uniq_epdg_ips = list(dict.fromkeys(cand_epdg_ips or ()))
+                    if not uniq_epdg_ips:
+                        raise RuntimeError(f"无法解析 ePDG 域名: {epdg_host}")
+
+                    self.log(f"发起 SWu IKEv2 握手: {epdg_host} (候选 {len(uniq_epdg_ips)} 个 IP, 模式={route_mode}, DH={eff_cfg.get('dh_group', 14)})")
+                    ike_res = None
+                    last_ike_exc = None
+                    for cand_ip in uniq_epdg_ips:
+                        client = SwuIkeClient(
+                            epdg_host=epdg_host,
+                            nai=nai,
+                            apn=eff_cfg.get("apn") or "ims",
+                            route_mode=route_mode,
+                            epdg_port=int(eff_cfg.get("epdg_port") or 500),
+                            force_natt=bool(eff_cfg.get("force_natt", True)),
+                            ip_family=eff_cfg.get("ip_family") or "ipv4",
+                            dh_group=int(eff_cfg.get("dh_group") or 14),
+                            socks5_cfg=eff_cfg,
+                            timeout=7.0,
+                            auth_cb=_auth_cb,
+                            imei=imei,
+                            epdg_ip_override=cand_ip,
+                        )
+                        try:
+                            ike_res = client.connect()
+                            self.ike = client
+                            break
+                        except Exception as exc:
+                            last_ike_exc = exc
+                            self.log(f"ePDG {cand_ip} 握手失败: {exc}", level="warn")
+                            client.close()
+                    if ike_res is None:
+                        raise last_ike_exc or RuntimeError("ePDG IKEv2 握手失败")
+
+                    inner_ip4 = ike_res.get("inner_ip4") or ""
+                    inner_ip6 = ike_res.get("inner_ip6") or ""
+                    pcscf4 = ike_res.get("pcscf4") or []
+                    pcscf6 = ike_res.get("pcscf6") or []
+                    if not inner_ip4 and not inner_ip6:
+                        raise RuntimeError("ePDG 未下发内网 IP (INTERNAL_IP4/6_ADDRESS)")
+                    if not pcscf4 and not pcscf6:
+                        raise RuntimeError("ePDG 未下发 P-CSCF 地址")
+
+                    self.tun = VwifiTun(ifname="vwifi0", table_id=218, rule_pref=5190, mtu=1280)
+                    self.tun.configure(inner_ip4=inner_ip4, inner_ip6=inner_ip6, pcscf4=pcscf4, pcscf6=pcscf6)
+
+                    pcscf_pairs = []
+                    if inner_ip4:
+                        for p4 in pcscf4:
+                            if (inner_ip4, p4) not in pcscf_pairs:
+                                pcscf_pairs.append((inner_ip4, p4))
+                    if inner_ip6:
+                        for p6 in pcscf6:
+                            if (inner_ip6, p6) not in pcscf_pairs:
+                                pcscf_pairs.append((inner_ip6, p6))
+                    if not pcscf_pairs:
+                        raise RuntimeError("ePDG 下发的内网地址族与 P-CSCF 地址不匹配")
+
+                    local_ip, pcscf_ip = pcscf_pairs[0]
+                    self.active_info.update({
+                        "epdg_ip": ike_res["epdg_ip"],
+                        "epdg_port": ike_res["epdg_port"],
+                        "inner_ip4": inner_ip4,
+                        "inner_ip6": inner_ip6,
+                        "pcscf_ip": pcscf_ip,
+                    })
+                    self.state = "ims_registering"
+                    self.write_status()
+                    self.log(f"IPsec 隧道就绪 (内网 {local_ip} -> P-CSCF {len(pcscf_pairs)} 候选)，开始 IMS REGISTER")
+
+                    self.ike.transport.setblocking(False)
+
+                    # Run data pump in helper thread during synchronous REGISTER & idle wait
+                    pump_stop = threading.Event()
+                    pump_err = []
+
+                    def _pump_loop():
+                        sel = selectors.DefaultSelector()
+                        sel.register(self.tun.fileno(), selectors.EVENT_READ, data="tun")
+                        sel.register(self.ike.transport.fileno(), selectors.EVENT_READ, data="udp")
+                        if self.ctl_sock:
+                            sel.register(self.ctl_sock, selectors.EVENT_READ, data="ctl")
+                        last_nat = time.time()
+                        last_dpd = time.time()
+                        last_guard = time.time()
+                        srv_liveness = int(ike_res.get("liveness_timeout") or 0)
+                        nat_iv = int(eff_cfg.get("nat_keepalive") or 25)
+                        dpd_iv = srv_liveness if 30 <= srv_liveness <= 600 else int(eff_cfg.get("dpd_interval") or 120)
+                        try:
+                            while not self.stop_evt.is_set() and not self.reregister_evt.is_set() and not pump_stop.is_set():
+                                for key, _ in sel.select(timeout=1.0):
+                                    if key.data == "ctl":
+                                        conn, _ = self.ctl_sock.accept()
+                                        self._handle_ctl_conn(conn)
+                                    elif key.data == "tun":
+                                        pkt = self.tun.read_packet()
+                                        if pkt and self.ike and self.ike.esp_out:
+                                            if self.gm_sa:
+                                                pkt = self.gm_sa.wrap_ip_packet(pkt)
+                                            esp_pkt = self.ike.esp_out.encrypt(pkt)
+                                            self.ike.transport.sendto(esp_pkt, (self.ike.epdg_ip, self.ike.active_port))
+                                    elif key.data == "udp":
+                                        while True:
+                                            try:
+                                                raw, _src = self.ike.transport.recvfrom(8192)
+                                            except BlockingIOError:
+                                                break
+                                            if not raw or raw == b"\xff":
+                                                continue
+                                            if self.ike.natt_active and raw[:4] == b"\x00\x00\x00\x00":
+                                                act = self.ike.handle_inbound_ike(raw[4:])
+                                                if act == "deleted":
+                                                    raise RuntimeError("ePDG 主动关闭了 IKE SA")
+                                            else:
+                                                inner, _nh = self.ike.esp_in.decrypt(raw)
+                                                if self.gm_sa:
+                                                    inner = self.gm_sa.unwrap_ip_packet(inner)
+                                                self.tun.write_packet(inner)
+                                now = time.time()
+                                if now - last_nat >= nat_iv:
+                                    self.ike.send_nat_keepalive()
+                                    last_nat = now
+                                if now - last_dpd >= dpd_iv:
+                                    self.ike.send_dpd()
+                                    last_dpd = now
+                                if now - last_guard >= 15.0:
+                                    last_guard = now
+                                    if os.path.exists("/run/mu300/sim-switching"):
+                                        raise RuntimeError("检测到双卡切换，暂停 VoWiFi 隧道")
+                                    cur_active = euicc_mod.get_active_sim_slot_num() if euicc_mod else 1
+                                    if cur_active == slot:
+                                        raise RuntimeError(f"SIM {slot} 已切为主上网卡，暂停 VoWiFi")
+                                    if not self.ike.transport.check_ctl_alive():
+                                        raise RuntimeError("SOCKS5 控制通道已断开")
+                                    if self.sip and self.sip.registered:
+                                        self.sip.maybe_reregister()
+                        except Exception as exc:
+                            pump_err.append(exc)
+                        finally:
+                            sel.close()
+
+                    pump_thr = threading.Thread(target=_pump_loop, name="vowifi-esp-pump", daemon=True)
+                    pump_thr.start()
+                    try:
+                        reg_res = None
+                        last_sip_exc = None
+                        for cand_local, cand_pcscf in pcscf_pairs:
+                            self.active_info["pcscf_ip"] = cand_pcscf
+                            sip_cli = ImsSipClient(
+                                local_ip=cand_local,
+                                pcscf_ip=cand_pcscf,
+                                pcscf_port=5060,
+                                ifname="vwifi0",
+                                ims_domain=ims_domain,
+                                impi=impi,
+                                impu=impu,
+                                smsc=smsc,
+                                transport=eff_cfg.get("sip_transport") or "udp",
+                                ipsec_3gpp_mode=eff_cfg.get("ipsec_3gpp") or "auto",
+                                reg_expires=int(eff_cfg.get("reg_expires") or 3600),
+                                subscribe_reg=bool(eff_cfg.get("subscribe_reg", True)),
+                                reject_calls=bool(eff_cfg.get("reject_calls", True)),
+                                reject_code=int(eff_cfg.get("reject_code") or 486),
+                                auth_cb=_auth_cb,
+                                on_sms=self._on_inbound_sms,
+                                on_call=self._on_inbound_call,
+                                on_gm_ipsec=self._on_gm_ipsec,
+                                on_log=self.log,
+                                imei=imei,
+                                smsc_psi=smsc_psi,
+                            )
+                            self.sip = sip_cli
+                            try:
+                                reg_res = sip_cli.start_and_register()
+                                break
+                            except Exception as exc:
+                                last_sip_exc = exc
+                                self.log(f"P-CSCF {cand_pcscf} IMS 注册失败: {exc}", level="warn")
+                                try:
+                                    sip_cli.close()
+                                except Exception:
+                                    pass
+                                self.sip = None
+                                self.gm_sa = None
+                        if reg_res is None:
+                            raise last_sip_exc or RuntimeError("IMS REGISTER 失败")
+
+                        self.active_info["msisdn"] = reg_res.get("msisdn") or ""
+                        self.active_info["registered"] = True
+                        self.state = "registered"
+                        backoff_idx = 0
+                        self.write_status()
+                        while pump_thr.is_alive() and not self.stop_evt.is_set() and not self.reregister_evt.is_set():
+                            pump_thr.join(timeout=1.0)
+                        if pump_err:
+                            raise pump_err[0]
+                    finally:
+                        pump_stop.set()
+                        pump_thr.join(timeout=2.0)
+
+                except Exception as exc:
+                    self.last_error = str(exc)
+                    self.state = "backoff_wait"
+                    self.log(f"VoWiFi 会话中断: {exc}", level="error")
+                finally:
+                    self._cleanup_session()
+
+                if self.stop_evt.is_set():
+                    break
+                if self.reregister_evt.is_set():
+                    continue
+                wait_s = backoff_steps[min(backoff_idx, len(backoff_steps) - 1)]
+                backoff_idx += 1
+                self.state = "backoff_wait"
+                self.write_status()
+                self._interruptible_sleep(wait_s)
+        finally:
+            self._cleanup_session()
+            self.state = "stopped"
+            self.write_status()
+            if self.ctl_sock:
+                try:
+                    self.ctl_sock.close()
+                except OSError:
+                    pass
+                try:
+                    if os.path.exists(CTL_SOCK_PATH):
+                        os.unlink(CTL_SOCK_PATH)
+                except OSError:
+                    pass
+            try:
+                if os.path.exists(PID_FILE):
+                    os.unlink(PID_FILE)
+            except OSError:
+                pass
+
+
+def run_selftest() -> dict:
+    """Self-contained on-device verification of crypto, IKE/ESP, AKA, and 3GPP SMS PDU."""
+    checks = {}
+
+    # 1. OpenSSL libcrypto CBC & GCM
+    key16 = b"\x01\x23\x45\x67\x89\xab\xcd\xef" * 2
+    iv16 = b"\x10" * 16
+    pt_cbc = b"U30Air-VoWiFi-16"
+    ct_cbc = aes_cbc_encrypt(key16, iv16, pt_cbc)
+    assert aes_cbc_decrypt(key16, iv16, ct_cbc) == pt_cbc
+    iv12 = b"\x22" * 12
+    ct_gcm, tag = aes_gcm_encrypt(key16, iv12, b"AAD", b"Hello-GCM-Test")
+    assert aes_gcm_decrypt(key16, iv12, b"AAD", ct_gcm, tag) == b"Hello-GCM-Test"
+    checks["libcrypto_aes_cbc_gcm"] = libcrypto_info()
+
+    # 2. RFC 4434 AES-XCBC-PRF-128 test vectors
+    k_vec = bytes.fromhex("000102030405060708090a0b0c0d0e0f")
+    assert aes_xcbc_prf_128(k_vec, b"").hex() == "75f0251d528ac01c4573dfd584d79f29"
+    assert aes_xcbc_prf_128(k_vec, bytes(range(20))).hex() == "47f51b4564966215b8985c63055ed308"
+    checks["rfc4434_aes_xcbc"] = True
+
+    # 3. MODP-2048 & ECP-256 key agreement + PRF+
+    priv_a, pub_a = generate_dh_keypair(14)
+    priv_b, pub_b = generate_dh_keypair(14)
+    assert compute_dh_shared(14, priv_a, pub_b) == compute_dh_shared(14, priv_b, pub_a)
+    ep_a, epub_a = generate_dh_keypair(19)
+    ep_b, epub_b = generate_dh_keypair(19)
+    assert compute_dh_shared(19, ep_a, epub_b) == compute_dh_shared(19, ep_b, epub_a)
+    assert len(ike_prf_plus(5, key16, b"seed", 64)) == 64
+    checks["dh_14_ecp_19"] = True
+
+    # 4. EAP-AKA & EAP-AKA' KDF + IKE_SA_INIT + Tunnel ESP + Gm ESP
+    _mk, _ke, ka, msk, _em = derive_eap_aka_keys(b"0204041234567890@nai.epc.mnc004.mcc204.pub.3gppnetwork.org", key16, iv16)
+    assert len(ka) == 16 and len(msk) == 64
+    ckp, ikp, _kep, kap, _kr, mskp, _emp = derive_eap_aka_prime_keys(b"id", key16, iv16, b"WLAN", b"\x01\x02\x03\x04\x05\x06")
+    assert len(ckp) == 16 and len(kap) == 32 and len(mskp) == 64
+    pkt, _, _ = build_ike_sa_init_packet(b"\x01" * 8, dh_group=14)
+    assert parse_ike_sa_init_reply(pkt)["ke_group"] == 14
+
+    sa_out = EspSa(0x11223344, ENCR_AES_CBC, key16, INTEG_HMAC_SHA2_256_128, b"\x55" * 32)
+    sa_in = EspSa(0x11223344, ENCR_AES_CBC, key16, INTEG_HMAC_SHA2_256_128, b"\x55" * 32)
+    esp_wire = sa_out.encrypt(b"\x45\x00\x00\x1c" + b"\x00" * 24, next_header=4)
+    inner, nh = sa_in.decrypt(esp_wire)
+    assert nh == 4 and len(inner) == 28
+    checks["ikev2_esp_aka"] = True
+
+    # 5. TS 24.011 / TS 23.040 SMS PDU & SIP helpers
+    parts = encode_rp_data_submit(7, "+31653131313", "+31612345678", "VoWiFi测试 €123")
+    assert len(parts) == 1 and parts[0][0] == 7
+    assert decode_rp_status(b"\x03\x07")["ok"] is True
+    assert build_rp_ack(9) == b"\x02\x09"
+    sip_m = parse_sip_message(b"SIP/2.0 401 Unauthorized\r\nWWW-Authenticate: Digest realm=\"ims\",nonce=\"AAAA\",algorithm=AKAv1-MD5,qop=\"auth\"\r\nContent-Length: 0\r\n\r\n")
+    assert sip_m["status_code"] == 401
+    ch = parse_auth_challenge(sip_m["headers"]["www-authenticate"][0])
+    dig = compute_digest_aka_response(ch["algorithm"], "u", ch["realm"], ch["nonce"], "REGISTER", "sip:ims", b"RES", key16, iv16)
+    assert len(dig["response"]) == 32
+    assert parse_security_server(["ipsec-3gpp;alg=hmac-sha-1-96;spi-c=10;spi-s=20"])["spi_s"] == 20
+    checks["sms_pdu_sip"] = True
+
+    return {"ok": 1, "selftest": "passed", "checks": checks}
+
+
+def main():
+    parser = argparse.ArgumentParser(description="U30 Air Phase 3 VoWiFi 管理工具与守护进程")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("status", help="输出当前 VoWiFi 状态、脱敏配置与环境支持情况")
+    sub.add_parser("presets", help="列出内置运营商预设参数")
+    sub.add_parser("config-get", help="读取当前脱敏配置")
+    p_cset = sub.add_parser("config-set", help="更新配置 JSON")
+    p_cset.add_argument("--json", required=True, help="JSON 字符串")
+
+    p_sim = sub.add_parser("sim-check", help="只读探测目标卡槽 USIM/ISIM 就绪情况")
+    p_sim.add_argument("--slot", type=int, default=0, help="卡槽 1 或 2（默认读配置）")
+
+    p_probe = sub.add_parser("probe", help="向目标运营商 ePDG 发送 IKE_SA_INIT 探活矩阵")
+    p_probe.add_argument("--preset", default="", help="运营商预设 ID")
+    p_probe.add_argument("--host", default="", help="覆盖 ePDG 域名或 IP")
+    p_probe.add_argument("--modes", default="default,direct", help="逗号分隔路由模式: default,direct,socks5")
+    p_probe.add_argument("--ports", default="500,4500", help="逗号分隔端口")
+    p_probe.add_argument("--dh", type=int, default=0, help="DH 组")
+    p_probe.add_argument("--family", default="", help="ipv4 或 ipv6")
+    p_probe.add_argument("--timeout", type=float, default=2.5, help="单次超时秒数")
+
+    sub.add_parser("daemon", help="运行 VoWiFi 守护进程")
+    p_sms = sub.add_parser("send-sms", help="通过 VoWiFi IMS 发送短信")
+    p_sms.add_argument("--to", required=True)
+    p_sms.add_argument("--text", required=True)
+    sub.add_parser("reregister", help="触发 IMS 重连注册")
+
+    p_msg = sub.add_parser("messages", help="列出已接收/发送的 VoWiFi 短信与来电记录")
+    p_msg.add_argument("--limit", type=int, default=50)
+    sub.add_parser("messages-clear", help="清空 VoWiFi 消息记录")
+
+    p_psave = sub.add_parser("policy-save", help="将当前配置保存为指定 ICCID 的专属卡策略")
+    p_psave.add_argument("--iccid", required=True, help="目标 eSIM ICCID")
+    p_psave.add_argument("--label", default="", help="可选卡片备注名称")
+    p_pdel = sub.add_parser("policy-delete", help="删除指定 ICCID 的专属卡策略")
+    p_pdel.add_argument("--iccid", required=True, help="目标 eSIM ICCID")
+
+    sub.add_parser("selftest", help="离线/真机全协议自检")
+
+    args = parser.parse_args()
+
+    if args.cmd == "status":
+        print(json.dumps(get_status(), ensure_ascii=False))
+        return
+    if args.cmd == "presets":
+        print(json.dumps({"ok": 1, "presets": list_presets()}, ensure_ascii=False))
+        return
+    if args.cmd == "config-get":
+        print(json.dumps({"ok": 1, "config": sanitize_config(load_config())}, ensure_ascii=False))
+        return
+    if args.cmd == "config-set":
+        patch = json.loads(args.json)
+        saved = validate_and_save_config(patch)
+        print(json.dumps({"ok": 1, "config": sanitize_config(saved)}, ensure_ascii=False))
+        return
+    if args.cmd == "sim-check":
+        cfg = load_config()
+        slot = args.slot if args.slot in (1, 2) else cfg["slot"]
+        res = sanitize_sim_profile(read_sim_ims_profile(slot=slot, preset_hint=cfg["preset"]))
+        print(json.dumps(res, ensure_ascii=False))
+        return
+    if args.cmd == "probe":
+        cfg = load_config()
+        explicit_preset = str(args.preset or "").strip().lower()
+        preset_id = explicit_preset or cfg["preset"]
+        preset = get_preset(preset_id)
+        use_preset_defaults = bool(explicit_preset and explicit_preset != str(cfg.get("preset") or "").strip().lower())
+        if args.host:
+            host = args.host
+        elif use_preset_defaults and preset.get("epdg_host"):
+            host = preset["epdg_host"]
+        else:
+            host = cfg.get("epdg_host") or preset.get("epdg_host") or ""
+        if not host:
+            print(json.dumps({"ok": 0, "error": "缺少目标 ePDG 域名或 IP"}, ensure_ascii=False))
+            sys.exit(1)
+        modes = [m.strip() for m in str(args.modes).split(",") if m.strip()]
+        ports = [int(p.strip()) for p in str(args.ports).split(",") if p.strip()]
+        base_src = preset if use_preset_defaults else cfg
+        dh = args.dh or int(base_src.get("dh_group") or cfg.get("dh_group") or 14)
+        fam = args.family or str(base_src.get("ip_family") or cfg.get("ip_family") or "ipv4")
+        res = probe_epdg(host=host, route_modes=modes, ports=ports, family=fam, dh_group=dh, timeout=args.timeout, socks5_cfg=cfg)
+        print(json.dumps(res, ensure_ascii=False))
+        return
+    if args.cmd == "send-sms":
+        print(json.dumps(send_ctl_command({"cmd": "send_sms", "to": args.to, "text": args.text}, timeout=25.0), ensure_ascii=False))
+        return
+    if args.cmd == "reregister":
+        print(json.dumps(send_ctl_command({"cmd": "reregister"}, timeout=6.0), ensure_ascii=False))
+        return
+    if args.cmd == "messages":
+        print(json.dumps({"ok": 1, "messages": load_messages(args.limit)}, ensure_ascii=False))
+        return
+    if args.cmd == "messages-clear":
+        clear_messages()
+        print(json.dumps({"ok": 1, "messages": []}, ensure_ascii=False))
+        return
+    if args.cmd == "policy-save":
+        saved = save_card_policy(args.iccid, label=args.label)
+        print(json.dumps({"ok": 1, "config": sanitize_config(saved)}, ensure_ascii=False))
+        return
+    if args.cmd == "policy-delete":
+        saved = delete_card_policy(args.iccid)
+        print(json.dumps({"ok": 1, "config": sanitize_config(saved)}, ensure_ascii=False))
+        return
+    if args.cmd == "selftest":
+        print(json.dumps(run_selftest(), ensure_ascii=False))
+        return
+    if args.cmd == "daemon":
+        daemon = VowifiDaemon()
+
+        def _sig_handler(_signum, _frame):
+            daemon.stop_evt.set()
+
+        signal.signal(signal.SIGTERM, _sig_handler)
+        signal.signal(signal.SIGINT, _sig_handler)
+        daemon.run()
+
+
+if __name__ == "__main__":
+    main()

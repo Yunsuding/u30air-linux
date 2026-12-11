@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>U30Air Linux · 智能控制台</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='1' x2='1' y2='0'%3E%3Cstop offset='0' stop-color='%2306b6d4'/%3E%3Cstop offset='1' stop-color='%234f46e5'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Ctext x='32' y='41' text-anchor='middle' fill='%23fff' font-family='system-ui,sans-serif' font-weight='900' font-size='26'%3E5G%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/app.css?v=963a4e38">
+  <link rel="stylesheet" href="/app.css?v=96057b7f">
 </head>
 <body class="bg-[#0b0f19] text-slate-200 font-sans antialiased min-h-screen flex flex-col scrollbar-thin selection:bg-cyan-500 selection:text-white relative">
 
@@ -861,6 +861,18 @@
     <!-- 2.5 实体 eUICC (9eSIM / ESTK / 5ber / 英飞凌白卡) 扫码写卡与多号管理中心 -->
     <!-- ========================================================================= -->
     <section id="panel-esim" class="tab-panel space-y-5 hidden">
+      <!-- 子面板切换条：eSIM 写卡与仓库 ↔ VoWiFi 双待隧道 -->
+      <div class="flex flex-wrap items-center gap-2 bg-slate-900/75 p-1.5 rounded-2xl border border-slate-800/90">
+        <button id="esim-subtab-btn-euicc" onclick="switchEsimSubtab('euicc')" class="subtab-active px-4 py-2 rounded-xl text-xs font-semibold text-slate-300 hover:text-white transition flex items-center gap-1.5">
+          <span>💳</span> eSIM 写卡与仓库
+        </button>
+        <button id="esim-subtab-btn-vowifi" onclick="switchEsimSubtab('vowifi')" class="px-4 py-2 rounded-xl text-xs font-semibold text-slate-300 hover:text-white transition flex items-center gap-1.5">
+          <span>📶</span> VoWiFi 双待隧道
+          <span id="vowifi-tab-badge" class="px-1.5 py-0.5 rounded-full text-[10px] font-mono bg-slate-800 text-slate-400 border border-slate-700">未启动</span>
+        </button>
+      </div>
+
+      <div id="esim-subpanel-euicc" class="space-y-5">
       <!-- 顶部芯片状态与剩余闪存看板 -->
       <div class="glass-card rounded-2xl p-5 space-y-4">
         <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-slate-800/80">
@@ -1056,6 +1068,326 @@
             </p>
             <div id="esim-notifs-list" class="space-y-2 max-h-44 overflow-y-auto scrollbar-thin">
               <div class="text-slate-500 text-center py-2">当前芯片无积压通知回执</div>
+            </div>
+          </div>
+        </div>
+      </div>
+      </div><!-- /esim-subpanel-euicc -->
+
+      <!-- Phase 3 用户态 VoWiFi (SWu IKEv2/EAP-AKA + IMS SMS-over-IP) -->
+      <div id="esim-subpanel-vowifi" class="space-y-5 hidden">
+        <!-- 顶部隧道状态与启停栏 -->
+        <div class="glass-card rounded-2xl p-5 space-y-4">
+          <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-slate-800/80">
+            <div>
+              <div class="flex flex-wrap items-center gap-2">
+                <h3 class="font-semibold text-white text-base flex items-center gap-2">
+                  <span class="text-cyan-400">📶</span> Phase 3 双卡流量托底 VoWiFi（Wi-Fi Calling）
+                </h3>
+                <span id="vowifi-state-pill" class="px-2.5 py-0.5 rounded-full text-[11px] font-mono bg-slate-800 text-slate-300 border border-slate-700">
+                  已停止 (0 MB)
+                </span>
+                <span id="vowifi-carrier-badge" class="px-2 py-0.5 rounded-full text-[11px] font-mono bg-cyan-500/10 text-cyan-300 border border-cyan-500/30">
+                  🇳🇱 荷兰 Vodafone NL
+                </span>
+              </div>
+              <p class="text-xs text-slate-400 mt-1">
+                纯用户态 SWu IKEv2/EAP-AKA + ESP-in-UDP 隧道，隔离于独立路由表 <code class="text-cyan-300">218 (vwifi0)</code>，不干扰 SIM 1 5G 上网与现有代理；待机不启动时占内存 <strong class="text-emerald-300">0 MB</strong>。
+              </p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2 shrink-0">
+              <label class="flex items-center gap-1.5 text-xs text-slate-300 bg-slate-900/90 border border-slate-700/80 rounded-xl px-3 py-1.5 cursor-pointer">
+                <input type="checkbox" id="vowifi-autostart-chk" class="rounded border-slate-600 bg-slate-800 text-cyan-500">
+                <span>开机自启</span>
+              </label>
+              <button onclick="controlVowifiService('start')" id="btn-vowifi-start" class="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition">
+                ▶️ 启动隧道
+              </button>
+              <button onclick="controlVowifiService('stop')" id="btn-vowifi-stop" class="px-3.5 py-1.5 rounded-xl bg-rose-600/80 hover:bg-rose-500 text-white text-xs font-semibold transition">
+                ⏹️ 停止
+              </button>
+              <button onclick="controlVowifiService('reregister')" id="btn-vowifi-rereg" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 text-xs font-semibold transition">
+                🔁 重连注册
+              </button>
+              <button onclick="loadVowifiStatus(true)" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-xs font-semibold transition">
+                🔄 刷新
+              </button>
+            </div>
+          </div>
+
+          <!-- 4维关键隧道指标 -->
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+            <div class="p-3.5 rounded-xl bg-slate-900/80 border border-slate-800 space-y-1">
+              <div class="text-[11px] text-slate-400">隧道内网地址 (vwifi0)</div>
+              <div id="vowifi-inner-ip" class="font-mono font-bold text-white truncate">--</div>
+              <div id="vowifi-route-label" class="text-[10px] text-slate-500 font-mono">路由模式: auto</div>
+            </div>
+            <div class="p-3.5 rounded-xl bg-slate-900/80 border border-slate-800 space-y-1">
+              <div class="text-[11px] text-slate-400">ePDG 网关节点</div>
+              <div id="vowifi-epdg-endpoint" class="font-mono font-bold text-cyan-300 truncate">--</div>
+              <div id="vowifi-epdg-host-sub" class="text-[10px] text-slate-500 font-mono truncate">--</div>
+            </div>
+            <div class="p-3.5 rounded-xl bg-slate-900/80 border border-slate-800 space-y-1">
+              <div class="text-[11px] text-slate-400">IMS P-CSCF 注册服务器</div>
+              <div id="vowifi-pcscf-ip" class="font-mono font-bold text-purple-300 truncate">--</div>
+              <div id="vowifi-reg-sub" class="text-[10px] text-slate-500 font-mono">未注册</div>
+            </div>
+            <div class="p-3.5 rounded-xl bg-slate-900/80 border border-slate-800 space-y-1">
+              <div class="text-[11px] text-slate-400">下发号码 (MSISDN)</div>
+              <div id="vowifi-msisdn" class="font-mono font-bold text-emerald-300 truncate">--</div>
+              <div id="vowifi-updated-at" class="text-[10px] text-slate-500 font-mono">--</div>
+            </div>
+          </div>
+
+          <div id="vowifi-error-banner" class="hidden p-3 rounded-xl bg-amber-950/50 border border-amber-500/30 text-amber-200 text-xs leading-relaxed"></div>
+        </div>
+
+        <!-- 主体双栏：左5列配置预设 + 右7列预检探活与短信 -->
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+          <!-- 左栏：运营商预设与传输配置 -->
+          <div class="lg:col-span-5 glass-card rounded-2xl p-5 space-y-4 text-xs">
+            <div class="pb-2.5 border-b border-slate-800">
+              <h4 class="font-semibold text-white text-sm flex items-center gap-2">
+                <span>⚙️</span> 运营商预设与传输路由
+              </h4>
+              <p class="text-[11px] text-slate-400 mt-0.5">默认适配荷兰 Vodafone NL (+31)，同时内置英国 VOXI (+44) 及主流港澳欧亚预设。</p>
+            </div>
+
+            <div class="space-y-3">
+              <div>
+                <label class="block text-slate-300 font-medium mb-1">运营商预设</label>
+                <select id="vowifi-preset-select" onchange="onVowifiPresetChange()" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-cyan-500"></select>
+                <div id="vowifi-preset-notes" class="mt-2 p-2.5 rounded-xl bg-slate-900/70 border border-slate-800 text-[11px] text-slate-300 leading-relaxed"></div>
+              </div>
+
+              <div>
+                <label class="block text-slate-300 font-medium mb-1">ePDG 出站路由模式 (UDP 500/4500)</label>
+                <select id="vowifi-route-mode" onchange="onVowifiRouteModeChange()" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono focus:outline-none focus:border-cyan-500">
+                  <option value="auto">auto — 启动时自动探活择优 (default → direct → socks5)</option>
+                  <option value="default">default — 走设备默认网络路由 / 代理 TUN</option>
+                  <option value="direct">direct — 打标 SO_MARK=0x2d0 直连蜂窝 5G 出口</option>
+                  <option value="socks5">socks5 — 经 SOCKS5 UDP ASSOCIATE 代理转发</option>
+                </select>
+              </div>
+
+              <!-- SOCKS5 配置区 -->
+              <div id="vowifi-socks5-box" class="hidden p-3 rounded-xl bg-slate-900/80 border border-cyan-500/25 space-y-2.5">
+                <div class="text-[11px] text-cyan-300 font-semibold">SOCKS5 UDP 中继参数（需服务端开启 UDP 转发）</div>
+                <div class="grid grid-cols-3 gap-2">
+                  <div class="col-span-2">
+                    <label class="block text-slate-400 text-[11px] mb-1">代理主机 / IP</label>
+                    <input id="vowifi-socks5-host" type="text" placeholder="127.0.0.1 或代理IP" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+                  </div>
+                  <div>
+                    <label class="block text-slate-400 text-[11px] mb-1">端口</label>
+                    <input id="vowifi-socks5-port" type="number" min="1" max="65535" value="1080" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+                  </div>
+                </div>
+                <div class="grid grid-cols-2 gap-2">
+                  <div>
+                    <label class="block text-slate-400 text-[11px] mb-1">用户名 (可选)</label>
+                    <input id="vowifi-socks5-user" type="text" placeholder="留空即无认证" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+                  </div>
+                  <div>
+                    <label class="block text-slate-400 text-[11px] mb-1">密码 (可选)</label>
+                    <input id="vowifi-socks5-pass" type="password" placeholder="输入新密码或留空" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+                  </div>
+                </div>
+                <label class="flex items-center gap-1.5 text-[11px] text-slate-400">
+                  <input id="vowifi-clear-socks5-pass" type="checkbox" class="rounded border-slate-600 bg-slate-800">
+                  <span>保存时清除已存储的 SOCKS5 密码</span>
+                </label>
+              </div>
+
+              <!-- 通知与来电拦截开关 -->
+              <div class="grid grid-cols-2 gap-2 pt-1">
+                <label class="flex items-center gap-2 p-2.5 rounded-xl bg-slate-900/70 border border-slate-800 cursor-pointer">
+                  <input id="vowifi-push-sms" type="checkbox" checked class="rounded border-slate-600 bg-slate-800 text-cyan-500">
+                  <span class="text-slate-200">推送 VoWiFi 短信</span>
+                </label>
+                <label class="flex items-center gap-2 p-2.5 rounded-xl bg-slate-900/70 border border-slate-800 cursor-pointer">
+                  <input id="vowifi-reject-calls" type="checkbox" checked class="rounded border-slate-600 bg-slate-800 text-cyan-500">
+                  <span class="text-slate-200">来电自动拒接提醒</span>
+                </label>
+              </div>
+
+              <!-- 高级协议参数折叠面板 -->
+              <details class="rounded-xl bg-slate-900/60 border border-slate-800 p-3">
+                <summary class="cursor-pointer font-semibold text-slate-300 select-none">高级 3GPP / IKEv2 / IMS 参数</summary>
+                <div class="mt-3 space-y-2.5">
+                  <div class="grid grid-cols-2 gap-2">
+                    <div>
+                      <label class="block text-slate-400 text-[11px] mb-1">目标卡槽</label>
+                      <select id="vowifi-slot" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+                        <option value="2">SIM 2 (副卡/eUICC)</option>
+                        <option value="1">SIM 1 (外置卡槽)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label class="block text-slate-400 text-[11px] mb-1">DH 密钥交换组</label>
+                      <select id="vowifi-dh-group" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+                        <option value="14">Group 14 (MODP-2048)</option>
+                        <option value="2">Group 2 (MODP-1024)</option>
+                        <option value="19">Group 19 (ECP-256)</option>
+                        <option value="20">Group 20 (ECP-384)</option>
+                        <option value="15">Group 15 (MODP-3072)</option>
+                        <option value="16">Group 16 (MODP-4096)</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label class="block text-slate-400 text-[11px] mb-1">ePDG 网关域名 / IP</label>
+                    <input id="vowifi-epdg-host" type="text" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+                  </div>
+                  <div>
+                    <label class="block text-slate-400 text-[11px] mb-1">IMS 归属域 (Home Domain)</label>
+                    <input id="vowifi-ims-domain" type="text" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+                  </div>
+
+                  <div class="grid grid-cols-3 gap-2">
+                    <div>
+                      <label class="block text-slate-400 text-[11px] mb-1">APN</label>
+                      <input id="vowifi-apn" type="text" value="ims" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+                    </div>
+                    <div>
+                      <label class="block text-slate-400 text-[11px] mb-1">ePDG 端口</label>
+                      <input id="vowifi-epdg-port" type="number" min="1" max="65535" value="500" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+                    </div>
+                    <div>
+                      <label class="block text-slate-400 text-[11px] mb-1">隧道族</label>
+                      <select id="vowifi-ip-family" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+                        <option value="ipv4">IPv4</option>
+                        <option value="ipv6">IPv6</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div class="grid grid-cols-3 gap-2">
+                    <div>
+                      <label class="block text-slate-400 text-[11px] mb-1">Gm ipsec-3gpp</label>
+                      <select id="vowifi-ipsec-3gpp" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+                        <option value="auto">auto</option>
+                        <option value="on">on</option>
+                        <option value="off">off</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label class="block text-slate-400 text-[11px] mb-1">SIP 传输</label>
+                      <select id="vowifi-sip-transport" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+                        <option value="udp">UDP</option>
+                        <option value="tcp">TCP</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label class="block text-slate-400 text-[11px] mb-1">来电拒接码</label>
+                      <select id="vowifi-reject-code" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+                        <option value="486">486 Busy</option>
+                        <option value="603">603 Decline</option>
+                        <option value="480">480 Unavail</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div class="grid grid-cols-3 gap-2">
+                    <div>
+                      <label class="block text-slate-400 text-[11px] mb-1">NAT 保活(秒)</label>
+                      <input id="vowifi-nat-keepalive" type="number" min="10" max="120" value="25" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+                    </div>
+                    <div>
+                      <label class="block text-slate-400 text-[11px] mb-1">DPD 间隔(秒)</label>
+                      <input id="vowifi-dpd-interval" type="number" min="30" max="600" value="120" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+                    </div>
+                    <div>
+                      <label class="block text-slate-400 text-[11px] mb-1">注册期(秒)</label>
+                      <input id="vowifi-reg-expires" type="number" min="120" max="86400" value="3600" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+                    </div>
+                  </div>
+
+                  <div>
+                    <label class="block text-slate-400 text-[11px] mb-1">短信中心 SMSC (可选覆盖)</label>
+                    <input id="vowifi-smsc" type="text" placeholder="留空自动读取卡内 EF_SMSP" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+                  </div>
+
+                  <div class="grid grid-cols-3 gap-2">
+                    <label class="flex items-center gap-1.5 text-[11px] text-slate-300">
+                      <input id="vowifi-force-natt" type="checkbox" checked class="rounded border-slate-600 bg-slate-800">
+                      <span>强制 NAT-T 4500</span>
+                    </label>
+                    <label class="flex items-center gap-1.5 text-[11px] text-slate-300">
+                      <input id="vowifi-subscribe-reg" type="checkbox" checked class="rounded border-slate-600 bg-slate-800">
+                      <span>订阅 reg 事件</span>
+                    </label>
+                    <label class="flex items-center gap-1.5 text-[11px] text-slate-300">
+                      <input id="vowifi-push-calls" type="checkbox" checked class="rounded border-slate-600 bg-slate-800">
+                      <span>推送来电提醒</span>
+                    </label>
+                  </div>
+                </div>
+              </details>
+
+              <button onclick="saveVowifiConfig()" class="w-full py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-semibold text-xs transition shadow-lg shadow-cyan-950/40">
+                💾 保存 VoWiFi 配置
+              </button>
+            </div>
+          </div>
+
+          <!-- 右栏：实机预检、探活矩阵、发短信与事件日志 -->
+          <div class="lg:col-span-7 space-y-5 text-xs">
+            <!-- 预检与 ePDG 探活卡片 -->
+            <div class="glass-card rounded-2xl p-5 space-y-3.5">
+              <div class="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-800">
+                <div>
+                  <h4 class="font-semibold text-white text-sm">🧪 运行环境预检与 ePDG 连通探活</h4>
+                  <p class="text-[11px] text-slate-400 mt-0.5">只读检查副卡 USIM/ISIM 就绪态与运营商 ePDG UDP 500/4500 连通性，不影响 SIM 1 5G 上网。</p>
+                </div>
+                <div id="vowifi-env-chips" class="flex flex-wrap items-center gap-1.5"></div>
+              </div>
+
+              <div class="flex flex-wrap items-center gap-2">
+                <button onclick="runVowifiSimCheck()" id="btn-vowifi-simcheck" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 font-semibold transition">
+                  🔍 探测副卡 USIM/ISIM
+                </button>
+                <button onclick="runVowifiProbe()" id="btn-vowifi-probe" class="px-3.5 py-2 rounded-xl bg-purple-600/25 hover:bg-purple-600/35 text-purple-200 border border-purple-500/40 font-semibold transition">
+                  📡 ePDG UDP 500/4500 探活
+                </button>
+              </div>
+
+              <div id="vowifi-simcheck-box" class="hidden p-3 rounded-xl bg-slate-900/80 border border-slate-800 space-y-1.5 font-mono text-[11px]"></div>
+              <div id="vowifi-probe-box" class="hidden space-y-2"></div>
+            </div>
+
+            <!-- 快捷发送 VoWiFi 保号短信 & 收件/来电记录 -->
+            <div class="glass-card rounded-2xl p-5 space-y-3.5">
+              <div class="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-800">
+                <h4 class="font-semibold text-white text-sm">💬 VoWiFi 短信收发与来电记录</h4>
+                <button onclick="clearVowifiMessages()" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-rose-950/60 text-slate-400 hover:text-rose-300 border border-slate-700 transition">
+                  清空记录
+                </button>
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                <input id="vowifi-sms-to" type="text" placeholder="收件号码，如 +31612345678" class="sm:col-span-4 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono focus:outline-none focus:border-cyan-500">
+                <input id="vowifi-sms-text" type="text" placeholder="短信内容（可用于低成本保号外发）" class="sm:col-span-6 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-cyan-500">
+                <button onclick="sendVowifiSms()" id="btn-vowifi-send-sms" class="sm:col-span-2 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold transition">
+                  发送
+                </button>
+              </div>
+
+              <div id="vowifi-messages-list" class="space-y-2 max-h-52 overflow-y-auto scrollbar-thin">
+                <div class="text-slate-500 text-center py-4">暂无 VoWiFi 短信或来电记录</div>
+              </div>
+            </div>
+
+            <!-- 守护进程实时事件日志 -->
+            <div class="glass-card rounded-2xl p-5 space-y-2.5">
+              <div class="flex items-center justify-between pb-2 border-b border-slate-800">
+                <h4 class="font-semibold text-white text-sm">📜 守护进程诊断日志</h4>
+                <span class="text-[11px] text-slate-500 font-mono">RAM 环形缓冲（最近 40 条）</span>
+              </div>
+              <div id="vowifi-events-log" class="bg-slate-950/80 border border-slate-800 rounded-xl p-3 font-mono text-[11px] text-slate-300 space-y-1 max-h-40 overflow-y-auto scrollbar-thin">
+                <div class="text-slate-500">尚未启动 VoWiFi 守护进程</div>
+              </div>
             </div>
           </div>
         </div>
@@ -2434,6 +2766,6 @@
   </div>
 
   <!-- 核心逻辑脚本 (模块化外置强缓存) -->
-  <script src="/app.js?v=65f0daa1" defer></script>
+  <script src="/app.js?v=7a87c390" defer></script>
 </body>
 </html>

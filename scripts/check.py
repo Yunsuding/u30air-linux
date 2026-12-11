@@ -46,6 +46,8 @@ def verify_python_syntax():
         ROOT / "u30air-webui" / "server.py",
         ROOT / "u30air-webui" / "bin" / "mu300-mihomo",
         ROOT / "standalone" / "device-runtime" / "opt-mu300" / "bin" / "mu300-euicc",
+        ROOT / "standalone" / "device-runtime" / "opt-mu300" / "bin" / "mu300-vowifi",
+        *(ROOT / "standalone" / "device-runtime" / "opt-mu300" / "lib" / "vowifi").glob("*.py"),
     ]
     checked = 0
     for path in py_targets:
