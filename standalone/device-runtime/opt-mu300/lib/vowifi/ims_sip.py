@@ -18,6 +18,7 @@ import hmac
 import os
 import re
 import secrets
+import selectors
 import socket
 import threading
 import time
@@ -117,6 +118,47 @@ def parse_sip_message(raw: bytes) -> dict:
 def _first_hdr(msg: dict, name: str, default: str = "") -> str:
     vals = (msg.get("headers") or {}).get(name.lower()) or []
     return vals[0] if vals else default
+
+
+def _extract_sip_uri(header_val: str) -> str:
+    s = str(header_val or "").strip()
+    m_uri = re.search(r"<([^>]+)>", s)
+    if m_uri:
+        return m_uri.group(1).strip()
+    m_bare = re.search(r"((?:sips?:|tel:)[^\s;>,]+)", s, re.I)
+    return m_bare.group(1).strip() if m_bare else ""
+
+
+def _drain_tcp_sip_frames(buf: bytearray) -> list:
+    frames = []
+    while buf:
+        # Strip RFC 5626 CRLF keepalive pings ahead of the next SIP frame
+        lead = 0
+        n = len(buf)
+        while lead < n and buf[lead] in (10, 13):
+            lead += 1
+        if lead:
+            del buf[:lead]
+        if not buf:
+            break
+        idx_crlf = buf.find(b"\r\n\r\n")
+        idx_lf = buf.find(b"\n\n")
+        if idx_crlf >= 0 and (idx_lf < 0 or idx_crlf <= idx_lf):
+            sep_idx, sep_len = idx_crlf, 4
+        elif idx_lf >= 0:
+            sep_idx, sep_len = idx_lf, 2
+        else:
+            break
+        head = bytes(buf[:sep_idx]).decode("utf-8", errors="ignore")
+        m_cl = re.search(r"(?im)^(?:Content-Length|l)\s*:\s*(\d+)", head)
+        clen = int(m_cl.group(1)) if m_cl else 0
+        total_msg = sep_idx + sep_len + clen
+        if len(buf) < total_msg:
+            break
+        pkt = bytes(buf[:total_msg])
+        del buf[:total_msg]
+        frames.append(pkt)
+    return frames
 
 
 def parse_auth_challenge(header_val: str) -> dict:
@@ -306,6 +348,9 @@ class ImsSipClient:
         self.is_v6 = ":" in self.local_ip
         self.local_port = 5062
         self.sock = None
+        self.srv_sock = None
+        self.srv_udp_sock = None
+        self._peer_conns = {}
         self._reconnecting = False
         self.tcp_buf = bytearray()
         self.registered = False
@@ -339,9 +384,10 @@ class ImsSipClient:
     def _pcscf_host_part(self) -> str:
         return f"[{self.pcscf_ip}]" if ":" in self.pcscf_ip else self.pcscf_ip
 
-    def _contact_uri(self) -> str:
+    def _contact_uri(self, use_server_port: bool = False) -> str:
         user = self.impi.split("@", 1)[0] if "@" in self.impi else self.impi
-        return f"<sip:{user}@{self._host_uri_part()}:{self.local_port};transport={self.transport}>"
+        port = self.local_port_s if (use_server_port and self.local_port_s) else self.local_port
+        return f"<sip:{user}@{self._host_uri_part()}:{port};transport={self.transport}>"
 
     def _open_socket(self, preferred_port: int = 0):
         af = socket.AF_INET6 if self.is_v6 else socket.AF_INET
@@ -382,7 +428,71 @@ class ImsSipClient:
             s.settimeout(1.0)
         self.sock = s
 
+    def _apply_common_sockopts(self, s):
+        for opt in (socket.SO_REUSEADDR, getattr(socket, "SO_REUSEPORT", None)):
+            if opt is not None:
+                try:
+                    s.setsockopt(socket.SOL_SOCKET, opt, 1)
+                except OSError:
+                    pass
+        if os.name != "nt" and self.ifname:
+            try:
+                s.setsockopt(socket.SOL_SOCKET, SO_BINDTODEVICE, self.ifname.encode("ascii") + b"\x00")
+            except OSError:
+                pass
+
+    def _open_server_socket(self):
+        for attr in ("srv_sock", "srv_udp_sock"):
+            old = getattr(self, attr, None)
+            if old:
+                try:
+                    old.close()
+                except OSError:
+                    pass
+                setattr(self, attr, None)
+
+        af = socket.AF_INET6 if self.is_v6 else socket.AF_INET
+        stype = socket.SOCK_STREAM if self.transport == "tcp" else socket.SOCK_DGRAM
+        s = socket.socket(af, stype)
+        self._apply_common_sockopts(s)
+        cand_port = self.local_port_s or ((self.local_port + 1) if self.local_port < 65535 else 0)
+        try:
+            s.bind((self.local_ip, cand_port))
+        except OSError:
+            s.bind((self.local_ip, 0))
+        if self.transport == "tcp":
+            if hasattr(socket, "TCP_MAXSEG"):
+                try:
+                    s.setsockopt(socket.IPPROTO_TCP, socket.TCP_MAXSEG, 1140)
+                except OSError:
+                    pass
+            s.listen(8)
+        s.setblocking(False)
+        self.srv_sock = s
+        self.local_port_s = s.getsockname()[1]
+
+        if self.transport == "tcp":
+            su = socket.socket(af, socket.SOCK_DGRAM)
+            try:
+                self._apply_common_sockopts(su)
+                su.bind((self.local_ip, self.local_port_s))
+                su.setblocking(False)
+                self.srv_udp_sock = su
+            except OSError:
+                try:
+                    su.close()
+                except OSError:
+                    pass
+                self.srv_udp_sock = None
+
+        self._log(
+            f"已开启 IMS 受保护监听端口 port-s={self.local_port_s} "
+            f"({self.transport.upper()}{'+UDP兜底' if self.srv_udp_sock else ''}, port-c={self.local_port})"
+        )
+
     def _send_raw(self, raw: bytes):
+        if self.sock is None and self.transport == "tcp" and not self._stop_evt.is_set():
+            self._reconnect_tcp_if_needed()
         with self._lock:
             if not self.sock:
                 raise RuntimeError("IMS SIP socket is closed")
@@ -452,6 +562,7 @@ class ImsSipClient:
     def start_and_register(self) -> dict:
         if self.sock is None:
             self._open_socket()
+            self._open_server_socket()
             self._stop_evt.clear()
             self._rx_thread = threading.Thread(target=self._rx_loop, name="vowifi-sip-rx", daemon=True)
             self._rx_thread.start()
@@ -489,9 +600,9 @@ class ImsSipClient:
         finally:
             self._reconnecting = False
 
-    def _build_register_base_headers(self, exp_val: int) -> tuple:
+    def _build_register_base_headers(self, exp_val: int, use_server_port: bool = False) -> tuple:
         ruri = f"sip:{self.ims_domain}"
-        contact = self._contact_uri()
+        contact = self._contact_uri(use_server_port=use_server_port)
         cparams = ';+g.3gpp.smsip;+g.3gpp.icsi-ref="urn%3Aurn-7%3A3gpp-service.ims.icsi.mmtel";+g.3gpp.accesstype="wlan1"'
         inst = self._format_sip_instance()
         if inst:
@@ -527,7 +638,10 @@ class ImsSipClient:
 
     def register(self, expires: int = None) -> dict:
         exp_val = self.reg_expires if expires is None else int(expires)
-        ruri, base_hdrs, initial_hdrs = self._build_register_base_headers(exp_val)
+        ruri, base_hdrs, initial_hdrs = self._build_register_base_headers(
+            exp_val,
+            use_server_port=bool(self._sec_verify_hdr and self.local_port_s),
+        )
 
         resp = self._send_and_wait("REGISTER", ruri, initial_hdrs, timeout=8.0, call_id=self.call_id_reg)
         if resp["status_code"] == 200:
@@ -547,8 +661,8 @@ class ImsSipClient:
             sec_srv = parse_security_server(sec_srv_hdrs)
             self._log(
                 f"收到 IMS {resp['status_code']} 质询 (alg={chal['algorithm']}, "
-                f"sec_srv={sec_srv.get('alg')}/{sec_srv.get('ealg')}:port-s={sec_srv.get('port_s')}, "
-                f"spi-s={sec_srv.get('spi_s')}, offers={len(sec_srv_hdrs)})"
+                f"sec_srv={sec_srv.get('alg')}/{sec_srv.get('ealg')}:port-c={sec_srv.get('port_c')}/port-s={sec_srv.get('port_s')}, "
+                f"spi-c={sec_srv.get('spi_c')}, spi-s={sec_srv.get('spi_s')}, ue-port={self.local_port}/{self.local_port_s}, offers={len(sec_srv_hdrs)})"
                 if sec_srv else f"收到 IMS {resp['status_code']} 质询 (alg={chal['algorithm']}, sec_srv=none)"
             )
             if self.ipsec_3gpp_mode == "on" and not sec_srv:
@@ -573,6 +687,8 @@ class ImsSipClient:
                     "ik": sim_auth["ik"],
                     "local_ip": self.local_ip,
                     "pcscf_ip": self.pcscf_ip,
+                    "local_port_c": self.local_port,
+                    "local_port_s": self.local_port_s,
                 })
                 self._sec_verify_hdr = ", ".join(sec_srv_hdrs) if sec_srv_hdrs else sec_srv["raw"]
                 srv_port_s = int(sec_srv.get("port_s") or 0)
@@ -605,7 +721,14 @@ class ImsSipClient:
             if chal["opaque"]:
                 auth_parts.append(f'opaque="{chal["opaque"]}"')
 
-            hdrs2 = list(base_hdrs) + [("Authorization", "Digest " + ", ".join(auth_parts))]
+            hdrs2 = []
+            use_srv_contact = bool(self._sec_verify_hdr and self.local_port_s)
+            srv_contact_uri = self._contact_uri(use_server_port=use_srv_contact)
+            for k, v in base_hdrs:
+                if k == "Contact" and use_srv_contact:
+                    v = re.sub(r"^<[^>]+>", srv_contact_uri, v, count=1)
+                hdrs2.append((k, v))
+            hdrs2.append(("Authorization", "Digest " + ", ".join(auth_parts)))
             if self._sec_verify_hdr:
                 hdrs2.append(("Security-Verify", self._sec_verify_hdr))
             resp2 = self._send_and_wait("REGISTER", ruri, hdrs2, timeout=8.0, call_id=self.call_id_reg)
@@ -640,10 +763,13 @@ class ImsSipClient:
             ("Event", "reg"),
             ("Expires", str(self.reg_expires)),
             ("Accept", "application/reginfo+xml"),
-            ("Contact", self._contact_uri()),
+            ("Contact", self._contact_uri(use_server_port=bool(self._sec_verify_hdr and self.local_port_s))),
+            ("P-Access-Network-Info", "IEEE-802.11"),
         ]
         for sr in self.service_route:
             hdrs.append(("Route", sr))
+        if self._sec_verify_hdr:
+            hdrs.append(("Security-Verify", self._sec_verify_hdr))
         self._send_and_wait("SUBSCRIBE", ruri, hdrs, timeout=6.0)
 
     def maybe_reregister(self):
@@ -677,6 +803,7 @@ class ImsSipClient:
                     ("From", f"<{from_uri}>;tag={secrets.token_hex(5)}"),
                     ("To", f"<{ruri}>"),
                     ("Content-Type", "application/vnd.3gpp.sms"),
+                    ("P-Access-Network-Info", "IEEE-802.11"),
                     ("Request-Disposition", "no-fork"),
                 ]
                 for sr in self.service_route:
@@ -705,63 +832,173 @@ class ImsSipClient:
             pass
         self.registered = False
 
-    def close(self):
-        self._stop_evt.set()
-        if self.sock:
+    def _close_peer_conn(self, conn):
+        self._peer_conns.pop(conn, None)
+        if conn:
             try:
-                self.sock.close()
+                conn.close()
             except OSError:
                 pass
-            self.sock = None
+
+    def _make_peer_reply(self, conn, lock):
+        def _reply(data: bytes):
+            with lock:
+                try:
+                    conn.settimeout(3.0)
+                    conn.sendall(data)
+                except OSError as exc:
+                    self._log(f"向入站 SIP TCP 连接发送响应失败: {exc}")
+                    self._close_peer_conn(conn)
+                    raise
+                finally:
+                    if conn in self._peer_conns:
+                        try:
+                            conn.setblocking(False)
+                        except OSError:
+                            pass
+        return _reply
+
+    def close(self):
+        self._stop_evt.set()
+        with self._lock:
+            for attr in ("sock", "srv_sock", "srv_udp_sock"):
+                s = getattr(self, attr, None)
+                if s:
+                    try:
+                        s.close()
+                    except OSError:
+                        pass
+                    setattr(self, attr, None)
+            for conn in list(self._peer_conns.keys()):
+                self._close_peer_conn(conn)
         if self._rx_thread and self._rx_thread.is_alive():
             self._rx_thread.join(timeout=1.5)
 
     def _rx_loop(self):
+        last_flush = time.time()
         while not self._stop_evt.is_set():
-            sock = self.sock
-            if sock is None or self._reconnecting:
-                if self._reconnecting:
-                    time.sleep(0.03)
+            if self._reconnecting:
+                time.sleep(0.03)
+                continue
+
+            with selectors.DefaultSelector() as sel:
+                sock_main = self.sock
+                srv_sock = self.srv_sock
+                srv_udp = self.srv_udp_sock
+                registered = 0
+                for role, s in (
+                    [("main", sock_main), ("srv", srv_sock), ("srv_udp", srv_udp)]
+                    + [("peer", c) for c in list(self._peer_conns.keys())]
+                ):
+                    if s is None:
+                        continue
+                    try:
+                        if s.fileno() >= 0:
+                            sel.register(s, selectors.EVENT_READ, data=(role, s))
+                            registered += 1
+                    except (OSError, ValueError):
+                        pass
+
+                if registered == 0:
+                    if self._reconnecting:
+                        time.sleep(0.03)
+                        continue
+                    break
+
+                try:
+                    events = sel.select(timeout=0.5)
+                except (OSError, ValueError):
                     continue
-                break
-            try:
-                if self.transport == "tcp":
-                    chunk = sock.recv(8192)
-                    if not chunk:
-                        if self._reconnecting or sock is not self.sock:
+
+            for key, _ in events:
+                role, s = key.data
+                try:
+                    if role == "main":
+                        if self.transport == "tcp":
+                            chunk = s.recv(8192)
+                            if not chunk:
+                                if not self._reconnecting and s is self.sock:
+                                    self._log("主出站 IMS SIP TCP 连接已由对端关闭（保留 port-s 监听并按需重连）")
+                                    with self._lock:
+                                        if s is self.sock:
+                                            try:
+                                                self.sock.close()
+                                            except OSError:
+                                                pass
+                                            self.sock = None
+                                            self.tcp_buf.clear()
+                                continue
+                            self.tcp_buf.extend(chunk)
+                            for pkt in _drain_tcp_sip_frames(self.tcp_buf):
+                                self._handle_packet(pkt)
+                        else:
+                            pkt, _addr = s.recvfrom(8192)
+                            if pkt:
+                                self._handle_packet(pkt)
+                    elif role == "srv":
+                        if self.transport == "tcp":
+                            conn, addr = s.accept()
+                            if os.name != "nt" and self.ifname:
+                                try:
+                                    conn.setsockopt(socket.SOL_SOCKET, SO_BINDTODEVICE, self.ifname.encode("ascii") + b"\x00")
+                                except OSError:
+                                    pass
+                            if hasattr(socket, "TCP_MAXSEG"):
+                                try:
+                                    conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_MAXSEG, 1140)
+                                except OSError:
+                                    pass
+                            conn.setblocking(False)
+                            while len(self._peer_conns) >= 16:
+                                oldest = next(iter(self._peer_conns))
+                                self._close_peer_conn(oldest)
+                            self._peer_conns[conn] = {"buf": bytearray(), "addr": addr, "lock": threading.Lock()}
+                            self._log(f"已接受 P-CSCF 入站 SIP TCP 连接 {addr[0]}:{addr[1]} -> port-s={self.local_port_s}")
+                        else:
+                            pkt, addr = s.recvfrom(8192)
+                            if pkt:
+                                self._handle_packet(pkt, reply_fn=lambda d, sock_ref=s, a=addr: sock_ref.sendto(d, a))
+                    elif role == "srv_udp":
+                        pkt, addr = s.recvfrom(8192)
+                        if pkt:
+                            self._handle_packet(pkt, reply_fn=lambda d, sock_ref=s, a=addr: sock_ref.sendto(d, a))
+                    elif role == "peer":
+                        entry = self._peer_conns.get(s)
+                        if not entry:
                             continue
-                        break
-                    self.tcp_buf.extend(chunk)
-                    while self.tcp_buf:
-                        sep_idx = self.tcp_buf.find(b"\r\n\r\n")
-                        if sep_idx < 0:
-                            break
-                        head = bytes(self.tcp_buf[:sep_idx]).decode("utf-8", errors="ignore")
-                        m_cl = re.search(r"(?im)^(?:Content-Length|l)\s*:\s*(\d+)", head)
-                        clen = int(m_cl.group(1)) if m_cl else 0
-                        total_msg = sep_idx + 4 + clen
-                        if len(self.tcp_buf) < total_msg:
-                            break
-                        pkt = bytes(self.tcp_buf[:total_msg])
-                        del self.tcp_buf[:total_msg]
-                        self._handle_packet(pkt)
-                else:
-                    pkt, _addr = sock.recvfrom(8192)
-                    if pkt:
-                        self._handle_packet(pkt)
-            except socket.timeout:
+                        chunk = s.recv(8192)
+                        if not chunk:
+                            self._close_peer_conn(s)
+                            continue
+                        entry["buf"].extend(chunk)
+                        reply_fn = self._make_peer_reply(s, entry["lock"])
+                        for pkt in _drain_tcp_sip_frames(entry["buf"]):
+                            self._handle_packet(pkt, reply_fn=reply_fn)
+                except BlockingIOError:
+                    continue
+                except OSError:
+                    if role == "peer":
+                        self._close_peer_conn(s)
+                    elif role == "main" and not self._reconnecting and s is self.sock:
+                        with self._lock:
+                            if s is self.sock:
+                                try:
+                                    self.sock.close()
+                                except OSError:
+                                    pass
+                                self.sock = None
+                                self.tcp_buf.clear()
+                except Exception as exc:
+                    self._log(f"IMS SIP 收包解析异常 ({role}): {exc}")
+
+            now = time.time()
+            if now - last_flush >= 1.0:
+                last_flush = now
                 for exp_msg in self._multipart.flush_expired():
                     if self.on_sms:
                         self.on_sms(exp_msg)
-                continue
-            except OSError:
-                if self._reconnecting or sock is not self.sock:
-                    continue
-                break
-            except Exception as exc:
-                self._log(f"IMS SIP 收包解析异常: {exc}")
 
-    def _handle_packet(self, raw: bytes):
+    def _handle_packet(self, raw: bytes, reply_fn=None):
         msg = parse_sip_message(raw)
         if msg["is_response"]:
             via = _first_hdr(msg, "via")
@@ -777,25 +1014,35 @@ class ImsSipClient:
             return
 
         method = msg["method"]
+        ctype_log = _first_hdr(msg, "content-type") or "-"
+        extra_log = ""
+        if method == "NOTIFY":
+            extra_log = f", event={_first_hdr(msg, 'event') or '-'}, state={_first_hdr(msg, 'subscription-state') or '-'}"
+        self._log(
+            f"收到入站 SIP {method} (via={'peer' if reply_fn else 'main'}, "
+            f"ctype={ctype_log}, body={len(msg['body'])}B{extra_log})"
+        )
+        send_reply = reply_fn or self._send_raw
         if method == "MESSAGE":
-            self._handle_inbound_message(msg)
+            self._handle_inbound_message(msg, reply_fn=send_reply)
         elif method == "INVITE":
-            self._handle_inbound_invite(msg)
+            self._handle_inbound_invite(msg, reply_fn=send_reply)
         elif method in ("OPTIONS", "NOTIFY"):
-            self._send_raw(self._build_response(msg, 200, "OK"))
+            send_reply(self._build_response(msg, 200, "OK"))
         elif method in ("BYE", "CANCEL"):
-            self._send_raw(self._build_response(msg, 200, "OK"))
+            send_reply(self._build_response(msg, 200, "OK"))
         else:
-            self._send_raw(self._build_response(msg, 200, "OK"))
+            send_reply(self._build_response(msg, 200, "OK"))
 
-    def _handle_inbound_message(self, req: dict):
+    def _handle_inbound_message(self, req: dict, reply_fn=None):
+        send_reply = reply_fn or self._send_raw
         ctype = _first_hdr(req, "content-type").lower()
         body = req["body"]
         if "vnd.3gpp.sms" in ctype and body:
             mti = body[0] & 0x07
             if mti in (0x03, 0x05):
                 # Network RP-ACK / RP-ERROR for our outbound SMS
-                self._send_raw(self._build_response(req, 200, "OK"))
+                send_reply(self._build_response(req, 200, "OK"))
                 st = decode_rp_status(body)
                 pending = self._pending_rp.get(st["rp_mr"])
                 if pending:
@@ -805,39 +1052,50 @@ class ImsSipClient:
 
             try:
                 decoded = decode_rp_data(body)
-                self._send_raw(self._build_response(req, 202, "Accepted"))
-                # Send RP-ACK back over SIP MESSAGE
+                send_reply(self._build_response(req, 202, "Accepted"))
+            except Exception as exc:
+                self._log(f"解析入站 3GPP SMS 失败: {exc} (len={len(body)}, head={body[:16].hex()})")
+                send_reply(self._build_response(req, 400, "Bad Request"))
+                if len(body) >= 2:
+                    try:
+                        _ = build_rp_error(body[1])
+                    except Exception:
+                        pass
+                return
+
+            assembled = self._multipart.push(decoded)
+            if assembled and self.on_sms:
+                self.on_sms(assembled)
+
+            # Send RP-ACK back over UE-initiated SIP MESSAGE without blocking on_sms storage
+            try:
                 ack_pdu = build_rp_ack(decoded["rp_mr"])
                 from_uri = f"sip:{self.msisdn}@{self.ims_domain}" if self.msisdn else self.impu
-                ruri = _first_hdr(req, "from")
-                m_uri = re.search(r"<([^>]+)>", ruri)
-                target_uri = m_uri.group(1) if m_uri else f"sip:{self.ims_domain}"
+                target_uri = (
+                    _extract_sip_uri(_first_hdr(req, "p-asserted-identity"))
+                    or _extract_sip_uri(_first_hdr(req, "contact"))
+                    or _extract_sip_uri(_first_hdr(req, "from"))
+                    or f"sip:{self.ims_domain}"
+                )
                 ack_hdrs = [
                     ("From", f"<{from_uri}>;tag={secrets.token_hex(5)}"),
                     ("To", f"<{target_uri}>"),
                     ("Content-Type", "application/vnd.3gpp.sms"),
+                    ("P-Access-Network-Info", "IEEE-802.11"),
+                    ("Request-Disposition", "no-fork"),
                 ]
                 for sr in self.service_route:
                     ack_hdrs.append(("Route", sr))
+                if self._sec_verify_hdr:
+                    ack_hdrs.append(("Security-Verify", self._sec_verify_hdr))
                 _, ack_pkt = self._build_request("MESSAGE", target_uri, ack_hdrs, body=ack_pdu, call_id=_first_hdr(req, "call-id"))
                 self._send_raw(ack_pkt)
-
-                assembled = self._multipart.push(decoded)
-                if assembled and self.on_sms:
-                    self.on_sms(assembled)
-            except Exception as exc:
-                self._log(f"解析入站 3GPP SMS 失败: {exc}")
-                self._send_raw(self._build_response(req, 400, "Bad Request"))
-                if len(body) >= 2:
-                    try:
-                        err_pdu = build_rp_error(body[1])
-                        _ = err_pdu
-                    except Exception:
-                        pass
+            except Exception as ack_exc:
+                self._log(f"发送入站短信 RP-ACK 失败（短信已入库）: {ack_exc}")
             return
 
         # Plain-text SIP MESSAGE fallback
-        self._send_raw(self._build_response(req, 200, "OK"))
+        send_reply(self._build_response(req, 200, "OK"))
         txt = body.decode("utf-8", errors="replace").strip()
         if txt and self.on_sms:
             frm = _first_hdr(req, "from")
@@ -848,13 +1106,14 @@ class ImsSipClient:
                 "text": txt,
             })
 
-    def _handle_inbound_invite(self, req: dict):
+    def _handle_inbound_invite(self, req: dict, reply_fn=None):
+        send_reply = reply_fn or self._send_raw
         frm = _first_hdr(req, "from")
         m_num = re.search(r"(?:tel:|sips?:)(\+?[0-9A-Za-z._-]+)", frm, re.I)
         caller = m_num.group(1) if m_num else (frm or "未知来电")
         code = self.reject_code if self.reject_calls else 486
         reason_map = {486: "Busy Here", 603: "Decline", 480: "Temporarily Unavailable"}
-        self._send_raw(self._build_response(req, code, reason_map.get(code, "Busy Here")))
+        send_reply(self._build_response(req, code, reason_map.get(code, "Busy Here")))
         if self.on_call:
             self.on_call({
                 "caller": caller,

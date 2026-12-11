@@ -1181,6 +1181,8 @@ class GmEspSa:
         pcscf_ip: str = "",
         port_c: int = 0,
         port_s: int = 0,
+        local_port_c: int = 0,
+        local_port_s: int = 0,
     ):
         self.spi_c = int(spi_c) & 0xFFFFFFFF
         self.spi_s = int(spi_s) & 0xFFFFFFFF
@@ -1192,9 +1194,26 @@ class GmEspSa:
         self.pcscf_ip = str(pcscf_ip or "")
         self.port_c = int(port_c or 0)
         self.port_s = int(port_s or 0)
+        self.local_port_c = int(local_port_c or 0)
+        self.local_port_s = int(local_port_s or 0)
         self.seq_out = 0
+        self.seq_out_s = 0
+        self.seq_out_c = 0
         self.tx_count = 0
+        self.tx_c_count = 0
         self.rx_count = 0
+        self.last_rx_spi = 0
+
+    def _select_outbound_sa(self, sport: int, dport: int) -> tuple:
+        if self.local_port_s and sport == self.local_port_s and self.spi_c:
+            return self.spi_c, True
+        if self.port_c and dport == self.port_c and self.port_c != self.port_s and self.spi_c:
+            return self.spi_c, True
+        if self.port_s and dport == self.port_s:
+            return self.spi_s, False
+        if not self.port_s and not self.port_c:
+            return self.spi_s, False
+        return None, False
 
     def _matches_outbound(self, ip_pkt: bytes) -> tuple:
         if not ip_pkt:
@@ -1211,9 +1230,10 @@ class GmEspSa:
             sport, dport = struct.unpack("!HH", ip_pkt[ihl:ihl + 4])
             if self.pcscf_ip and dst != self.pcscf_ip:
                 return False, None
-            if self.port_s and dport != self.port_s:
+            target_spi, is_c_dir = self._select_outbound_sa(sport, dport)
+            if target_spi is None:
                 return False, None
-            return True, (4, ihl, proto, sport, dport)
+            return True, (4, ihl, proto, sport, dport, target_spi, is_c_dir)
         if ver == 6 and len(ip_pkt) >= 44:
             proto = ip_pkt[6]
             if proto not in (6, 17):
@@ -1222,9 +1242,10 @@ class GmEspSa:
             sport, dport = struct.unpack("!HH", ip_pkt[40:44])
             if self.pcscf_ip and ipaddress.ip_address(dst) != ipaddress.ip_address(self.pcscf_ip):
                 return False, None
-            if self.port_s and dport != self.port_s:
+            target_spi, is_c_dir = self._select_outbound_sa(sport, dport)
+            if target_spi is None:
                 return False, None
-            return True, (6, 40, proto, sport, dport)
+            return True, (6, 40, proto, sport, dport, target_spi, is_c_dir)
         return False, None
 
     def _compute_icv(self, data: bytes) -> bytes:
@@ -1238,10 +1259,17 @@ class GmEspSa:
         ok, meta = self._matches_outbound(ip_pkt)
         if not ok:
             return ip_pkt
-        ver, hdr_len, proto, _sp, _dp = meta
-        self.seq_out += 1
-        self.tx_count += 1
-        esp_hdr = struct.pack("!II", self.spi_s, self.seq_out)
+        ver, hdr_len, proto, _sp, _dp, target_spi, is_c_dir = meta
+        if is_c_dir:
+            self.seq_out_c += 1
+            self.tx_c_count += 1
+            seq = self.seq_out_c
+        else:
+            self.seq_out_s += 1
+            self.seq_out = self.seq_out_s
+            self.tx_count += 1
+            seq = self.seq_out_s
+        esp_hdr = struct.pack("!II", target_spi, seq)
         l4_payload = ip_pkt[hdr_len:]
 
         if "aes" in self.ealg:
@@ -1296,7 +1324,7 @@ class GmEspSa:
         else:
             core = esp
 
-        _spi, _seq = struct.unpack("!II", core[:8])
+        spi, _seq = struct.unpack("!II", core[:8])
         if "aes" in self.ealg:
             if len(core) < 24:
                 raise ValueError("Truncated Gm AES ESP")
@@ -1311,6 +1339,7 @@ class GmEspSa:
         if pad_len + 2 > len(plain):
             raise ValueError("Invalid Gm ESP padding")
         l4_payload = plain[: len(plain) - 2 - pad_len]
+        self.last_rx_spi = spi
         self.rx_count += 1
 
         if ver == 4:

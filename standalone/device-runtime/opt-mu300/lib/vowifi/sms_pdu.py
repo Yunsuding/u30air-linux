@@ -232,7 +232,7 @@ def decode_tpdu_deliver(tpdu: bytes) -> dict:
     udhi = bool(fo & 0x40)
     pos = 1
     sender, pos = decode_tp_address(tpdu, pos)
-    if pos + 9 > len(tpdu):
+    if pos + 10 > len(tpdu):
         raise ValueError("Truncated SMS-DELIVER header fields")
     _pid = tpdu[pos]
     dcs = tpdu[pos + 1]
@@ -282,16 +282,18 @@ def decode_rp_data(raw: bytes) -> dict:
     pos = 2
     rp_oa, pos = decode_rp_address(raw, pos)
     rp_da, pos = decode_rp_address(raw, pos)
-    if pos >= len(raw) or raw[pos] != 0x41:  # RP-User-Data IEI = 0x41
-        # Some stacks omit IEI 0x41 and put length directly
-        if pos < len(raw) and raw[pos] == 0x41:
-            pos += 1
-        elif pos < len(raw) and raw[pos] < len(raw) - pos:
-            pass
-        else:
-            raise ValueError("Missing RP-User-Data in RP-DATA")
-    else:
+    if pos >= len(raw):
+        raise ValueError("Missing RP-User-Data in RP-DATA")
+    if pos + 1 + raw[pos] == len(raw):
+        # Standard 3GPP TS 24.011 LV format (safe even when tpdu_len == 0x41)
+        pass
+    elif raw[pos] == 0x41 and pos + 2 <= len(raw) and pos + 2 + raw[pos + 1] <= len(raw):
+        # Tolerate optional IEI 0x41 TLV framing
         pos += 1
+    elif raw[pos] < len(raw) - pos:
+        pass
+    else:
+        raise ValueError("Missing RP-User-Data in RP-DATA")
     if pos >= len(raw):
         raise ValueError("Truncated RP-User-Data length")
     tpdu_len = raw[pos]
@@ -299,6 +301,8 @@ def decode_rp_data(raw: bytes) -> dict:
     tpdu = raw[pos:pos + tpdu_len]
     if len(tpdu) < tpdu_len:
         raise ValueError("Truncated TPDU inside RP-DATA")
+    if not tpdu:
+        raise ValueError("Empty TPDU inside RP-DATA")
 
     deliver = decode_tpdu_deliver(tpdu) if (tpdu[0] & 0x03) == 0 else {"sender": rp_oa, "timestamp": "", "dcs": 0, "text": "", "concat": None}
     return {

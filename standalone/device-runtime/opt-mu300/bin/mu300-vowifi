@@ -710,6 +710,10 @@ class VowifiDaemon:
             "direction": "inbound",
             "kind": "sms",
             "slot": cfg["slot"],
+            "iccid_masked": self.active_info.get("iccid_masked", ""),
+            "channel": "vowifi",
+            "unread": True,
+            "delivery_status": "delivered",
             "peer": sender,
             "text": text,
             "otp_code": otp,
@@ -730,6 +734,10 @@ class VowifiDaemon:
             "direction": "inbound",
             "kind": "call",
             "slot": cfg["slot"],
+            "iccid_masked": self.active_info.get("iccid_masked", ""),
+            "channel": "vowifi",
+            "unread": True,
+            "delivery_status": "delivered",
             "peer": caller,
             "text": f"VoWiFi 来电已按策略回绝 ({call_info.get('code', 486)})",
             "otp_code": "",
@@ -759,8 +767,13 @@ class VowifiDaemon:
             pcscf_ip=info["pcscf_ip"],
             port_c=info["port_c"],
             port_s=info["port_s"],
+            local_port_c=info.get("local_port_c", 0),
+            local_port_s=info.get("local_port_s", 0),
         )
-        self.log(f"已激活内层 IMS Gm ESP 保护 (alg={info['alg']}, ealg={info['ealg']})")
+        self.log(
+            f"已激活内层 IMS Gm ESP 保护 (alg={info['alg']}, ealg={info['ealg']}, "
+            f"pcscf={info['port_c']}/{info['port_s']}, ue={info.get('local_port_c', 0)}/{info.get('local_port_s', 0)})"
+        )
 
     def _interruptible_sleep(self, seconds: float):
         deadline = time.time() + float(seconds)
@@ -966,6 +979,35 @@ class VowifiDaemon:
                         srv_liveness = int(ike_res.get("liveness_timeout") or 0)
                         nat_iv = int(eff_cfg.get("nat_keepalive") or 25)
                         dpd_iv = srv_liveness if 30 <= srv_liveness <= 600 else int(eff_cfg.get("dpd_interval") or 120)
+                        seen_rx_spis = set()
+                        logged_port_s_rx = False
+                        drop_warns = 0
+
+                        def _summarize_ip_l4(pkt_bytes: bytes) -> tuple:
+                            if not pkt_bytes:
+                                return "empty", 0
+                            ver = (pkt_bytes[0] >> 4) & 0x0F
+                            if ver == 4 and len(pkt_bytes) >= 20:
+                                ihl = (pkt_bytes[0] & 0x0F) * 4
+                                proto = pkt_bytes[9]
+                                if proto in (6, 17) and len(pkt_bytes) >= ihl + 4:
+                                    src = socket.inet_ntop(socket.AF_INET, pkt_bytes[12:16])
+                                    dst = socket.inet_ntop(socket.AF_INET, pkt_bytes[16:20])
+                                    sp, dp = struct.unpack("!HH", pkt_bytes[ihl:ihl + 4])
+                                    pname = "TCP" if proto == 6 else "UDP"
+                                    return f"{pname} {src}:{sp}->{dst}:{dp}", dp
+                                return f"IPv4 proto={proto}", 0
+                            if ver == 6 and len(pkt_bytes) >= 40:
+                                proto = pkt_bytes[6]
+                                if proto in (6, 17) and len(pkt_bytes) >= 44:
+                                    src = socket.inet_ntop(socket.AF_INET6, pkt_bytes[8:24])
+                                    dst = socket.inet_ntop(socket.AF_INET6, pkt_bytes[24:40])
+                                    sp, dp = struct.unpack("!HH", pkt_bytes[40:44])
+                                    pname = "TCP" if proto == 6 else "UDP"
+                                    return f"{pname} [{src}]:{sp}->[{dst}]:{dp}", dp
+                                return f"IPv6 proto={proto}", 0
+                            return f"ver={ver}", 0
+
                         try:
                             while not self.stop_evt.is_set() and not self.reregister_evt.is_set() and not pump_stop.is_set():
                                 for key, _ in sel.select(timeout=1.0):
@@ -977,9 +1019,12 @@ class VowifiDaemon:
                                         if pkt and self.ike and self.ike.esp_out:
                                             if self.gm_sa:
                                                 prev_tx = self.gm_sa.tx_count
+                                                prev_tx_c = self.gm_sa.tx_c_count
                                                 pkt = self.gm_sa.wrap_ip_packet(pkt)
                                                 if prev_tx == 0 and self.gm_sa.tx_count == 1:
                                                     self.log(f"已发出首包内层 Gm ESP ({len(pkt)}B, spi_s={self.gm_sa.spi_s}, port_s={self.gm_sa.port_s})")
+                                                if prev_tx_c == 0 and self.gm_sa.tx_c_count == 1:
+                                                    self.log(f"已发出首包反向 Gm ESP SA-4 ({len(pkt)}B, spi_c={self.gm_sa.spi_c}, port_c={self.gm_sa.port_c})")
                                             esp_pkt = self.ike.esp_out.encrypt(pkt)
                                             self.ike.transport.sendto(esp_pkt, (self.ike.epdg_ip, self.ike.active_port))
                                     elif key.data == "udp":
@@ -995,13 +1040,26 @@ class VowifiDaemon:
                                                 if act == "deleted":
                                                     raise RuntimeError("ePDG 主动关闭了 IKE SA")
                                             else:
-                                                inner, _nh = self.ike.esp_in.decrypt(raw)
-                                                if self.gm_sa:
-                                                    prev_rx = self.gm_sa.rx_count
-                                                    inner = self.gm_sa.unwrap_ip_packet(inner)
-                                                    if prev_rx == 0 and self.gm_sa.rx_count == 1:
-                                                        self.log(f"已解密首包入站 Gm ESP ({len(inner)}B)")
-                                                self.tun.write_packet(inner)
+                                                try:
+                                                    inner, _nh = self.ike.esp_in.decrypt(raw)
+                                                    if self.gm_sa:
+                                                        prev_rx = self.gm_sa.rx_count
+                                                        inner = self.gm_sa.unwrap_ip_packet(inner)
+                                                        if prev_rx == 0 and self.gm_sa.rx_count == 1:
+                                                            self.log(f"已解密首包入站 Gm ESP ({len(inner)}B)")
+                                                        l4_desc, l4_dport = _summarize_ip_l4(inner)
+                                                        if self.gm_sa.last_rx_spi and self.gm_sa.last_rx_spi not in seen_rx_spis:
+                                                            seen_rx_spis.add(self.gm_sa.last_rx_spi)
+                                                            self.log(f"已解密入站 Gm ESP 新 SPI=0x{self.gm_sa.last_rx_spi:08x} ({len(inner)}B, {l4_desc})")
+                                                        if not logged_port_s_rx and self.sip and self.sip.local_port_s and l4_dport == self.sip.local_port_s:
+                                                            logged_port_s_rx = True
+                                                            self.log(f"收到指向 port-s={self.sip.local_port_s} 的入站包 ({l4_desc})")
+                                                    self.tun.write_packet(inner)
+                                                except ValueError as exc:
+                                                    if drop_warns < 8:
+                                                        drop_warns += 1
+                                                        self.log(f"丢弃异常入站 ESP/Gm 数据包: {exc}", level="warn")
+                                                    continue
                                 now = time.time()
                                 if now - last_nat >= nat_iv:
                                     self.ike.send_nat_keepalive()
