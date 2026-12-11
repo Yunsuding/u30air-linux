@@ -5055,6 +5055,7 @@ def load_comm_push_conf():
         "bark_url": "",
         "tg_bot_token": "",
         "tg_chat_id": "",
+        "tg_api_base": "",
         "tg_bot_enabled": False,
         "webhook_url": "",
         "webhook_secret": "",
@@ -5075,6 +5076,14 @@ def load_comm_push_conf():
     for k, v in default_cfg.items():
         cfg.setdefault(k, v)
     return cfg
+
+def _normalize_tg_api_base(raw):
+    s = str(raw or "").strip().rstrip("/")
+    if not s:
+        return "", None
+    if not s.startswith(("http://", "https://")) or re.search(r"\s", s) or len(s) > 200:
+        return None, "Telegram API 反代地址需以 http:// 或 https:// 开头且不含空格"
+    return s, None
 
 def _mask_token_str(val):
     s = str(val or "").strip()
@@ -5110,8 +5119,10 @@ def get_comm_push_public_view():
             "bark_configured": bool(cfg.get("bark_url")),
             "bark_preview": _mask_secret_url(cfg.get("bark_url")),
             "tg_configured": bool(tok and cfg.get("tg_chat_id")),
+            "tg_token_set": bool(tok),
             "tg_token_preview": _mask_token_str(tok),
             "tg_chat_id": str(cfg.get("tg_chat_id") or ""),
+            "tg_api_base": str(cfg.get("tg_api_base") or ""),
             "tg_bot_enabled": bool(cfg.get("tg_bot_enabled", False)),
             "webhook_configured": bool(cfg.get("webhook_url")),
             "webhook_preview": _mask_secret_url(cfg.get("webhook_url")),
@@ -5152,7 +5163,12 @@ def save_comm_push_conf(req_data):
         if "••••" not in v:
             cfg["tg_bot_token"] = v
     if "tg_chat_id" in req_data:
-        cfg["tg_chat_id"] = str(req_data["tg_chat_id"] or "").strip()[:96]
+        cfg["tg_chat_id"] = str(req_data["tg_chat_id"] or "").strip()[:192]
+    if "tg_api_base" in req_data:
+        tg_base_v, tg_base_err = _normalize_tg_api_base(req_data["tg_api_base"])
+        if tg_base_err:
+            return {"ok": 0, "error": tg_base_err}
+        cfg["tg_api_base"] = tg_base_v
     if "webhook_url" in req_data:
         v = str(req_data["webhook_url"] or "").strip()
         if v == "" or v.startswith(("http://", "https://")):
@@ -5195,6 +5211,7 @@ def save_comm_push_conf(req_data):
     if req_data.get("clear_tg"):
         cfg["tg_bot_token"] = ""
         cfg["tg_chat_id"] = ""
+        cfg["tg_api_base"] = ""
         cfg["tg_bot_enabled"] = False
     if req_data.get("clear_webhook"):
         cfg["webhook_url"] = ""
@@ -5240,11 +5257,58 @@ def _post_json_url(url, payload, headers=None, timeout=8):
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     return _post_bytes_url(url, data, headers=headers, timeout=timeout)
 
-def dispatch_comm_push(title, body, category="sms", otp_code="", meta=None, force=False, _from_retry=False):
+def test_telegram_bot_conn(req_data=None):
+    """验证 Telegram Bot Token 连通性（调用 getMe，绝不回显或泄漏明文 Token）"""
+    data = req_data if isinstance(req_data, dict) else {}
+    cfg = load_comm_push_conf()
+    tok_in = str(data.get("tg_bot_token") or "").strip()
+    if tok_in and "••••" not in tok_in:
+        tok = tok_in
+    else:
+        tok = str(cfg.get("tg_bot_token") or "").strip()
+    if not tok:
+        return {"ok": 0, "error": "请先输入或保存 Telegram Bot Token"}
+
+    if "tg_api_base" in data:
+        api_base, err = _normalize_tg_api_base(data.get("tg_api_base"))
+        if err:
+            return {"ok": 0, "error": err}
+    else:
+        api_base, _ = _normalize_tg_api_base(cfg.get("tg_api_base"))
+    base = api_base or "https://api.telegram.org"
+
+    try:
+        code, raw_body = _post_json_url(f"{base}/bot{tok}/getMe", {}, timeout=8)
+        parsed = json.loads(raw_body or "{}")
+        if not (200 <= code < 300) or not parsed.get("ok") or not isinstance(parsed.get("result"), dict):
+            desc = str(parsed.get("description") or f"HTTP {code}").replace(tok, "<TOKEN>")
+            return {"ok": 0, "error": f"Telegram Bot 返回异常: {desc[:100]}"}
+        info = parsed["result"]
+        uname = str(info.get("username") or "").strip()
+        first_name = str(info.get("first_name") or "").strip()
+        msg = f"Bot 连通正常: @{uname} ({first_name})" if uname else f"Bot 连通正常: {first_name or 'OK'}"
+        return {
+            "ok": 1,
+            "bot_id": info.get("id"),
+            "bot_username": uname,
+            "bot_name": first_name,
+            "api_base": base,
+            "msg": msg,
+        }
+    except Exception as exc:
+        err_s = str(exc).replace(tok, "<TOKEN>") if tok else str(exc)
+        return {"ok": 0, "error": f"Telegram Bot 连接失败: {err_s[:100]}"}
+
+
+def dispatch_comm_push(title, body, category="sms", otp_code="", meta=None, force=False, _from_retry=False, only_channel=None):
     """向已配置的 Bark / Telegram / PushPlus / 邮件 / Webhook 并发投递通知（含关键词过滤、去重与重试入队）"""
     cfg = load_comm_push_conf()
     if not force and not cfg.get("enabled"):
         return {"ok": 0, "skipped": True, "error": "推送总开关未启用"}
+
+    ch_aliases = {"tg": "telegram", "mail": "email", "smtp": "email", "wh": "webhook"}
+    raw_ch = str(only_channel or "").strip().lower()
+    target_ch = None if raw_ch in ("", "all") else ch_aliases.get(raw_ch, raw_ch)
 
     extra_mod = _get_vowifi_helper("vowifi.push_extra")
     if not force and extra_mod:
@@ -5261,7 +5325,7 @@ def dispatch_comm_push(title, body, category="sms", otp_code="", meta=None, forc
 
     results = []
     bark_url = str(cfg.get("bark_url") or "").strip().rstrip("/")
-    if bark_url:
+    if target_ch in (None, "bark") and bark_url:
         try:
             # 兼容 https://api.day.app/<device_key> 与直接传入 /push 端点
             p = urllib.parse.urlsplit(bark_url)
@@ -5287,28 +5351,45 @@ def dispatch_comm_push(title, body, category="sms", otp_code="", meta=None, forc
 
     tg_tok = str(cfg.get("tg_bot_token") or "").strip()
     tg_chat = str(cfg.get("tg_chat_id") or "").strip()
-    if tg_tok and tg_chat:
-        primary_chat = next((x.strip() for x in re.split(r"[\s,]+", tg_chat) if x.strip()), "")
-        if primary_chat:
-            try:
-                tg_u = f"https://api.telegram.org/bot{tg_tok}/sendMessage"
-                tg_text = f"📡 {title}\n\n{body}" + (f"\n\n🔑 验证码: {otp_code}" if otp_code else "")
-                code, _ = _post_json_url(tg_u, {"chat_id": primary_chat, "text": tg_text}, timeout=8)
-                results.append(("Telegram", 200 <= code < 300, f"HTTP {code}"))
-            except Exception as e:
-                results.append(("Telegram", False, str(e)[:80]))
+    if target_ch in (None, "telegram") and tg_tok and tg_chat:
+        chats = []
+        for raw_cid in re.split(r"[\s,]+", tg_chat):
+            cid = raw_cid.strip()
+            if cid and cid not in chats:
+                chats.append(cid)
+            if len(chats) >= 5:
+                break
+        if chats:
+            tg_base = _normalize_tg_api_base(cfg.get("tg_api_base"))[0] or "https://api.telegram.org"
+            tg_u = f"{tg_base}/bot{tg_tok}/sendMessage"
+            tg_text = f"📡 {title}\n\n{body}" + (f"\n\n🔑 验证码: {otp_code}" if otp_code else "")
+            ok_cnt = 0
+            last_det = ""
+            for cid in chats:
+                try:
+                    code, _ = _post_json_url(tg_u, {"chat_id": cid, "text": tg_text}, timeout=8)
+                    if 200 <= code < 300:
+                        ok_cnt += 1
+                    last_det = f"HTTP {code}"
+                except Exception as e:
+                    last_det = str(e).replace(tg_tok, "<TOKEN>")[:80]
+            if len(chats) == 1:
+                results.append(("Telegram", ok_cnt == 1, last_det))
+            else:
+                det_msg = f"{ok_cnt}/{len(chats)} 会话成功" if ok_cnt == len(chats) else f"{ok_cnt}/{len(chats)} 成功 ({last_det})"
+                results.append(("Telegram", ok_cnt > 0, det_msg))
 
     pp_tok = str(cfg.get("pushplus_token") or "").strip()
-    if pp_tok and extra_mod:
+    if target_ch in (None, "pushplus") and pp_tok and extra_mod:
         ok_pp, det_pp = extra_mod.send_pushplus(pp_tok, title, body, otp_code=otp_code, timeout=8.0)
         results.append(("PushPlus", ok_pp, det_pp))
 
-    if cfg.get("smtp_host") and cfg.get("smtp_to") and extra_mod:
+    if target_ch in (None, "email") and cfg.get("smtp_host") and cfg.get("smtp_to") and extra_mod:
         ok_mail, det_mail = extra_mod.send_smtp_email(cfg, title, body, otp_code=otp_code, timeout=10.0)
         results.append(("Email", ok_mail, det_mail))
 
     wh_url = str(cfg.get("webhook_url") or "").strip()
-    if wh_url:
+    if target_ch in (None, "webhook") and wh_url:
         try:
             wh_payload = {
                 "event": category,
@@ -5331,6 +5412,8 @@ def dispatch_comm_push(title, body, category="sms", otp_code="", meta=None, forc
             results.append(("Webhook", False, str(e)[:80]))
 
     if not results:
+        if target_ch:
+            return {"ok": 0, "error": f"尚未配置 {target_ch} 推送通道，请先填写并保存"}
         return {"ok": 0, "error": "尚未配置任何推送通道（Bark / Telegram / PushPlus / Email / Webhook）"}
 
     any_ok = any(r[1] for r in results)
@@ -5713,7 +5796,16 @@ def handle_sim_comm_api(method, req_data):
             category="test",
             otp_code="864209",
             force=True,
+            only_channel=req_data.get("channel"),
         )
+    if method in ("comm.tg_test", "sms.tg_test"):
+        return test_telegram_bot_conn(req_data)
+    if method in ("comm.push_retry_now", "sms.push_retry_now"):
+        attempted = _drain_push_retry_queue(force_all=True)
+        res = get_comm_push_public_view()
+        res["attempted"] = attempted
+        res["msg"] = f"已触发重发 {attempted} 条待重试通知" if attempted else "当前重试队列为空"
+        return res
 
     if method == "call.status":
         return get_call_status(req_data.get("slot"))
@@ -7117,11 +7209,12 @@ def _get_push_retry_queue():
     return _PUSH_RETRY_QUEUE
 
 
-def _drain_push_retry_queue():
+def _drain_push_retry_queue(force_all=False):
     q = _get_push_retry_queue()
     if not q:
-        return
-    for item in q.due_items():
+        return 0
+    items = q.due_items(include_future=bool(force_all))
+    for item in items:
         r = dispatch_comm_push(
             item.get("title") or "重试通知",
             item.get("body") or "",
@@ -7135,6 +7228,7 @@ def _drain_push_retry_queue():
             q.mark_result(item["id"], True)
         else:
             q.mark_result(item["id"], bool(r.get("ok")), error=r.get("summary") or r.get("error") or "")
+    return len(items)
 
 
 def _sync_tg_bot_worker():

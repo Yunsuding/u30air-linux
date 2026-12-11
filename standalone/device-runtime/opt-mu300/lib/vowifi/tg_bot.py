@@ -97,10 +97,19 @@ class TelegramBotWorker:
             "handled_count": self._handled_count,
         }
 
-    def _api_call(self, token: str, method: str, payload: dict, timeout: float = 35.0) -> dict:
+    @staticmethod
+    def _resolve_api_base(cfg_or_base) -> str:
+        raw = cfg_or_base.get("tg_api_base") if isinstance(cfg_or_base, dict) else cfg_or_base
+        s = str(raw or "").strip().rstrip("/")
+        if s and s.startswith(("http://", "https://")) and not re.search(r"\s", s):
+            return s
+        return "https://api.telegram.org"
+
+    def _api_call(self, token: str, method: str, payload: dict, timeout: float = 35.0, api_base: str = "") -> dict:
         if self.api_call_cb is not None:
             return self.api_call_cb(token, method, payload)
-        url = f"https://api.telegram.org/bot{token}/{method}"
+        base = self._resolve_api_base(api_base)
+        url = f"{base}/bot{token}/{method}"
         data = json.dumps(payload or {}, ensure_ascii=False).encode("utf-8")
         req = urllib.request.Request(
             url,
@@ -164,11 +173,13 @@ class TelegramBotWorker:
         if actions:
             self._handled_count += 1
         if dispatch and token and actions:
+            api_base = self._resolve_api_base(cfg)
             for meth, payload in actions:
                 try:
-                    self._api_call(token, meth, payload, timeout=12.0)
+                    self._api_call(token, meth, payload, timeout=12.0, api_base=api_base)
                 except Exception as exc:
-                    self._last_error = f"{meth}: {str(exc)[:100]}"
+                    err_s = str(exc).replace(token, "<TOKEN>") if token else str(exc)
+                    self._last_error = f"{meth}: {err_s[:100]}"
         return actions
 
     def _handle_command(self, chat_id: str, text: str, now: float) -> list:
@@ -181,7 +192,7 @@ class TelegramBotWorker:
                 "/status — 查看 VoWiFi 注册与双卡状态\n"
                 "/sms [数量] — 查看最近融合短信（默认 5 条）\n"
                 "/send <号码> <内容> — 发送 VoWiFi 短信（需二次确认）\n"
-                "/vowifi [status|on|off|restart] — 查看或启停 VoWiFi\n"
+                "/vowifi (或 /wfc) [status|on|off|restart] — 查看或启停 VoWiFi\n"
                 "/esim — 查看卡 2 eSIM 列表并切号（需二次确认）\n"
                 "/keepalive — 查看各卡保号到期倒计时"
             )
@@ -243,7 +254,7 @@ class TelegramBotWorker:
                 },
             )]
 
-        if cmd == "/vowifi":
+        if cmd in ("/vowifi", "/wfc"):
             sub = parts[1].lower() if len(parts) > 1 else "status"
             act_map = {"on": "start", "start": "start", "off": "stop", "stop": "stop", "restart": "restart", "status": "status"}
             act = act_map.get(sub)
@@ -352,12 +363,14 @@ class TelegramBotWorker:
             if not self._should_run(cfg):
                 break
             token = str(cfg.get("tg_bot_token") or "").strip()
+            api_base = self._resolve_api_base(cfg)
             try:
                 res = self._api_call(
                     token,
                     "getUpdates",
                     {"offset": self._offset, "timeout": self.poll_timeout, "allowed_updates": ["message", "callback_query"]},
                     timeout=float(self.poll_timeout + 10),
+                    api_base=api_base,
                 )
                 self._last_poll_at = time.strftime("%Y-%m-%d %H:%M:%S")
                 self._last_error = ""
@@ -367,6 +380,7 @@ class TelegramBotWorker:
                         self._offset = uid + 1
                     self.handle_update(upd, cfg=cfg, dispatch=True)
             except Exception as exc:
-                self._last_error = str(exc)[:120]
+                err_s = str(exc).replace(token, "<TOKEN>") if token else str(exc)
+                self._last_error = err_s[:120]
                 if self._stop_evt.wait(5.0):
                     break

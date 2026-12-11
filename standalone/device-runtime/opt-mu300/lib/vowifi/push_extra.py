@@ -234,10 +234,12 @@ class PushReliabilityQueue:
             self._save(state)
             return item_id
 
-    def due_items(self, now: float = None) -> list:
+    def due_items(self, now: float = None, include_future: bool = False) -> list:
         ts = float(time.time() if now is None else now)
         with self._lock:
             state = self._load()
+            if include_future:
+                return [dict(it) for it in state["items"] if isinstance(it, dict)]
             return [dict(it) for it in state["items"] if isinstance(it, dict) and float(it.get("next_try") or 0) <= ts]
 
     def mark_result(self, item_id: str, ok: bool, error: str = "", now: float = None):

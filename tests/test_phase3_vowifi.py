@@ -1,3 +1,4 @@
+import collections
 from datetime import date, datetime, timedelta, timezone
 import hashlib
 import hmac
@@ -5,6 +6,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import re
 import struct
 import sys
 import tempfile
@@ -276,6 +278,88 @@ class OpenSourcePhase3VoWiFiTests(unittest.TestCase):
             )
             bot.sync_state()
             self.assertFalse(bot.get_state()["running"])
+
+    def test_vocat_webui_and_telegram_enhancements(self):
+        self.assertEqual(SERVER._normalize_tg_api_base(""), ("", None))
+        self.assertEqual(SERVER._normalize_tg_api_base("https://tg-proxy.example.com/"), ("https://tg-proxy.example.com", None))
+        self.assertIsNone(SERVER._normalize_tg_api_base("ftp://bad.example.com")[0])
+
+        self.assertEqual(tg_bot.TelegramBotWorker._resolve_api_base({"tg_api_base": "https://tg.myproxy.net/"}), "https://tg.myproxy.net")
+        bot_w = tg_bot.TelegramBotWorker(
+            get_config_cb=lambda: {"tg_bot_enabled": True, "tg_bot_token": "999888:SECRET-XYZ", "tg_chat_id": "1001"},
+            get_status_cb=lambda: {"status": {"state_label": "已在线"}},
+            list_sms_cb=lambda n=5: {"items": []},
+            send_sms_cb=lambda to, txt: {"ok": 1},
+            control_vowifi_cb=lambda act: {"ok": 1, "status": {"state_label": f"ctl:{act}"}},
+            list_esim_cb=lambda: {"profiles": []},
+            enable_esim_cb=lambda i, a="": {"ok": 1},
+            list_keepalive_cb=lambda: [],
+            api_call_cb=lambda tok, meth, payload: (_ for _ in ()).throw(RuntimeError(f"err {tok}")),
+        )
+        wfc_acts = bot_w.handle_update({"message": {"chat": {"id": 1001}, "text": "/wfc status"}}, dispatch=True)
+        self.assertIn("ctl:status", wfc_acts[0][1]["text"])
+        self.assertNotIn("999888:SECRET-XYZ", bot_w._last_error)
+
+        with tempfile.TemporaryDirectory(prefix="u30air-oss-tg-test-") as td:
+            td_p = Path(td)
+            push_f = str(td_p / "comm-push.json")
+            ev_f = str(td_p / "comm-events.json")
+            retry_f = str(td_p / "retry.json")
+            rq = push_extra.PushReliabilityQueue(path=retry_f, backoff_steps=(60, 120), dedup_window=60.0)
+            rq.enqueue("sms", "future-title", "future-body", now=1000.0)
+            self.assertEqual(rq.due_items(now=1005.0, include_future=False), [])
+            self.assertEqual(len(rq.due_items(now=1005.0, include_future=True)), 1)
+
+            tg_posts = []
+
+            def _mock_post_json(url, payload, headers=None, timeout=8):
+                tg_posts.append((url, payload))
+                if url.endswith("/getMe"):
+                    return 200, json.dumps({"ok": True, "result": {"id": 42, "username": "u30air_oss_bot", "first_name": "OSS"}})
+                return 200, json.dumps({"ok": True})
+
+            with mock.patch.object(SERVER, "COMM_PUSH_CONF_FILE", push_f), \
+                 mock.patch.object(SERVER, "COMM_EVENTS_FILE", ev_f), \
+                 mock.patch.object(SERVER, "_PUSH_RETRY_QUEUE", rq), \
+                 mock.patch.object(SERVER, "_post_json_url", side_effect=_mock_post_json), \
+                 mock.patch.object(SERVER, "_sync_tg_bot_worker", return_value=None):
+                saved = SERVER.save_comm_push_conf({
+                    "enabled": True,
+                    "tg_bot_token": "777666:TEST-SECRET-TOK",
+                    "tg_chat_id": "111, 222",
+                    "tg_api_base": "https://tg-relay.local/",
+                })
+                self.assertEqual(saved["ok"], 1)
+                self.assertTrue(saved["config"]["tg_token_set"])
+
+                gm = SERVER.test_telegram_bot_conn({})
+                self.assertEqual(gm["ok"], 1)
+                self.assertEqual(gm["bot_username"], "u30air_oss_bot")
+                self.assertNotIn("777666:TEST-SECRET-TOK", json.dumps(gm))
+
+                tg_posts.clear()
+                dp = SERVER.dispatch_comm_push("标题", "内容", force=True, only_channel="telegram")
+                self.assertEqual(dp["ok"], 1)
+                self.assertEqual([p[1]["chat_id"] for p in tg_posts], ["111", "222"])
+                self.assertEqual(SERVER._drain_push_retry_queue(force_all=True), 1)
+                self.assertEqual(rq.stats()["pending"], 0)
+
+        html_txt = (OPEN_SOURCE_ROOT / "u30air-webui" / "web" / "index.html").read_text(encoding="utf-8")
+        dom_ids = re.findall(r'\bid="([^"]+)"', html_txt)
+        dup_ids = [k for k, cnt in collections.Counter(dom_ids).items() if cnt > 1]
+        self.assertEqual(dup_ids, [])
+        for req_id in (
+            "esim-subpanel-euicc",
+            "esim-subpanel-inbox",
+            "esim-subpanel-vowifi",
+            "esim-subpanel-forward",
+            "esim-subpanel-install",
+            "comm-push-enabled",
+            "comm-tg-api-base",
+            "esim-default-smdp-input",
+            "keepalive-modal",
+        ):
+            self.assertIn(req_id, dom_ids)
 
 
 if __name__ == "__main__":
