@@ -1,6 +1,6 @@
 ---
 name: 功能建议 (Feature Request)
-about: 为 mu300-webui 或离线刷机工具提出新功能与体验改进建议
+about: 为 U30Air Linux 或离线刷机工具提出新功能与体验改进建议
 title: "[Feature] "
 labels: enhancement
 ---

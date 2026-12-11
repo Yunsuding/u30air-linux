@@ -1,4 +1,4 @@
-# ZTE U30 Air (Ubuntu 24.04 LTS) 独立维护与全离线刷机套件 (`standalone/`)
+# U30Air Linux — ZTE U30 Air (Ubuntu 24.04 LTS) 独立维护与全离线刷机套件 (`standalone/`)
 
 由于上游 `mu300-linux` 已转向以 OpenWrt 为主，本目录将 **Ubuntu 24.04.5 ARM64 (`v2026.10.27.2`, 展锐原厂内核 `Linux 5.4.254-gb50db5b6224c`)** 所需的全部设备端原生运行时、**自研改版 VPN + Mihomo 框架**、跨平台离线底包安装器、新机校准分区冷备工具及一键注入脚本完整收编，实现 **100% 脱离上游在线依赖、脱离旧版 9090 Cockpit 面板、无 AI 也能全手工跨设备刷机与自主维护**。
 

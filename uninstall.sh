@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# U30 Air (mu300-linux) Lightweight WebUI Uninstaller
+# U30Air Linux — Lightweight WebUI Uninstaller
 # ==============================================================================
 set -euo pipefail
 

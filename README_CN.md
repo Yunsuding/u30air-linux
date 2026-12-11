@@ -1,25 +1,25 @@
-# mu300-webui — ZTE U30 Air (`mu300`) Ubuntu 24.04 LTS 独立发行版、全离线刷机套件与极轻量 Web 控制台
+# U30Air Linux — ZTE U30 Air Ubuntu 24.04 LTS 独立发行版、全离线刷机套件与极轻量 Web 控制台
 
 **[English](./README.md)** | **简体中文**
 
-[![Offline CI](https://github.com/Yunsuding/mu300-webui/actions/workflows/ci.yml/badge.svg)](https://github.com/Yunsuding/mu300-webui/actions/workflows/ci.yml)
+[![Offline CI](https://github.com/Yunsuding/u30air-linux/actions/workflows/ci.yml/badge.svg)](https://github.com/Yunsuding/u30air-linux/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-emerald.svg)](./LICENSE)
-[![Ubuntu 24.04 LTS](https://img.shields.io/badge/Ubuntu-24.04.5_LTS_ARM64-E95420)](https://github.com/Yunsuding/mu300-webui/releases/tag/baseline-v2026.10.27.2)
-[![WebUI RAM](https://img.shields.io/badge/WebUI_RAM-~15_MB-06b6d4)](#为什么选择-mu300-webui)
+[![Ubuntu 24.04 LTS](https://img.shields.io/badge/Ubuntu-24.04.5_LTS_ARM64-E95420)](https://github.com/Yunsuding/u30air-linux/releases/tag/baseline-v2026.10.27.2)
+[![WebUI RAM](https://img.shields.io/badge/WebUI_RAM-~15_MB-06b6d4)](#为什么选择-u30air-linux)
 
-把百元级 **中兴 ZTE U30 Air 5G 随身 Wi-Fi（紫光展锐 `Unisoc T760 / UMS9620`，代号 `mu300`）** 改造成一台 **24×7 插电不鼓包、自带 Mihomo 双栈分流、支持短信验证码转发与可选网页端免读卡器 eSIM 写卡的随身 Ubuntu 24.04 ARM64 小服务器**。
+把百元级 **中兴 ZTE U30 Air 5G 随身 Wi-Fi（紫光展锐 `Unisoc T760 / UMS9620`）** 改造成一台 **24×7 插电不鼓包、自带 Mihomo 双栈分流、支持短信验证码转发与可选网页端免读卡器 eSIM 写卡的随身 Ubuntu 24.04 ARM64 小服务器**。
 
-由于上游 `mu300-linux` 已转向主攻 OpenWrt 分支，本项目将经过实机长期验证的 **`Ubuntu 24.04.5 LTS + 展锐原厂 Linux 5.4.254 (v2026.10.27.2)`** 完整运行底座、跨平台离线刷机套件、改版 **Mihomo 透明代理**、**SQC 0mA 硬件旁路限充** 与仅占 `~15 MB` 内存的自研 `:8080` 控制台打包整合为一套 **100% 脱离上游在线依赖** 的独立维护发行版。
+由于早期上游 `mu300-linux` 已转向主攻 OpenWrt 分支，**U30Air Linux** 将经过实机长期验证的 **`Ubuntu 24.04.5 LTS + 展锐原厂 Linux 5.4.254 (v2026.10.27.2)`** 完整运行底座、跨平台离线刷机套件、改版 **Mihomo 透明代理**、**SQC 0mA 硬件旁路限充** 与仅占 `~15 MB` 内存的自研 `:8080` 控制台打包整合为一套 **100% 脱离上游在线依赖** 的独立维护发行版。
 
 > [!NOTE]
 > - **原装未拆机、未改卡槽可直接完整使用**：全套刷机、5G 射频控制、0mA 硬件防鼓包、Mihomo 按设备分流、短信转发与 NFC 一碰连均无需焊锡改卡。仅「双卡在线热切」与「网页端写实体 eSIM 卡」需要自行改装卡 2 Nano 卡槽后按需使用。
-> - **机型支持边界**：本项目针对 **ZTE U30 Air (`mu300`)** 实机深度打磨与长期验证。同芯片/同主板（`ums9620_2h10_feimao` / T760）的 **ZTE F50** 无内置锂电池且卡槽定义不同，暂未针对二阶段全套脚本实测；其它机型（如 V50）请勿直接套用。
+> - **机型支持边界**：本项目针对 **ZTE U30 Air** 实机深度打磨与长期验证。同芯片/同主板（`ums9620_2h10_feimao` / T760）的 **ZTE F50** 无内置锂电池且卡槽定义不同，暂未针对二阶段全套脚本实测；其它机型（如 V50）请勿直接套用。
 
 ---
 
-## 为什么选择 `mu300-webui`？
+## 为什么选择 `U30Air Linux`？
 
-| 维度 | 原厂 Android 系统 | 上游 `mu300-linux` (Ubuntu + Cockpit) | **`mu300-webui` (本项目独立发行版)** |
+| 维度 | 原厂 Android 系统 | 早期 `mu300-linux` (Ubuntu + Cockpit) | **`U30Air Linux` (本项目独立发行版)** |
 | :--- | :--- | :--- | :--- |
 | **管理面板内存** | 封闭后台 | Cockpit `9090` 常驻 `110 MB+` | **纯 Python 标准库 `:8080` 面板仅占 `~15 MB`**（1.4 GB 小内存友好） |
 | **长期离线维护** | 依赖原厂停更固件 | 上游转向 OpenWrt | **自带 Ubuntu 24.04 + k5.4 完整底座与 9 个 Release 黄金离线包** |
@@ -48,8 +48,8 @@
 | :--- | :--- | :---: |
 | **① 原厂 Android（尚未 Root）** | 先用浏览器打开仓库内离线图文指引 `standalone/upstream-installer/site/zh/install/index.html` 完成 Magisk Root，再走 **路径 A** | 15~25 分钟 |
 | **② 原厂 Android（已安装 Magisk Root）** | 按下方 **[路径 A](#-路径-a原厂-root-android--全离线刷入满血-ubuntu-2404)** 执行第 0~2 步（保命备份 NV → 刷底座 → 一键注入） | ~10 分钟 |
-| **③ 已刷过 `mu300-linux` (Ubuntu 24.04 + k5.4)** | 若还没装过改版 VPN/Mihomo 离线包，跑一次 `provision_device.py --mode clean`；已有全套运行环境可直接走 **[路径 B](#-路径-b已在运行-mu300-linux-ubuntu-2404--直接安装或热更新)** | ~1 分钟 |
-| **④ 已经安装旧版 `mu300-webui`** | 本地 `git pull` 后运行 `python deploy.py --with-runtime` 平滑热更新（保留 Wi-Fi、订阅与策略规则） | ~15 秒 |
+| **③ 已刷过早期 `mu300-linux` (Ubuntu 24.04 + k5.4)** | 若还没装过改版 VPN/Mihomo 离线包，跑一次 `provision_device.py --mode clean`；已有全套运行环境可直接走 **[路径 B](#-路径-b已在运行-ubuntu-2404-底座--直接安装或热更新)** | ~1 分钟 |
+| **④ 已经安装旧版 `U30Air Linux` / 面板** | 本地 `git pull` 后运行 `python deploy.py --with-runtime` 平滑热更新（保留 Wi-Fi、订阅与策略规则） | ~15 秒 |
 | **⑤ 当前运行 OpenWrt 测试版** | 需先切回/恢复至原厂 Android（确保内核为展锐原厂 `5.4` 分支），再按 **路径 A** 全离线刷入 | ~15 分钟 |
 
 ---
@@ -88,8 +88,8 @@
 
 ```bash
 # 1. 克隆仓库并安装电脑端依赖 (仅需 paramiko)
-git clone https://github.com/Yunsuding/mu300-webui.git
-cd mu300-webui
+git clone https://github.com/Yunsuding/u30air-linux.git
+cd u30air-linux
 pip install -r requirements.txt
 
 # 2. 下载并校验核心离线刷机底包 + 改版 VPN/Mihomo 包 (约 231 MB；全量 9 个包约 433 MB)
@@ -113,12 +113,12 @@ python standalone/provision_device.py --host 192.168.78.1 --mode clean
 
 ---
 
-### 路径 B：已在运行 `mu300-linux` (Ubuntu 24.04) → 直接安装或热更新
+### 路径 B：已在运行 Ubuntu 24.04 底座 → 直接安装或热更新
 
 - **方式 1（已在设备本地安装 / 更新 WebUI）**：
   ```bash
-  git clone https://github.com/Yunsuding/mu300-webui.git /tmp/mu300-webui
-  cd /tmp/mu300-webui
+  git clone https://github.com/Yunsuding/u30air-linux.git /tmp/u30air-linux
+  cd /tmp/u30air-linux
   sudo bash install.sh --all -y
   ```
 - **方式 2（从电脑端 SFTP 一键部署与同步运行时）**：
@@ -126,7 +126,7 @@ python standalone/provision_device.py --host 192.168.78.1 --mode clean
   cp .env.example .env      # 填入设备 SSH_PASSWORD（默认连接 192.168.78.1）
   python deploy.py --with-runtime
   ```
-  > 若现有 `mu300-linux` 尚未安装本项目的改版 VPN + Mihomo 离线引擎，请先运行一次路径 A 第 5 步的 `provision_device.py --host 192.168.78.1 --mode clean`。
+  > 若现有设备从早期 `mu300-linux` 迁移而来且尚未安装本项目的改版 VPN + Mihomo 离线引擎，请先运行一次路径 A 第 5 步的 `provision_device.py --host 192.168.78.1 --mode clean`。
 
 ---
 
@@ -165,6 +165,8 @@ python standalone/provision_device.py --host 192.168.78.1 --mode clean
 ├── THIRD_PARTY_NOTICES.md          # 第三方开源组件版权与许可证声明
 └── LICENSE                         # MIT 开源许可证
 ```
+
+> **兼容性说明**：为保证老用户无缝升级与 204 个离线校验文件/Ed25519 签名一致，设备内部既有系统路径（`/opt/mu300/`、`/etc/mu300/`）与底包文件名维持原前缀不变，不影响任何功能与对外品牌体验。
 
 ---
 

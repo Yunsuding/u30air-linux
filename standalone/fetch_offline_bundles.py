@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 Download and SHA256-verify golden offline flashing & patched VPN bundles for ZTE U30 Air.
-Downloads directly over HTTPS from the public GitHub Release (`Yunsuding/mu300-webui @ baseline-v2026.10.27.2`)
+Downloads directly over HTTPS from the public GitHub Release (`Yunsuding/u30air-linux @ baseline-v2026.10.27.2`)
 with zero authentication token required, and automatically falls back to mirror/API URLs if needed.
 """
 

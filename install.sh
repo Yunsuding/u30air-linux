@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# U30 Air (mu300-linux) Lightweight WebUI & Hardware Enhancement Installer
+# U30Air Linux — Lightweight WebUI & Hardware Enhancement Installer
 # Target Device: ZTE U30 Air 5G (Unisoc T760 / UMS9620, Ubuntu 24.04 ARM64)
 # ==============================================================================
 set -euo pipefail
@@ -108,7 +108,7 @@ elif [[ "${NON_INTERACTIVE}" -eq 1 && "${OPT_MIHOMO}" -eq 0 && "${OPT_BATTERY}" 
   OPT_DISABLE_COCKPIT=1
 elif [[ -t 0 && "${OPT_MIHOMO}" -eq 0 && "${OPT_BATTERY}" -eq 0 && "${OPT_KEEP_ONLINE}" -eq 0 && "${OPT_DISABLE_COCKPIT}" -eq 0 ]]; then
   echo "=================================================================="
-  echo "  ZTE U30 Air (mu300) Lightweight WebUI & Optimization Suite"
+  echo "  U30Air Linux (ZTE U30 Air) Lightweight WebUI & Optimization Suite"
   echo "=================================================================="
   read -r -p "Apply all recommended optimizations (A76 big-core Mihomo, 80% charge limit, 5G keep-online, disable Cockpit)? [Y/n]: " ans
   ans="${ans:-Y}"

@@ -314,8 +314,16 @@ MU300_DISK=/mnt/mu300-disk MU300_EXTRA_DIR=/mnt/mu300-disk/extra/vpn MU300_VPN_L
 ln -sfn /mnt/mu300-disk/extra/vpn-mihomo/bin/mihomo /usr/local/bin/mihomo
 ln -sfn /mnt/mu300-disk/extra/vpn/bin/mu300-vpn /usr/local/bin/mu300-vpn
 
-# Timezone, package holds & sysctl
+# Timezone, default hostname, package holds & sysctl
 timedatectl set-timezone Asia/Shanghai 2>/dev/null || ln -sfn /usr/share/zoneinfo/Asia/Shanghai /etc/localtime
+if [ "{args.mode}" = "clean" ] && [ "$(hostname 2>/dev/null || true)" = "mu300" ]; then
+    hostnamectl set-hostname u30air 2>/dev/null || printf 'u30air\n' > /etc/hostname
+    if grep -q '^127\.0\.1\.1[[:space:]]' /etc/hosts 2>/dev/null; then
+        sed -i 's/^127\.0\.1\.1[[:space:]].*/127.0.1.1 u30air/' /etc/hosts
+    else
+        printf '127.0.1.1 u30air\n' >> /etc/hosts
+    fi
+fi
 apt-mark hold hostapd kmod >/dev/null 2>&1 || true
 sysctl --system >/dev/null 2>&1 || true
 

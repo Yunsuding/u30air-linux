@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 U30 Air 独立极轻量 Web 控制台后端服务 (Ultra-lightweight WebUI Daemon with Auth)
-- 面向 mu300-linux 开源固件社区的极轻量替代面板 (常驻内存 ~15MB，替代 110MB+ Cockpit)
+- 面向 U30Air Linux (ZTE U30 Air) 的极轻量 Web 控制台 (常驻内存 ~15MB，替代 110MB+ Cockpit)
 - 支持 Linux 系统账号密码原生认证 (PAM / shadow: ubuntu)
 - 支持 Session Cookie 与持久化会话（记住登录）
 - 端口监听 8080 (支持局域网 192.168.78.1:8080 及可选 Tailscale 组网访问)
@@ -7207,7 +7207,7 @@ def get_mihomo_local_info():
 
 
 def _fetch_github_json(url, timeout=14):
-    headers = {"User-Agent": "mu300-webui-updater/1.0", "Accept": "application/vnd.github+json"}
+    headers = {"User-Agent": "u30air-linux-updater/1.0", "Accept": "application/vnd.github+json"}
     try:
         req = urllib.request.Request(url, headers=headers)
         with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -7224,7 +7224,7 @@ def _fetch_github_json(url, timeout=14):
 
 def _download_stream_verified(url, dest_path, expected_sha256="", timeout=180, progress_cb=None):
     os.makedirs(os.path.dirname(dest_path), exist_ok=True)
-    headers = {"User-Agent": "mu300-webui-updater/1.0"}
+    headers = {"User-Agent": "u30air-linux-updater/1.0"}
     downloaded = 0
     h = hashlib.sha256()
 

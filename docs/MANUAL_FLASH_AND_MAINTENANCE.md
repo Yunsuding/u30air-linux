@@ -1,13 +1,14 @@
-# ZTE U30 Air (`mu300`) 从原厂 Android 到满血 Ubuntu 24.04 全离线刷机与维护指南
+# U30Air Linux — ZTE U30 Air 从原厂 Android 到满血 Ubuntu 24.04 全离线刷机与维护指南
 
-> **适用机型**：中兴 ZTE U30 Air 5G 随身路由器（紫光展锐 `Unisoc T760 / UMS9620` 平台，主板 `ums9620_2h10_feimao`，代号 `mu300`）  
+> **适用机型**：中兴 ZTE U30 Air 5G 随身路由器（紫光展锐 `Unisoc T760 / UMS9620` 平台，主板 `ums9620_2h10_feimao`）  
 > **锁定黄金固件基线**：`Ubuntu 24.04.5 LTS (ARM64)` + 展锐原厂内核 `Linux 5.4.254-gb50db5b6224c`（`v2026.10.27.2`）
 
-由于上游 `mu300-linux` 项目重心已转向 OpenWrt，本仓库将 **Ubuntu 24.04 LTS 完整运行底座、跨平台离线刷机工具、改版 Mihomo 透明代理框架、SQC 0mA 硬件旁路限充以及 `:8080` 极轻量 Web 控制台** 整合为一套可完全离线部署的独立发行版。
+由于早期上游 `mu300-linux` 项目重心已转向 OpenWrt，**U30Air Linux** 将 **Ubuntu 24.04 LTS 完整运行底座、跨平台离线刷机工具、改版 Mihomo 透明代理框架、SQC 0mA 硬件旁路限充以及 `:8080` 极轻量 Web 控制台** 整合为一套可完全离线部署的独立发行版。
 
 > [!NOTE]
 > - **原装未改双卡槽可直接全量体验**：刷机、5G 锁频、0mA 防鼓包与 `EN_HIZ` 自动放电、Mihomo 按设备双栈分流、短信转发和 NFC 一碰连均不需要拆机焊接。仅「卡 2 热切」与「网页写实体 eSIM 卡」需要自行改装卡 2 Nano 卡槽后使用。
 > - **关于 ZTE F50 的说明**：ZTE F50 虽同为 `ums9620_2h10_feimao` 主板，但无内置电池且卡槽硬件不同，本手册的二阶段限充/双卡/NFC 脚本仅在 **ZTE U30 Air** 实机完整验证，F50 用户请勿直接整套注入。
+> - **关于内部路径前缀说明**：为确保 204 个离线校验文件、Ed25519 签名与老版本无损升级兼容，部分底包文件名（如 `mu300-magisk-*.zip`）及设备内部路径（如 `/opt/mu300/`、`/etc/mu300/`、`mu300-next-boot`）保留原始命名，请按手册中的命令原样使用。
 
 ---
 
@@ -24,7 +25,7 @@
      - `<仓库根目录>/platform-tools/`
      - `<仓库上层目录>/platform-tools/`
      - `~/Downloads/platform-tools/`（下载目录）或 `~/Desktop/platform-tools/`（桌面）
-5. **电脑已获取本仓库代码**：通过 `git clone` 克隆，或在 GitHub 页面右上角点击 `Code -> Download ZIP` 解压到纯英文无空格路径（如 `D:\mu300-webui\`）。
+5. **电脑已获取本仓库代码**：通过 `git clone` 克隆，或在 GitHub 页面右上角点击 `Code -> Download ZIP` 解压到纯英文无空格路径（如 `D:\u30air-linux\`）。
 
 ---
 
@@ -49,8 +50,8 @@ flowchart LR
 在电脑终端执行（Windows 可使用 PowerShell 或 CMD）：
 
 ```bash
-git clone https://github.com/Yunsuding/mu300-webui.git
-cd mu300-webui
+git clone https://github.com/Yunsuding/u30air-linux.git
+cd u30air-linux
 pip install -r requirements.txt
 ```
 
@@ -148,16 +149,16 @@ pip install -r requirements.txt
 
 ---
 
-## 五、路径 B：已在运行 `mu300-linux` (Ubuntu 24.04) 安装与日常热更新
+## 五、路径 B：已在运行 Ubuntu 24.04 (`mu300-linux`) 安装与日常热更新
 
-### 1. 首次安装 `mu300-webui`
+### 1. 首次安装 `U30Air Linux` 控制台与优化套件
 
-- **如果你的 `mu300-linux` 尚未装过本项目的改版 VPN + Mihomo 离线包**：直接走上一节第 2 步执行一次 `python standalone/provision_device.py --host 192.168.78.1 --mode clean` 即可补齐全部运行时与 Mihomo 引擎。
+- **如果你的设备从早期 `mu300-linux` 迁移而来、尚未装过本项目的改版 VPN + Mihomo 离线包**：直接走上一节第 2 步执行一次 `python standalone/provision_device.py --host 192.168.78.1 --mode clean` 即可补齐全部运行时与 Mihomo 引擎。
 - **如果你的设备已具备 `5.4` 内核与改版 VPN 底座，仅安装/更新面板与优化脚本**：
   - **在设备本地 SSH 运行**：
     ```bash
-    git clone https://github.com/Yunsuding/mu300-webui.git /tmp/mu300-webui
-    cd /tmp/mu300-webui
+    git clone https://github.com/Yunsuding/u30air-linux.git /tmp/u30air-linux
+    cd /tmp/u30air-linux
     sudo bash install.sh --all -y
     ```
     常用可选参数：`--optimize-mihomo`（Mihomo 绑定 CPU 4–7 大核并开启 Unix Socket）、`--enable-battery-limit`（当 `CHARGE_TO` 未配置或为 `100` 时设为 `80%/75%`，已自定义的限充阈值如 `60%` 会被自动保留）、`--keep-online`（仅补全缺失的常在线键值）、`--disable-cockpit`（停用占 110 MB 内存的 9090 Cockpit）。
@@ -180,10 +181,10 @@ python deploy.py --check                   # 本地语法 + 远端只读预检
 
 ## 六、卸载 WebUI 与无损回退原厂 Android
 
-### 1. 仅卸载 `mu300-webui`（保留 Ubuntu 系统）
+### 1. 仅卸载 `U30Air Linux` Web 控制台（保留 Ubuntu 系统）
 
 ```bash
-sudo bash /path/to/mu300-webui/uninstall.sh
+sudo bash /path/to/u30air-linux/uninstall.sh
 ```
 
 该脚本会停止/移除 `u30air-webui.service`、清除 `mu300-vpn.service.d/affinity.conf` 并删除 `/opt/u30air-webui`。

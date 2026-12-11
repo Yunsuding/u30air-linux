@@ -1,25 +1,25 @@
-# mu300-webui — Standalone Ubuntu 24.04 LTS Distribution, Offline Flasher & Lightweight Web Console for ZTE U30 Air (`mu300`)
+# U30Air Linux — Standalone Ubuntu 24.04 LTS Distribution, Offline Flasher & Lightweight Web Console for ZTE U30 Air
 
 **English** | **[简体中文文档（中文用户推荐）](./README_CN.md)**
 
-[![Offline CI](https://github.com/Yunsuding/mu300-webui/actions/workflows/ci.yml/badge.svg)](https://github.com/Yunsuding/mu300-webui/actions/workflows/ci.yml)
+[![Offline CI](https://github.com/Yunsuding/u30air-linux/actions/workflows/ci.yml/badge.svg)](https://github.com/Yunsuding/u30air-linux/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-emerald.svg)](./LICENSE)
-[![Ubuntu 24.04 LTS](https://img.shields.io/badge/Ubuntu-24.04.5_LTS_ARM64-E95420)](https://github.com/Yunsuding/mu300-webui/releases/tag/baseline-v2026.10.27.2)
-[![WebUI RAM](https://img.shields.io/badge/WebUI_RAM-~15_MB-06b6d4)](#why-mu300-webui)
+[![Ubuntu 24.04 LTS](https://img.shields.io/badge/Ubuntu-24.04.5_LTS_ARM64-E95420)](https://github.com/Yunsuding/u30air-linux/releases/tag/baseline-v2026.10.27.2)
+[![WebUI RAM](https://img.shields.io/badge/WebUI_RAM-~15_MB-06b6d4)](#why-u30air-linux)
 
-Turn the budget **ZTE U30 Air 5G Pocket Router (`mu300`, Unisoc T760 / UMS9620)** into an unattended **24/7 Ubuntu 24.04 ARM64 micro-server** featuring true **0mA hardware battery bypass + plug-in auto-drain**, adaptive **Mihomo dual-stack split routing**, **SMS/OTP forwarding**, optional **reader-free web eSIM QR provisioning**, and an ultra-lightweight `:8080` Web Console (`~15 MB` RAM).
+Turn the budget **ZTE U30 Air 5G Pocket Router (Unisoc T760 / UMS9620)** into an unattended **24/7 Ubuntu 24.04 ARM64 micro-server** featuring true **0mA hardware battery bypass + plug-in auto-drain**, adaptive **Mihomo dual-stack split routing**, **SMS/OTP forwarding**, optional **reader-free web eSIM QR provisioning**, and an ultra-lightweight `:8080` Web Console (`~15 MB` RAM).
 
-With upstream `mu300-linux` shifting focus to OpenWrt, this repository preserves and hardens the battle-tested **`Ubuntu 24.04.5 LTS + Vendor Linux 5.4.254 (v2026.10.27.2)`** stack so any ZTE U30 Air can be flashed, provisioned, and maintained **100% offline with zero upstream dependency**.
+With earlier upstream `mu300-linux` shifting focus to OpenWrt, **U30Air Linux** preserves and hardens the battle-tested **`Ubuntu 24.04.5 LTS + Vendor Linux 5.4.254 (v2026.10.27.2)`** stack so any ZTE U30 Air can be flashed, provisioned, and maintained **100% offline with zero upstream dependency**.
 
 > [!NOTE]
 > - **Works out of the box on unmodded single-SIM hardware**: All flashing, 5G RF controls, 0mA battery protection, Mihomo per-device routing, SMS/OTP push, and NFC tap-to-connect require zero soldering. Dual-SIM hot-switching and physical eSIM (`9eSIM` / `ESTK` / `5ber` / Infineon) web QR provisioning are optional features for units with a modded Slot-2 Nano SIM tray.
-> - **Device scope & F50 caveat**: Deeply verified on **ZTE U30 Air (`mu300`)**. While ZTE F50 shares the same `ums9620_2h10_feimao` board and Unisoc T760 SoC in upstream `mu300-linux`, F50 lacks a battery and uses a different SIM layout—Stage-2 battery bypass (`EN_HIZ`), Slot-2 hot-switch, and NFC scripts in this distribution are **not verified on F50**.
+> - **Device scope & F50 caveat**: Deeply verified on **ZTE U30 Air**. While ZTE F50 shares the same `ums9620_2h10_feimao` board and Unisoc T760 SoC in upstream `mu300-linux`, F50 lacks a battery and uses a different SIM layout—Stage-2 battery bypass (`EN_HIZ`), Slot-2 hot-switch, and NFC scripts in this distribution are **not verified on F50**.
 
 ---
 
-## Why `mu300-webui`?
+## Why `U30Air Linux`?
 
-| Area | Stock Android | Upstream `mu300-linux` (Ubuntu + Cockpit) | **`mu300-webui` (Standalone Distribution)** |
+| Area | Stock Android | Earlier `mu300-linux` (Ubuntu + Cockpit) | **`U30Air Linux` (Standalone Distribution)** |
 | :--- | :--- | :--- | :--- |
 | **Console Memory** | Closed vendor UI | Cockpit `9090` (`110 MB+` RAM) | **Pure Python stdlib `:8080` console (`~15 MB` RAM)** |
 | **Offline Longevity** | Unmaintained vendor ROM | Upstream pivoted to OpenWrt | **Self-hosted Ubuntu 24.04 + k5.4 base + 9 verified Release bundles** |
@@ -48,8 +48,8 @@ With upstream `mu300-linux` shifting focus to OpenWrt, this repository preserves
 | :--- | :--- | :---: |
 | **Stock Android (not rooted yet)** | Root with Magisk first (see local offline guide `standalone/upstream-installer/site/zh/install/index.html`), then follow **Track A** | 15–25 min |
 | **Stock Rooted Android (Magisk)** | Follow **[Track A](#-track-a-flash-a-stock-rooted-android-u30-air-100-offline)** (Step 0 NV backup → Step 1 clean base → Step 2 provision) | ~10 min |
-| **Already running `mu300-linux` (Ubuntu 24.04 + k5.4)** | Run `provision_device.py --mode clean` once if you do not have our patched VPN/Mihomo bundle yet; otherwise use **[Track B](#-track-b-already-running-mu300-linux-ubuntu-2404)** | ~1 min |
-| **Updating an existing `mu300-webui` setup** | `git pull && python deploy.py --with-runtime` (preserves Wi-Fi, subscriptions & policies) | ~15 sec |
+| **Already running `mu300-linux` (Ubuntu 24.04 + k5.4)** | Run `provision_device.py --mode clean` once if you do not have our patched VPN/Mihomo bundle yet; otherwise use **[Track B](#-track-b-already-running-ubuntu-2404-base)** | ~1 min |
+| **Updating an existing `U30Air Linux` setup** | `git pull && python deploy.py --with-runtime` (preserves Wi-Fi, subscriptions & policies) | ~15 sec |
 
 ---
 
@@ -82,8 +82,8 @@ See **[`docs/MANUAL_FLASH_AND_MAINTENANCE.md`](./docs/MANUAL_FLASH_AND_MAINTENAN
 
 ```bash
 # 1. Clone repo & install PC helper dependency (paramiko)
-git clone https://github.com/Yunsuding/mu300-webui.git
-cd mu300-webui
+git clone https://github.com/Yunsuding/u30air-linux.git
+cd u30air-linux
 pip install -r requirements.txt
 
 # 2. Download & SHA256-verify offline flashing + patched VPN/Mihomo bundles (~231 MB essential)
@@ -105,19 +105,19 @@ Then open **`http://192.168.78.1:8080/`**, sign in with your Ubuntu credentials,
 
 ---
 
-### Track B: Already Running `mu300-linux` (Ubuntu 24.04)
+### Track B: Already Running Ubuntu 24.04 Base
 
 - **On-device install**:
   ```bash
-  git clone https://github.com/Yunsuding/mu300-webui.git /tmp/mu300-webui
-  cd /tmp/mu300-webui && sudo bash install.sh --all -y
+  git clone https://github.com/Yunsuding/u30air-linux.git /tmp/u30air-linux
+  cd /tmp/u30air-linux && sudo bash install.sh --all -y
   ```
 - **Remote SFTP deploy from PC**:
   ```bash
   cp .env.example .env      # Set SSH_PASSWORD (defaults to SSH_HOST=192.168.78.1)
   python deploy.py --with-runtime
   ```
-  > If your existing `mu300-linux` lacks our patched VPN/Mihomo offline bundle, run `python standalone/provision_device.py --host 192.168.78.1 --mode clean` once first.
+  > If you are migrating from an earlier `mu300-linux` install without our patched VPN/Mihomo offline bundle, run `python standalone/provision_device.py --host 192.168.78.1 --mode clean` once first. Note: internal system paths (`/opt/mu300/`, `/etc/mu300/`) and base archive filenames retain their original prefix for lossless compatibility and signature verification.
 
 ---
 

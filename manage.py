@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-U30 Air (mu300-linux) PC-side Remote Operations CLI.
+U30Air Linux PC-side Remote Operations CLI.
 Supports health status inspection, remote command execution, WebUI restart, and safe reboot.
 Reads connection settings from local `.env` (defaults to 192.168.78.1 over Wi-Fi / USB RNDIS).
 """

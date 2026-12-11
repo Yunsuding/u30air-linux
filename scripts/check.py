@@ -67,7 +67,7 @@ def verify_webui_inline_js():
     parser = InlineScriptExtractor()
     parser.feed(index_html.read_text(encoding="utf-8"))
     if parser.parts:
-        with tempfile.TemporaryDirectory(prefix="mu300-webui-js-") as temp:
+        with tempfile.TemporaryDirectory(prefix="u30air-linux-js-") as temp:
             js_file = Path(temp) / "inline.js"
             js_file.write_text("\n".join(parser.parts), encoding="utf-8")
             subprocess.run(["node", "--check", str(js_file)], check=True)
