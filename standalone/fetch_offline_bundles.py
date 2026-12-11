@@ -12,6 +12,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import urllib.request
 from pathlib import Path
 from typing import Optional
@@ -74,22 +75,80 @@ def fetch_release_asset_map(repo: str, tag: str, token: str) -> dict[str, str]:
         return {}
 
 
-def stream_url_to_file(url: str, tmp: Path, headers: dict[str, str]) -> tuple[str, int]:
+def apply_mirror(url: str, mirror: str) -> str:
+    mirror = (mirror or "").strip()
+    if not mirror:
+        return url
+    return mirror.rstrip("/") + "/" + url
+
+
+def stream_url_to_file(url: str, tmp: Path, headers: dict[str, str], total_bytes: int = 0) -> tuple[str, int]:
     req = urllib.request.Request(url, headers=headers)
     h = hashlib.sha256()
     downloaded = 0
-    with urllib.request.urlopen(req, timeout=600) as resp, tmp.open("wb") as out:
-        while True:
-            buf = resp.read(1024 * 1024)
-            if not buf:
-                break
-            out.write(buf)
-            h.update(buf)
-            downloaded += len(buf)
+    printed_progress = False
+    start_ts = time.monotonic()
+    last_print = 0.0
+    is_tty = sys.stdout.isatty()
+    try:
+        with urllib.request.urlopen(req, timeout=600) as resp, tmp.open("wb") as out:
+            if total_bytes <= 0:
+                try:
+                    total_bytes = int(resp.headers.get("Content-Length") or 0)
+                except (TypeError, ValueError):
+                    total_bytes = 0
+            while True:
+                buf = resp.read(1024 * 1024)
+                if not buf:
+                    break
+                out.write(buf)
+                h.update(buf)
+                downloaded += len(buf)
+                now = time.monotonic()
+                if now - last_print >= 0.5:
+                    elapsed = max(now - start_ts, 0.001)
+                    speed_mib = (downloaded / 1048576) / elapsed
+                    if total_bytes > 0:
+                        pct = min(downloaded * 100.0 / total_bytes, 100.0)
+                        msg = (
+                            f"\r  -> {downloaded / 1048576:.1f} / {total_bytes / 1048576:.1f} MiB "
+                            f"({pct:5.1f}%, {speed_mib:.2f} MiB/s)"
+                        )
+                    else:
+                        msg = f"\r  -> {downloaded / 1048576:.1f} MiB ({speed_mib:.2f} MiB/s)"
+                    if is_tty:
+                        sys.stdout.write(msg)
+                    else:
+                        sys.stdout.write(msg.lstrip("\r") + "\n")
+                    sys.stdout.flush()
+                    printed_progress = True
+                    last_print = now
+        if printed_progress and is_tty and downloaded > 0:
+            elapsed = max(time.monotonic() - start_ts, 0.001)
+            speed_mib = (downloaded / 1048576) / elapsed
+            if total_bytes > 0:
+                sys.stdout.write(
+                    f"\r  -> {downloaded / 1048576:.1f} / {total_bytes / 1048576:.1f} MiB "
+                    f"(100.0%, {speed_mib:.2f} MiB/s)\n"
+                )
+            else:
+                sys.stdout.write(f"\r  -> {downloaded / 1048576:.1f} MiB ({speed_mib:.2f} MiB/s)\n")
+            sys.stdout.flush()
+    except Exception:
+        if printed_progress and is_tty:
+            sys.stdout.write("\n")
+            sys.stdout.flush()
+        raise
     return h.hexdigest(), downloaded
 
 
-def download_item(item: dict, out_dir: Path, api_assets: dict[str, str], token: str) -> Path:
+def download_item(
+    item: dict,
+    out_dir: Path,
+    api_assets: dict[str, str],
+    token: str,
+    mirror: str = "",
+) -> Path:
     dest = out_dir / item["name"]
     expected_sha = item["sha256"]
     if dest.exists():
@@ -103,6 +162,10 @@ def download_item(item: dict, out_dir: Path, api_assets: dict[str, str], token: 
     candidates: list[tuple[str, dict[str, str], str]] = []
 
     if item.get("url"):
+        if mirror and item["url"].startswith("https://"):
+            candidates.append(
+                (apply_mirror(item["url"], mirror), {"User-Agent": "u30air-offline-bundle-fetcher"}, "mirror-release")
+            )
         candidates.append((item["url"], {"User-Agent": "u30air-offline-bundle-fetcher"}, "public-release"))
 
     api_asset_url = api_assets.get(item["name"])
@@ -120,13 +183,22 @@ def download_item(item: dict, out_dir: Path, api_assets: dict[str, str], token: 
         )
 
     if item.get("fallback_url"):
+        if mirror and item["fallback_url"].startswith("https://"):
+            candidates.append(
+                (
+                    apply_mirror(item["fallback_url"], mirror),
+                    {"User-Agent": "u30air-offline-bundle-fetcher"},
+                    "mirror-upstream",
+                )
+            )
         candidates.append((item["fallback_url"], {"User-Agent": "u30air-offline-bundle-fetcher"}, "upstream-mirror"))
 
     last_err: Optional[Exception] = None
+    total_bytes = int(item.get("size_bytes", 0) or 0)
     for url, headers, label in candidates:
         try:
-            print(f"[DOWN] {item['name']} ({item['size_bytes'] / 1048576:.2f} MB via {label}) ...")
-            actual, downloaded = stream_url_to_file(url, tmp, headers)
+            print(f"[DOWN] {item['name']} ({total_bytes / 1048576:.2f} MB via {label}) ...")
+            actual, downloaded = stream_url_to_file(url, tmp, headers, total_bytes=total_bytes)
             if actual != expected_sha:
                 tmp.unlink(missing_ok=True)
                 raise RuntimeError(
@@ -153,6 +225,11 @@ def main():
     )
     parser.add_argument("--verify-only", action="store_true", help="Only verify already downloaded files")
     parser.add_argument("--repo", default="", help="Optional GitHub repo override for authenticated API fallback")
+    parser.add_argument(
+        "--mirror",
+        default="",
+        help="Optional user-supplied GitHub release proxy prefix (e.g. https://your-mirror.example/); also reads MU300_GH_MIRROR",
+    )
     args = parser.parse_args()
 
     manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
@@ -179,11 +256,12 @@ def main():
 
     repo = args.repo or os.environ.get("MU300_RELEASE_REPO") or manifest.get("release_repo", "")
     tag = manifest.get("release_tag", "baseline-v2026.10.27.2")
+    mirror = (args.mirror or os.environ.get("MU300_GH_MIRROR", "")).strip()
     token = resolve_github_token(repo) if repo else ""
     api_assets = fetch_release_asset_map(repo, tag, token) if token else {}
 
     for b in bundles:
-        download_item(b, out_dir, api_assets, token)
+        download_item(b, out_dir, api_assets, token, mirror=mirror)
 
     print(f"\nAll selected bundles verified in: {out_dir}")
 

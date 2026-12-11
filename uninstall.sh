@@ -19,7 +19,9 @@ echo "[2/3] Restoring original mu300-mihomo helper if backup exists ..."
 if [[ -f /opt/mu300/bin/mu300-mihomo.orig ]]; then
   mv -f /opt/mu300/bin/mu300-mihomo.orig /opt/mu300/bin/mu300-mihomo
 fi
+rm -f /etc/systemd/system/mu300-vpn.service.d/affinity.conf
 rm -f /etc/systemd/system/mu300-vpn-mihomo.service.d/affinity.conf
+rmdir /etc/systemd/system/mu300-vpn-mihomo.service.d 2>/dev/null || true
 systemctl daemon-reload
 
 echo "[3/3] Removing /opt/u30air-webui ..."

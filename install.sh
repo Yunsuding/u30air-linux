@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ==============================================================================
 # U30 Air (mu300-linux) Lightweight WebUI & Hardware Enhancement Installer
-# Target Device: ZTE U30 Air 5G (Unisoc T7510 / V510, Ubuntu 24.04 ARM64)
+# Target Device: ZTE U30 Air 5G (Unisoc T760 / UMS9620, Ubuntu 24.04 ARM64)
 # ==============================================================================
 set -euo pipefail
 
@@ -24,13 +24,29 @@ Usage: sudo bash install.sh [OPTIONS]
 Options:
   --all                   Enable all recommended hardware & performance optimizations
   --optimize-mihomo       Bind Mihomo to Cortex-A76 big cores (CPU 4-7) & install Unix socket helper
-  --enable-battery-limit  Install SQC hardware charge limiter (80% stop / 75% resume)
-  --keep-online           Keep 5G cellular online when Wi-Fi is idle (WIFI_IDLE=0, RADIO_IDLE=keep)
+  --enable-battery-limit  Install SQC hardware charge limiter (default 80% stop / 75% resume if unconfigured)
+  --keep-online           Keep 5G cellular online when Wi-Fi is idle (*_WIFI_IDLE=0, *_RADIO_IDLE=keep)
   --disable-cockpit       Stop and disable cockpit.socket (frees ~110MB RAM)
   -y, --yes               Run non-interactively with selected flags (defaults to --all if none given)
   -h, --help              Show this help message
 EOF
 }
+
+ensure_power_conf() {
+  mkdir -p /etc/mu300
+  touch /etc/mu300/power.conf
+}
+
+set_kv() {
+  local file="$1" key="$2" val="$3"
+  if grep -q "^${key}=" "${file}" 2>/dev/null; then
+    sed -i "s|^${key}=.*|${key}=${val}|" "${file}"
+  else
+    printf '%s=%s\n' "${key}" "${val}" >> "${file}"
+  fi
+}
+
+POWER_CONF_CHANGED=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -143,22 +159,29 @@ if [[ "${OPT_MIHOMO}" -eq 1 ]]; then
   fi
   cp -f "${SRC_DIR}/bin/mu300-mihomo" "${MU300_BIN_DIR}/mu300-mihomo"
   chmod 755 "${MU300_BIN_DIR}/mu300-mihomo"
+  ln -sf "${MU300_BIN_DIR}/mu300-mihomo" /usr/local/bin/mu300-mihomo
 
-  mkdir -p /etc/systemd/system/mu300-vpn-mihomo.service.d
-  cp -f "${SRC_DIR}/service/mihomo-affinity.conf" /etc/systemd/system/mu300-vpn-mihomo.service.d/affinity.conf
+  mkdir -p /etc/systemd/system/mu300-vpn.service.d
+  cp -f "${SRC_DIR}/service/mihomo-affinity.conf" /etc/systemd/system/mu300-vpn.service.d/affinity.conf
+  rm -f /etc/systemd/system/mu300-vpn-mihomo.service.d/affinity.conf
+  rmdir /etc/systemd/system/mu300-vpn-mihomo.service.d 2>/dev/null || true
 else
   echo "[3/6] Skipping Mihomo optimization (pass --optimize-mihomo to enable)."
 fi
 
 if [[ "${OPT_BATTERY}" -eq 1 ]]; then
-  echo "[4/6] Installing SQC hardware battery charge limiter (80% stop / 75% resume) ..."
+  echo "[4/6] Installing SQC hardware battery charge limiter (preserving custom CHARGE_TO if set) ..."
   mkdir -p "${MU300_BIN_DIR}" /etc/mu300
   cp -f "${SRC_DIR}/bin/mu300-sqc-charge" "${MU300_BIN_DIR}/mu300-sqc-charge"
   chmod 755 "${MU300_BIN_DIR}/mu300-sqc-charge"
-  if [[ -f /etc/mu300/power.conf ]]; then
-    sed -i 's/^CHARGE_LIMIT=.*/CHARGE_LIMIT=1/' /etc/mu300/power.conf || true
-    sed -i 's/^CHARGE_STOP=.*/CHARGE_STOP=80/' /etc/mu300/power.conf || true
-    sed -i 's/^CHARGE_START=.*/CHARGE_START=75/' /etc/mu300/power.conf || true
+  ensure_power_conf
+  cur_limit="$(awk -F= '/^CHARGE_TO=/{print $2; exit}' /etc/mu300/power.conf 2>/dev/null || true)"
+  if [[ -z "${cur_limit}" || "${cur_limit}" == "100" ]]; then
+    set_kv /etc/mu300/power.conf CHARGE_TO 80
+    set_kv /etc/mu300/power.conf RESUME_AT 75
+    POWER_CONF_CHANGED=1
+  else
+    echo "[*] Keeping existing CHARGE_TO=${cur_limit}% in /etc/mu300/power.conf."
   fi
 else
   echo "[4/6] Skipping SQC battery charge limit (pass --enable-battery-limit to enable)."
@@ -166,9 +189,25 @@ fi
 
 if [[ "${OPT_KEEP_ONLINE}" -eq 1 ]]; then
   echo "[5/6] Configuring 5G cellular & Wi-Fi keep-online in /etc/mu300/power.conf ..."
-  if [[ -f /etc/mu300/power.conf ]]; then
-    sed -i 's/^WIFI_IDLE=.*/WIFI_IDLE=0/' /etc/mu300/power.conf || true
-    sed -i 's/^RADIO_IDLE=.*/RADIO_IDLE=keep/' /etc/mu300/power.conf || true
+  ensure_power_conf
+  keep_added=0
+  for kv in \
+    "plugged_WIFI_IDLE=0" \
+    "plugged_RADIO_IDLE=keep" \
+    "battery_WIFI_IDLE=0" \
+    "battery_RADIO_IDLE=keep" \
+    "saver_WIFI_IDLE=0" \
+    "saver_RADIO_IDLE=keep"; do
+    key="${kv%%=*}"
+    val="${kv#*=}"
+    if ! grep -q "^${key}=" /etc/mu300/power.conf 2>/dev/null; then
+      set_kv /etc/mu300/power.conf "${key}" "${val}"
+      keep_added=1
+      POWER_CONF_CHANGED=1
+    fi
+  done
+  if [[ "${keep_added}" -eq 0 ]]; then
+    echo "[*] Keeping existing keep-online profile settings in /etc/mu300/power.conf."
   fi
 else
   echo "[5/6] Skipping keep-online power tuning (pass --keep-online to enable)."
@@ -214,8 +253,12 @@ fi
 systemctl enable u30air-webui.service
 systemctl restart u30air-webui.service
 
-if systemctl is-active --quiet mu300-vpn-mihomo.service 2>/dev/null; then
-  systemctl restart mu300-vpn-mihomo.service || true
+if [[ "${POWER_CONF_CHANGED}" -eq 1 ]] && systemctl is-active --quiet mu300-power.service 2>/dev/null; then
+  systemctl restart mu300-power.service || true
+fi
+
+if systemctl is-active --quiet mu300-vpn.service 2>/dev/null; then
+  systemctl restart mu300-vpn.service || true
 fi
 
 LAN_IP="$(ip -4 addr show br-lan 2>/dev/null | awk '/inet / {split($2,a,"/"); print a[1]; exit}')"

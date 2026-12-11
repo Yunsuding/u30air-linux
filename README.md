@@ -1,16 +1,32 @@
 # mu300-webui — Standalone Ubuntu 24.04 LTS Distribution, Offline Flasher & Lightweight Web Console for ZTE U30 Air (`mu300`)
 
-**English** | **[简体中文](./README_CN.md)**
+**English** | **[简体中文文档（中文用户推荐）](./README_CN.md)**
 
 [![Offline CI](https://github.com/Yunsuding/mu300-webui/actions/workflows/ci.yml/badge.svg)](https://github.com/Yunsuding/mu300-webui/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-emerald.svg)](./LICENSE)
 [![Ubuntu 24.04 LTS](https://img.shields.io/badge/Ubuntu-24.04.5_LTS_ARM64-E95420)](https://github.com/Yunsuding/mu300-webui/releases/tag/baseline-v2026.10.27.2)
+[![WebUI RAM](https://img.shields.io/badge/WebUI_RAM-~15_MB-06b6d4)](#why-mu300-webui)
 
-A self-contained **Ubuntu 24.04.5 LTS (ARM64) standalone maintenance distribution, two-stage offline flashing suite, patched Mihomo transparent proxy stack, SQC 0mA hardware charge limiter, and ultra-lightweight `:8080` Web Console** built for the **ZTE U30 Air 5G Pocket Router (`mu300`, Unisoc T7510 / UDX710)**.
+Turn the budget **ZTE U30 Air 5G Pocket Router (`mu300`, Unisoc T760 / UMS9620)** into an unattended **24/7 Ubuntu 24.04 ARM64 micro-server** featuring true **0mA hardware battery bypass + plug-in auto-drain**, adaptive **Mihomo dual-stack split routing**, **SMS/OTP forwarding**, optional **reader-free web eSIM QR provisioning**, and an ultra-lightweight `:8080` Web Console (`~15 MB` RAM).
 
-With upstream `mu300-linux` shifting focus to OpenWrt, this repository preserves and enhances the battle-tested **`Ubuntu 24.04.5 LTS + Vendor Linux 5.4.254 (v2026.10.27.2)`** stack so any ZTE U30 Air can be flashed, provisioned, and maintained **100% offline with zero upstream dependency**:
-- **Starting from Stock Rooted Android**: Safely flash any new or second-hand U30 Air in ~10 minutes without touching per-device IMEI/RF calibration partitions;
-- **Already running `mu300-linux` (Ubuntu 24.04)**: Upgrade in seconds via `install.sh` or `python deploy.py --with-runtime`.
+With upstream `mu300-linux` shifting focus to OpenWrt, this repository preserves and hardens the battle-tested **`Ubuntu 24.04.5 LTS + Vendor Linux 5.4.254 (v2026.10.27.2)`** stack so any ZTE U30 Air can be flashed, provisioned, and maintained **100% offline with zero upstream dependency**.
+
+> [!NOTE]
+> - **Works out of the box on unmodded single-SIM hardware**: All flashing, 5G RF controls, 0mA battery protection, Mihomo per-device routing, SMS/OTP push, and NFC tap-to-connect require zero soldering. Dual-SIM hot-switching and physical eSIM (`9eSIM` / `ESTK` / `5ber` / Infineon) web QR provisioning are optional features for units with a modded Slot-2 Nano SIM tray.
+> - **Device scope & F50 caveat**: Deeply verified on **ZTE U30 Air (`mu300`)**. While ZTE F50 shares the same `ums9620_2h10_feimao` board and Unisoc T760 SoC in upstream `mu300-linux`, F50 lacks a battery and uses a different SIM layout—Stage-2 battery bypass (`EN_HIZ`), Slot-2 hot-switch, and NFC scripts in this distribution are **not verified on F50**.
+
+---
+
+## Why `mu300-webui`?
+
+| Area | Stock Android | Upstream `mu300-linux` (Ubuntu + Cockpit) | **`mu300-webui` (Standalone Distribution)** |
+| :--- | :--- | :--- | :--- |
+| **Console Memory** | Closed vendor UI | Cockpit `9090` (`110 MB+` RAM) | **Pure Python stdlib `:8080` console (`~15 MB` RAM)** |
+| **Offline Longevity** | Unmaintained vendor ROM | Upstream pivoted to OpenWrt | **Self-hosted Ubuntu 24.04 + k5.4 base + 9 verified Release bundles** |
+| **24/7 Plug-In Safety** | Trickle charges near 100% | Basic limit only | **SQC 0mA bypass + `BQ2560x EN_HIZ` plug-in auto-drain to target SoC** |
+| **Proxy & Dual-Stack** | None | Manual YAML, IPv4-only tweaks | **Web multi-sub merger + IPv4/IPv6 client binding + A76 affinity + Web updater** |
+| **Dual-SIM & eSIM** | No profile writing | Single-SIM basic AT | **Optional Slot-2 contact probe, 45s auto-rollback switch, offline web `lpac` QR writer** |
+| **Zero-Network UI** | Basic portal | Heavy assets | **Offline precompiled `app.css` (`6.5 KB` gzip) + local `jsQR` (loads instantly offline)** |
 
 ---
 
@@ -22,34 +38,47 @@ With upstream `mu300-linux` shifting focus to OpenWrt, this repository preserves
 | **Wi-Fi Clients & Dual-Stack Split Routing** | **SQC 0mA Hardware Bypass & 8-Zone Thermal Matrix** |
 | ![Wi-Fi Clients & Policy Binding](./docs/screenshots/wifi-clients.png) | ![Power & 8-Zone Thermal Matrix](./docs/screenshots/power-thermal.png) |
 
+> Captured with sanitized demo data. The live codebase also adds the **`eSIM 写卡`** provisioning tab, **`BQ2560x EN_HIZ`** plug-in auto-drain switch, and **`FM11NT08` NFC** tap-to-connect management.
+
+---
+
+## 🧭 Where Should I Start?
+
+| Your Current Device State | Recommended Path | Est. Time |
+| :--- | :--- | :---: |
+| **Stock Android (not rooted yet)** | Root with Magisk first (see local offline guide `standalone/upstream-installer/site/zh/install/index.html`), then follow **Track A** | 15–25 min |
+| **Stock Rooted Android (Magisk)** | Follow **[Track A](#-track-a-flash-a-stock-rooted-android-u30-air-100-offline)** (Step 0 NV backup → Step 1 clean base → Step 2 provision) | ~10 min |
+| **Already running `mu300-linux` (Ubuntu 24.04 + k5.4)** | Run `provision_device.py --mode clean` once if you do not have our patched VPN/Mihomo bundle yet; otherwise use **[Track B](#-track-b-already-running-mu300-linux-ubuntu-2404)** | ~1 min |
+| **Updating an existing `mu300-webui` setup** | `git pull && python deploy.py --with-runtime` (preserves Wi-Fi, subscriptions & policies) | ~15 sec |
+
 ---
 
 ## ✨ Highlights
 
-1. **Safe Multi-Unit Offline Flashing (`standalone/`)**:
-   - **`backup_nv_windows.py`**: Cross-platform (Windows/macOS/Linux) ADB backup & SHA256 verifier for all 29 critical per-device IMEI, 5G RF calibration, and bootchain partitions before flashing.
-   - **Blob-Free Base Installer**: Uses the verified `mu300-magisk-v2026.10.27.2-ubuntu-24.04-k5.4.zip` offline installer, which extracts modem/Wi-Fi firmware directly from each target device's own Android partitions—100% safe across multiple U30 Air units.
-   - **One-Click Stage-2 Provisioner (`provision_device.py`)**: Offline SSH installer that deploys our patched VPN + Mihomo ARM64 engine, GeoIP/GeoSite databases, 0mA SQC charge bypass, Cortex-A76 big-core affinity, eMMC wear-reduction tuning, and `:8080` WebUI while removing the 110 MB+ legacy Cockpit 9090 panel.
-2. **Ultra-Lightweight `:8080` Web Console (`~15 MB` RAM) + Dual-SIM & Baseband Control Center**:
-   - Pure Python 3 standard-library backend + offline-precompiled `app.css` (`6.5 KB` gzip) & modular `app.js` SPA (`immutable` cached, zero runtime JIT overhead).
-   - **Ubuntu 24.04 Dual-SIM Live Hot-Switch (`SIM 1 sipa_eth0 ↔ SIM 2 sipa_eth8`)**: Dedicated Slot 2 AT brokers (`mu300-atd4`/`atd5`), **non-intrusive 8-pin SIM contact & `EF_DIR`/`ISD-R` eUICC probe** (`sim.probe_slot`, verifies modded Nano-SIM / `9eSIM` / `ESTK` / `5ber` cards without dropping SIM 1), live `AT+SPSWDATA` data switch with 45s WAN watchdog auto-rollback, **timed OTP flash-switch** (`30–300s` guaranteed auto-return), and per-ICCID independent traffic ledgers with quota auto-failover.
-   - **Reader-Free Physical eUICC (`9eSIM` / `ESTK` / `5ber` / Infineon U1–U6) Web QR Provisioning Center**: Built-in `lpac v2.3.0` + `mu300-euicc` PTY-AT APDU bridge and 100% offline browser QR decoding (`BarcodeDetector` + local `jsQR`). Drag/drop, pick, or `Ctrl+V` paste an eSIM QR code on `:8080` to download & install profiles directly onto Slot 2 while SIM 1 stays online, with live APDU chunk progress, ECP/Infineon `refreshFlag` fallback, multi-profile enable/disable/delete, UTF-8/Emoji nicknames, and GSMA notification sync.
-   - **5G RF, SMS/OTP Push, USSD & Signaling Call Center**: 5-step cellular health check, one-click band locking (`n41` / `n78` / `n28`), fast redial, per-SIM APN & VoLTE/VoNR toggles, slot-aware SMS inbox with 4–8 digit OTP extraction, multi-channel push (`Bark` / `Telegram Bot` / `Webhook`) + incoming call (`+CLIP`) auto-hangup alert, interactive USSD (`*101#`), signaling call dialer/DTMF keep-alive, and 8-zone thermal monitoring.
-3. **Adaptive Single / Multi-Subscription Mihomo Proxy & Dual-Stack Client Routing**:
-   - Add one or multiple Clash/Mihomo subscriptions directly in the WebUI to auto-build isolated policy groups with live exit-IP probing.
-   - Bind individual Wi-Fi/LAN clients to specific policy groups or `DIRECT` with automatic IPv4 (`/32`) + SLAAC global IPv6 (`/128`) rule injection, private Unix socket control (`/run/mu300-vpn/mihomo-control.sock`), **one-click WebUI Mihomo kernel & GeoIP/GeoSite updater** (streaming `<1 MB` RAM download, SHA256 verification & `mihomo -t` preflight), Sniffer `502` protection, and automatic Tailscale bypass coexistence.
-4. **Hardware-Level 0mA Battery Bypass, Multi-Core Network Pipeline & Unattended Server Controls**:
-   - Programs Unisoc 5.4 charger IC `REG01`, `REG00 (EN_HIZ)`, and `REG05` watchdog for true **0mA battery bypass** when plugged in 24/7, plus **plug-in auto-drain (`EN_HIZ`)** that automatically bleeds over-charged batteries (e.g. `100% → 60%`) down to the target storage SoC without unplugging the USB cable.
-   - **3-Stage 8-Core Network Pipeline**: Spreads packet `NET_RX` softirqs across **CPU 1–3 (`RPS=0x0e` + `RFS`)** so `CPU 0` handles `multi-sipa-0` baseband IRQs while **CPU 4–7 (Cortex-A76)** run Mihomo with `geodata-loader: memconservative` (~25% lower RAM) and `vm.swappiness=20`.
-   - **Wi-Fi Regulatory / Channel Control & Eco Modes**: Switch Wi-Fi country code (`CN`/`US`/`SG`/etc. to unlock high-power 5GHz channels `149–165` at `80 MHz`), toggle SoftAP RF or per-supply `WIFI_IDLE` sleep while keeping 5G online, switch **Active CPU Eco Mode** (`cpu7` offline + `1.5 GHz` cap) or **4G-Only Power Save**, enable **Auto-Boot on Charger (`POWER_ON_CHARGER`)**, set **Dark Night LED Mode**, and cap `journald` at 8 MB to protect the 3.9 GB eMMC.
+1. **24/7 Anti-Swelling Power & Unattended Server Controls**:
+   - Programs Unisoc 5.4 charger IC `REG01`, `REG00 (EN_HIZ)`, and `REG05` watchdog for true **0mA battery bypass** when plugged in continuously, plus **plug-in auto-drain (`EN_HIZ`)** that bleeds over-charged batteries (e.g., `100% → 60%`) down to the target storage SoC without unplugging USB power.
+   - **Unattended controls**: **Auto-Boot on Charger (`POWER_ON_CHARGER`)**, **Dark Night LED Mode**, **Active CPU Eco Mode** (`cpu7` offline + `1.5 GHz` cap), **4G-Only Power Save**, per-supply `WIFI_IDLE` sleep while keeping 5G online, and an 8 MB `journald` cap protecting the 3.9 GB eMMC.
+2. **Adaptive Single / Multi-Subscription Mihomo Proxy & Dual-Stack Client Routing**:
+   - Configure one or multiple Clash/Mihomo subscriptions directly in **`VPN` → `订阅管理`** with zero manual YAML editing, live exit-IP probing, 24h diff-based auto-refresh, and protocol capability (`UDP`/`XUDP`) badges across 39 protocols.
+   - Bind individual Wi-Fi/LAN clients to specific policy groups or `DIRECT` with automatic IPv4 (`/32`) + SLAAC global IPv6 (`/128`) rule injection, private Unix socket control (`/run/mu300-vpn/mihomo-control.sock`), **one-click WebUI Mihomo kernel & GeoIP/GeoSite updater** (`<1 MB` streaming download, SHA256 verify & `mihomo -t` preflight), Sniffer `502` protection, `SO_MARK=0x2d0` direct subscription recovery, and automatic Tailscale bypass coexistence.
+3. **Ultra-Lightweight `:8080` Web Console (`~15 MB` RAM) + 3-Stage 8-Core Pipeline**:
+   - Pure Python 3 stdlib backend + offline-precompiled `app.css` (`6.5 KB` gzip) & modular `app.js` across 12 tabs (`概览`, `移动网络`, `eSIM 写卡`, `短信`, `AT 终端`, `流量统计`, `Wi-Fi`, `VPN`, `电源和 CPU`, `系统`, `更新`, `备份`).
+   - Spreads packet `NET_RX` softirqs across **CPU 1–3 (`RPS=0x0e` + `RFS`)** while **CPU 0** handles `multi-sipa-0` baseband IRQs and **CPU 4–7 (Cortex-A76)** run Mihomo with `geodata-loader: memconservative` (~25% lower proxy RAM) and `vm.swappiness=20`.
+   - Includes 5-step cellular diagnostics, one-click `n41` / `n78` / `n28` band locking, 8-zone thermal matrix, Wi-Fi regulatory country switching (`CN`/`US`/`SG` unlocking 5 GHz `149–165` at 80 MHz), Wi-Fi repeater mode, and `FM11NT08` NFC tag sync.
+4. **Dual-SIM Hot-Switch, SMS/OTP Push & Reader-Free Web eSIM Provisioning**:
+   - **Standard hardware ready**: Dual-slot-aware SMS inbox with 4–8 digit OTP extraction, multi-channel push (**Bark / Telegram Bot / Webhook**), incoming call (`+CLIP`) auto-hangup alerts, interactive USSD (`*101#`), DTMF signaling dialer, and per-ICCID traffic quota alerts.
+   - **Modded Slot-2 Nano SIM ready**: Dedicated Slot-2 AT brokers (`mu300-atd4`/`atd5`), **non-intrusive 8-pin contact & `EF_DIR`/`ISD-R` probe** without dropping SIM 1, live `AT+SPSWDATA` hot-switch with 45s watchdog auto-rollback, `30–300s` timed OTP flash-switch, and built-in `lpac v2.3.0` + `mu300-euicc` PTY-AT APDU bridge with 100% offline browser QR decoding (`BarcodeDetector` + local `jsQR`) for **`9eSIM` / `ESTK` / `5ber` / Infineon U1–U6** cards.
+5. **Safe Multi-Unit Offline Flashing (`standalone/`)**:
+   - **`backup_nv_windows.py`**: Cross-platform ADB backup & SHA256 verifier for all 29 unique per-device IMEI, 5G RF calibration, and bootchain partitions before flashing.
+   - **`fetch_offline_bundles.py`**: Tokenless HTTPS downloader with live progress output, strict SHA256 verification, `--essential-only` (`~231 MB`), and optional user-supplied `--mirror` release proxy support.
 
 ---
 
 ## 🚀 Quick Start
 
-### Track A: Flash a Stock Rooted Android U30 Air (100% Offline Capable)
+### Track A: Flash a Stock Rooted Android U30 Air (100% Offline)
 
-See **[`docs/MANUAL_FLASH_AND_MAINTENANCE.md`](./docs/MANUAL_FLASH_AND_MAINTENANCE.md)** for the step-by-step handbook.
+See **[`docs/MANUAL_FLASH_AND_MAINTENANCE.md`](./docs/MANUAL_FLASH_AND_MAINTENANCE.md)** (Chinese detailed guide) for full prerequisites and troubleshooting.
 
 ```bash
 # 1. Clone repo & install PC helper dependency (paramiko)
@@ -59,6 +88,8 @@ pip install -r requirements.txt
 
 # 2. Download & SHA256-verify offline flashing + patched VPN/Mihomo bundles (~231 MB essential)
 python standalone/fetch_offline_bundles.py --essential-only
+# Optional mirror prefix if GitHub release downloads are slow in your network:
+# python standalone/fetch_offline_bundles.py --essential-only --mirror https://your-gh-proxy.example/
 
 # 3. [Step 0 - On Rooted Android] Backup this unit's 29 unique IMEI/RF calibration partitions
 python standalone/backup_nv_windows.py
@@ -70,7 +101,7 @@ python standalone/backup_nv_windows.py
 python standalone/provision_device.py --host 192.168.78.1 --mode clean
 ```
 
-Then open **`http://192.168.78.1:8080/`** and sign in with your Ubuntu credentials!
+Then open **`http://192.168.78.1:8080/`**, sign in with your Ubuntu credentials, and follow the 5-minute setup checklist in **[`docs/USER_GUIDE.md`](./docs/USER_GUIDE.md)**.
 
 ---
 
@@ -86,12 +117,25 @@ Then open **`http://192.168.78.1:8080/`** and sign in with your Ubuntu credentia
   cp .env.example .env      # Set SSH_PASSWORD (defaults to SSH_HOST=192.168.78.1)
   python deploy.py --with-runtime
   ```
+  > If your existing `mu300-linux` lacks our patched VPN/Mihomo offline bundle, run `python standalone/provision_device.py --host 192.168.78.1 --mode clean` once first.
+
+---
+
+## 📚 Documentation
+
+| Document | Scope |
+| :--- | :--- |
+| **[`README_CN.md`](./README_CN.md)** | Full Chinese project overview & quick start |
+| **[`docs/MANUAL_FLASH_AND_MAINTENANCE.md`](./docs/MANUAL_FLASH_AND_MAINTENANCE.md)** | Step-by-step offline flashing, NV backup, Android rollback & maintenance safety rules (Chinese) |
+| **[`docs/USER_GUIDE.md`](./docs/USER_GUIDE.md)** | First-5-minute setup checklist, 12-tab WebUI reference, dual-stack Mihomo / eSIM / power guides & FAQ (Chinese) |
+| **[`standalone/README.md`](./standalone/README.md)** | Standalone runtime layout (`290` manifest entries / `204` verified files) & CLI cheatsheet (Chinese) |
+| **[`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md)** | Third-party attributions & licenses |
 
 ---
 
 ## 🛠️ Offline Verification
 
-Run syntax checks, inline JavaScript checks, and SHA256 verification across all 280 standalone runtime files without a device:
+Run syntax checks, modular/inline JavaScript checks, precompiled CSS checks, and byte-exact SHA256 verification across all `204` verified runtime files (`290` manifest entries) without connecting a device:
 
 ```bash
 python scripts/check.py
@@ -102,4 +146,4 @@ python scripts/check.py
 ## 📜 License & Acknowledgments
 
 - Released under the **[MIT License](./LICENSE)**.
-- Built on top of [`dikeckaan/mu300-linux`](https://github.com/dikeckaan/mu300-linux) (MIT License) and interoperates with [`MetaCubeX/mihomo`](https://github.com/MetaCubeX/mihomo) (GPL-3.0). See **[`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md)** for full details.
+- Built on top of [`dikeckaan/mu300-linux`](https://github.com/dikeckaan/mu300-linux) (MIT License), powered by [`MetaCubeX/mihomo`](https://github.com/MetaCubeX/mihomo) (GPL-3.0) and [`estkme-group/lpac`](https://github.com/estkme-group/lpac) for eUICC management. See **[`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md)** for full details.

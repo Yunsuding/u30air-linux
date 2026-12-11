@@ -197,7 +197,7 @@ def main():
     password = ""
     if args.use_env_password:
         cfg = manage.load_env()
-        password = cfg.get("SSH_KEY_PASS", "")
+        password = cfg.get("SSH_PASSWORD") or cfg.get("SSH_KEY_PASS", "")
     if not password:
         password = getpass.getpass(f"请输入目标设备 {args.user}@{args.host} 的登录密码: ")
 
@@ -368,7 +368,7 @@ PY
         print(f"\n[SUCCESS] U30 Air ({args.host}) 满血独立维护版注入完成！")
         print(f"  -> 管理面板地址: http://{args.host}:8080/")
         if args.mode == "clean":
-            print("  -> 当前为干净新机模式：登录面板后可在「代理控制」中添加订阅，如需远程组网可执行 `tailscale up` 绑定独立新节点。")
+            print("  -> 当前为干净新机模式：登录面板后可在「VPN」→「订阅管理」中添加订阅，如需远程组网可执行 `tailscale up` 绑定独立新节点。")
     finally:
         ssh.close()
 

@@ -1,8 +1,10 @@
-# ZTE U30 Air (Ubuntu 24.04 LTS) 独立维护与零 AI 离线刷机套件 (`standalone/`)
+# ZTE U30 Air (Ubuntu 24.04 LTS) 独立维护与全离线刷机套件 (`standalone/`)
 
 由于上游 `mu300-linux` 已转向以 OpenWrt 为主，本目录将 **Ubuntu 24.04.5 ARM64 (`v2026.10.27.2`, 展锐原厂内核 `Linux 5.4.254-gb50db5b6224c`)** 所需的全部设备端原生运行时、**自研改版 VPN + Mihomo 框架**、跨平台离线底包安装器、新机校准分区冷备工具及一键注入脚本完整收编，实现 **100% 脱离上游在线依赖、脱离旧版 9090 Cockpit 面板、无 AI 也能全手工跨设备刷机与自主维护**。
 
-> 📖 **完整傻瓜级手工刷机与日常维护教程**：请直接阅读 [`docs/MANUAL_FLASH_AND_MAINTENANCE.md`](../docs/MANUAL_FLASH_AND_MAINTENANCE.md)。
+> 📖 **相关完整指南**：
+> - 从原厂 Android 刷机与回退：[`docs/MANUAL_FLASH_AND_MAINTENANCE.md`](../docs/MANUAL_FLASH_AND_MAINTENANCE.md)
+> - 刷完后的 5 分钟上手、分流/防鼓包/eSIM 与 FAQ：[`docs/USER_GUIDE.md`](../docs/USER_GUIDE.md)
 
 ---
 
@@ -19,7 +21,7 @@
 
 ### 2. 已纳入 Git 仓库的系统底座与安装器（零敏感凭据）
 
-- `device-runtime/`：从稳定运行的 U30 Air 实机导出的脱敏系统底座代码（共 280 项，附带 `manifest.json` 权限与 SHA256 清单）：
+- `device-runtime/`：从稳定运行的 U30 Air 实机导出的脱敏系统底座代码（`290` 项清单条目 / `204` 个校验文件，附带 `manifest.json` 权限与 SHA256 清单）：
   - `opt-mu300/bin/`：含 `0 mA` 零循环旁路充电控制 `mu300-sqc-charge`、常在线 `mu300-power`、打补丁 `mu300-api`、静态 DHCP `lan-start`、蜂窝就绪门控 `u30air-wait-uplink`、加上独立维护安全锁的 `mu300-update` 与拦截旧面板安装的 `mu300-extra`
   - `opt-mu300/lib/`：公共硬件抽象、AT 指令与短信 PDU 编解码库
   - `extra-vpn/`：**自研改版 VPN 框架**（`mu300-vpn`、`mihomo.sh` 等，配合离线包 `u30air-patched-vpn-mihomo.tar.gz` 部署，彻底不用上游原版未打补丁 VPN）
@@ -38,6 +40,9 @@ python standalone/fetch_offline_bundles.py
 
 # 仅下载核心全合一离线刷机包 + 改版 VPN/Mihomo 包（约 231 MB）
 python standalone/fetch_offline_bundles.py --essential-only
+
+# 如直连 GitHub 较慢，可传入自备 GitHub 加速代理前缀（仍强制校验 SHA256）
+python standalone/fetch_offline_bundles.py --essential-only --mirror https://your-gh-proxy.example/
 
 # 2. 新机刷机前：备份 Android 下的 IMEI 与 5G 校准分区
 python standalone/backup_nv_windows.py
