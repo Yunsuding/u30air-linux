@@ -6122,7 +6122,9 @@ def save_comm_push_conf(req_data):
 
 def record_comm_event(kind, title, detail, ok=True):
     with COMM_EVENTS_LOCK:
-        os.makedirs("/run/mu300", exist_ok=True)
+        ev_dir = os.path.dirname(COMM_EVENTS_FILE)
+        if ev_dir:
+            os.makedirs(ev_dir, exist_ok=True)
         cur = _load_json_dict(COMM_EVENTS_FILE, {"items": []})
         items = cur.get("items") if isinstance(cur.get("items"), list) else []
         items.insert(0, {

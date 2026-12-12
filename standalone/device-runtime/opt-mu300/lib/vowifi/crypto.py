@@ -67,6 +67,14 @@ def _candidate_libcrypto_paths():
             for sub in ("DLLs", "Library/bin", "."):
                 for name in ("libcrypto-3-x64.dll", "libcrypto-3.dll", "libcrypto-1_1-x64.dll", "libcrypto-1_1.dll"):
                     cands.append(str(base / sub / name))
+    elif sys.platform == "darwin":
+        cands.extend([
+            "/opt/homebrew/opt/openssl@3/lib/libcrypto.3.dylib",
+            "/usr/local/opt/openssl@3/lib/libcrypto.3.dylib",
+            "/usr/lib/libcrypto.42.dylib",
+            "/usr/lib/libcrypto.46.dylib",
+            "/usr/lib/libcrypto.44.dylib",
+        ])
     else:
         cands.extend([
             "/lib/aarch64-linux-gnu/libcrypto.so.3",
@@ -78,9 +86,10 @@ def _candidate_libcrypto_paths():
             "/lib/libcrypto.so.3",
             "/usr/lib/libcrypto.so.3",
         ])
-    found = ctypes.util.find_library("crypto")
-    if found:
-        cands.append(found)
+    if sys.platform != "darwin":
+        found = ctypes.util.find_library("crypto")
+        if found:
+            cands.append(found)
     return list(dict.fromkeys(cands))
 
 
@@ -92,7 +101,7 @@ def _load_libcrypto():
     last_err = "libcrypto not found"
     for cand in _candidate_libcrypto_paths():
         try:
-            if (os.path.sep in cand or "/" in cand) and not os.path.exists(cand):
+            if sys.platform != "darwin" and (os.path.sep in cand or "/" in cand) and not os.path.exists(cand):
                 continue
             lib = ctypes.CDLL(cand)
             c_vp = ctypes.c_void_p

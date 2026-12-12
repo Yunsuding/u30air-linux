@@ -466,6 +466,7 @@ class OpenSourcePhase3VoWiFiTests(unittest.TestCase):
                 return 200, json.dumps({"ok": True})
 
             with mock.patch.object(SERVER, "SIM_CARDS_FILE", cards_f), \
+                 mock.patch.object(SERVER, "get_traffic_store_dir", return_value=str(td_p / "traffic")), \
                  mock.patch.object(SERVER, "COMM_PUSH_CONF_FILE", push_f), \
                  mock.patch.object(SERVER, "COMM_EVENTS_FILE", ev_f), \
                  mock.patch.object(SERVER, "_PUSH_RETRY_QUEUE", rq), \
