@@ -41,6 +41,7 @@ SIM_SWITCHING_FILE = "/run/mu300/sim-switching"
 SIM_SEQUENCE_FILE = "/run/mu300/sim-sequence"
 SIM_CONTROL_LOCK_FILE = "/run/mu300/sim-control.lock"
 MAX_LPAC_STDERR_BYTES = 65536
+VERIFIED_PROFILE_WRITES = True
 
 STAGE_TRANSLATIONS = {
     "es10x_init": "正在通过独立 AT 通道握手 eUICC 安全芯片...",
@@ -346,12 +347,9 @@ class Mu300AtFifoBridge:
 
     def _ensure_broker_ready(self):
         _check_sim_switch_busy()
-        if not os.path.exists(self.cmd_fifo) and self.slot == 2:
-            prep = "/opt/mu300/bin/mu300-sim-boot-prep"
-            if os.path.exists(prep):
-                subprocess.run([prep, "enable-live"], capture_output=True, text=True, timeout=25)
         if not os.path.exists(self.cmd_fifo):
-            raise RuntimeError(f"SIM {self.slot} 独立 AT 守护通道 ({self.cmd_fifo}) 未就绪")
+            # enable-live 会持久化热切策略并可能唤醒射频，不能由一次概览读取触发。
+            raise RuntimeError(f"SIM {self.slot} 独立 AT 通道未就绪，请先在双卡管理中开启热备")
 
     def acquire_at_lock(self, wait_sec=35):
         _check_sim_switch_busy()
@@ -481,7 +479,8 @@ class Mu300AtFifoBridge:
         out = self.send_at("AT+CPIN?", timeout_sec=4)
         if "+CPIN: READY" in out:
             return
-        if self.slot != get_active_sim_slot_num():
+        if (not os.path.exists("/run/mu300/sim-active-unknown")
+                and get_active_sim_slot_num(unknown=None) == 3 - self.slot):
             self.send_at("AT+SFUN=2", timeout_sec=10)
             time.sleep(1.2)
             out = self.send_at("AT+CPIN?", timeout_sec=4)
@@ -494,14 +493,6 @@ class Mu300AtFifoBridge:
             return -1
         out = self.send_at(f'AT+CCHO="{aid_clean}"', timeout_sec=6)
         ch = self._parse_ccho(out)
-        if ch <= 0:
-            for stale_ch in (1, 2, 3, 4):
-                try:
-                    self.send_at(f"AT+CCHC={stale_ch}", timeout_sec=3)
-                except Exception:
-                    pass
-            out = self.send_at(f'AT+CCHO="{aid_clean}"', timeout_sec=6)
-            ch = self._parse_ccho(out)
         if ch > 0:
             self.opened_channels.add(ch)
             self.last_channel = ch
@@ -509,7 +500,7 @@ class Mu300AtFifoBridge:
 
     def close_logic_channel(self, ch):
         ch_int = int(ch or self.last_channel or 0)
-        if ch_int > 0:
+        if ch_int in self.opened_channels:
             try:
                 self.send_at(f"AT+CCHC={ch_int}", timeout_sec=4)
             except Exception:
@@ -521,7 +512,7 @@ class Mu300AtFifoBridge:
     def transmit_apdu(self, ch, tx_hex):
         tx_clean = re.sub(r"[^0-9A-Fa-f]", "", str(tx_hex or "")).upper()
         ch_int = int(ch or self.last_channel or 0)
-        if ch_int <= 0 or not tx_clean:
+        if ch_int not in self.opened_channels or not tx_clean:
             return ""
         self.apdu_count += 1
         if self.progress_cb and (self.apdu_count == 1 or self.apdu_count % 5 == 0):
@@ -808,7 +799,7 @@ class Mu300PtyAtSession:
                     proc.wait(timeout=2)
                 except Exception:
                     pass
-                return {"ok": 0, "error": f"eSIM 操作超时 ({timeout_sec}s)"}
+                return {"ok": 0, "needs_confirmation": True, "error": f"eSIM 操作超时 ({timeout_sec}s)"}
 
             rem_wait = max(0.2, min(5.0, deadline - time.monotonic()))
             try:
@@ -819,7 +810,7 @@ class Mu300PtyAtSession:
                     proc.wait(timeout=2)
                 except Exception:
                     pass
-                return {"ok": 0, "error": f"eSIM 操作超时 ({timeout_sec}s)"}
+                return {"ok": 0, "needs_confirmation": True, "error": f"eSIM 操作超时 ({timeout_sec}s)"}
 
             t_err.join(timeout=1.0)
             t_out.join(timeout=1.0)
@@ -844,6 +835,7 @@ class Mu300PtyAtSession:
 
             return {
                 "ok": 0,
+                "needs_confirmation": True,
                 "error": self.last_apdu_error or stderr_txt[:200] or f"lpac 异常退出 (rc={proc.returncode})",
             }
         finally:
@@ -902,9 +894,6 @@ def run_lpac_command(args, slot=2, progress_cb=None, timeout_sec=180, mss=120, s
 def refresh_slot_usim_after_switch(slot=2):
     """切卡启用/禁用新 eSIM Profile 后，无损刷新该卡槽 USIM 视图，使新 ICCID 立即生效而不中断主卡流量"""
     s_num = 2 if int(slot) == 2 else 1
-    active_num = get_active_sim_slot_num(unknown=None)
-    if active_num is None or s_num == active_num:
-        raise RuntimeError("当前数据卡无法排除，未复位卡槽，请核对注册状态")
     at_dir = "/run/mu300-at4" if s_num == 2 else "/run/mu300-at"
     at_bin = "/opt/mu300/bin/mu300-at"
     if not os.path.exists(at_bin) or not os.path.exists(os.path.join(at_dir, "cmd")):
@@ -912,6 +901,10 @@ def refresh_slot_usim_after_switch(slot=2):
     env = dict(os.environ, MU300_AT_DIR=at_dir, MU300_SIM_SLOT=str(s_num - 1))
     ok = True
     for cmd, timeout, wait in (("AT+CFUN=0", 6, 0.5), ("AT+SFUN=2", 8, 0.8)):
+        _check_sim_switch_busy()
+        if (os.path.exists("/run/mu300/sim-active-unknown")
+                or get_active_sim_slot_num(unknown=None) != 3 - s_num):
+            raise RuntimeError("无法确认备用卡槽，已停止刷新，请核对注册状态")
         try:
             r = subprocess.run([at_bin, "-t", str(timeout), cmd], capture_output=True, text=True,
                                timeout=timeout + 4, env=env)
@@ -921,6 +914,88 @@ def refresh_slot_usim_after_switch(slot=2):
         time.sleep(wait)
     if not ok:
         raise RuntimeError("卡槽刷新未确认，请检查号码及重新注册状态")
+
+
+def _profile_rows(result):
+    """Empty is valid only after a complete read. Never infer disabled from an unknown state."""
+    rows = result.get("data") if result.get("ok") else None
+    if not isinstance(rows, list):
+        return None
+    seen, aids = set(), set()
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("iccid"), str):
+            return None
+        cid = str(row.get("iccid") or "").upper()
+        aid = str(row.get("isdpAid") or "").upper()
+        if (not re.fullmatch(r"[0-9A-F]{15,20}", cid) or cid in seen
+                or str(row.get("profileState") or "").lower() not in ("enabled", "disabled")
+                or (aid and (not re.fullmatch(r"(?:[0-9A-F]{2}){1,16}", aid) or aid in aids))):
+            return None
+        seen.add(cid)
+        aids.add(aid)
+    return rows
+
+
+def _notification_rows(result):
+    rows = result.get("data") if result.get("ok") else None
+    if not isinstance(rows, list):
+        return None
+    indexed = {}
+    for row in rows:
+        seq = str(row.get("seqNumber")) if isinstance(row, dict) else ""
+        if not re.fullmatch(r"[0-9]{1,10}", seq) or int(seq) > 0xffffffff or int(seq) in indexed:
+            return None
+        indexed[int(seq)] = row
+    return indexed
+
+
+def _read_notifications(slot, sess):
+    return _notification_rows(run_lpac_command(["notification", "list"], slot=slot, timeout_sec=30, session=sess))
+
+
+def _read_eid(slot, sess, expected=""):
+    res = run_lpac_command(["chip", "info"], slot=slot, timeout_sec=30, session=sess)
+    data = res.get("data") if res.get("ok") else None
+    eid = str(data.get("eidValue") or "") if isinstance(data, dict) else ""
+    if not re.fullmatch(r"[0-9]{32}", eid) or (expected and expected != eid):
+        raise RuntimeError("无法核实原 eUICC 芯片身份，请刷新卡槽后确认")
+    return eid
+
+
+def _sync_new_notifications(slot, sess, before, iccid, operations, eid, install_seq=None):
+    # 自动处理只限本次操作生成的回执，历史记录留给用户手动上报。
+    try:
+        if before is None:
+            raise RuntimeError("操作前回执列表不可用")
+        after = _read_notifications(slot, sess)
+        if after is None:
+            raise RuntimeError("操作后回执列表不可用")
+        sent = []
+        for seq in sorted(after.keys() - before.keys()):
+            item = after[seq]
+            cid = str(item.get("iccid") or "").upper()
+            op = str(item.get("profileManagementOperation") or "").lower()
+            if op not in operations:
+                continue
+            if install_seq is not None and str(seq) != str(install_seq):
+                continue
+            if (cid and cid != iccid) or (not cid and install_seq is None):
+                continue
+            _read_eid(slot, sess, eid)
+            result = run_lpac_command(["notification", "process", "-r", str(seq)],
+                                      slot=slot, timeout_sec=45, session=sess)
+            if not result.get("ok"):
+                raise RuntimeError(result.get("error") or "回执上报失败")
+            sent.append(seq)
+        if install_seq is not None and not sent:
+            raise RuntimeError("未确认本次安装回执")
+        if sent:
+            remaining = _read_notifications(slot, sess)
+            if remaining is None or any(seq in remaining for seq in sent):
+                raise RuntimeError("回执清理未确认")
+        return {"ok": 1, "processed": len(sent)}
+    except Exception as exc:
+        return {"ok": 0, "error": str(exc)}
 
 
 def get_full_euicc_overview(slot=2):
@@ -935,6 +1010,7 @@ def get_full_euicc_overview(slot=2):
                     "ok": 0,
                     "slot": int(slot),
                     "is_euicc": False,
+                    "can_reset": "无响应" in str(chip_res.get("error") or ""),
                     "error": chip_res.get("error") or "当前卡槽未检测到可用 eUICC 白卡芯片",
                 }
             prof_res = run_lpac_command(["profile", "list"], slot=slot, timeout_sec=35, session=sess)
@@ -944,6 +1020,7 @@ def get_full_euicc_overview(slot=2):
             "ok": 0,
             "slot": int(slot),
             "is_euicc": False,
+            "can_reset": False,
             "error": str(e),
         }
 
@@ -966,15 +1043,15 @@ def get_full_euicc_overview(slot=2):
         chips_meta[eid] = chip_rec
         atomic_write_json(META_FILE, meta, mode=0o600)
 
-    raw_profiles = prof_res.get("data") if (prof_res.get("ok") and isinstance(prof_res.get("data"), list)) else []
+    raw_profiles = _profile_rows(prof_res)
     nick_map = meta.get("nicknames") if isinstance(meta.get("nicknames"), dict) else {}
     profiles = []
     enabled_iccid = ""
-    for p in raw_profiles:
+    for p in raw_profiles or []:
         if not isinstance(p, dict):
             continue
         iccid = re.sub(r"[^0-9A-Fa-f]", "", str(p.get("iccid") or "")).upper()
-        state = str(p.get("profileState") or "disabled").lower()
+        state = str(p["profileState"]).lower()
         is_enabled = (state == "enabled")
         if is_enabled and iccid:
             enabled_iccid = iccid
@@ -1006,9 +1083,9 @@ def get_full_euicc_overview(slot=2):
         max_seen_bytes=max(prev_max, free_nv),
     )
 
-    raw_notifs = notif_res.get("data") if (notif_res.get("ok") and isinstance(notif_res.get("data"), list)) else []
+    raw_notifs = _notification_rows(notif_res)
     notifications = []
-    for n in raw_notifs:
+    for n in (raw_notifs or {}).values():
         if not isinstance(n, dict):
             continue
         iccid_n = re.sub(r"[^0-9A-Fa-f]", "", str(n.get("iccid") or "")).upper()
@@ -1038,126 +1115,129 @@ def get_full_euicc_overview(slot=2):
             "firmware_ver": str(info2.get("euiccFirmwareVer") or ""),
             "sas_accreditation": sas_num,
             "free_ram_bytes": free_ram,
-            "installed_count": len(profiles),
+            "installed_count": len(profiles) if raw_profiles is not None else None,
             "ci_count": len(ci_list),
             "capacity": cap_info,
         },
         "enabled_iccid": enabled_iccid,
+        "profiles_ok": raw_profiles is not None,
+        "notifications_ok": raw_notifs is not None,
+        "partial": raw_profiles is None or raw_notifs is None,
         "profiles": profiles,
         "notifications": notifications,
     }
 
 
-def switch_profile_state(slot, iccid, action="enable", isdp_aid="", auto_notify=True, standby_only=False):
-    clean_id = re.sub(r"[^0-9A-Fa-f]", "", str(iccid or "")).upper()
-    aid_clean = re.sub(r"[^0-9A-Fa-f]", "", str(isdp_aid or "")).upper()
-    if len(clean_id) < 15 and not aid_clean:
-        return {"ok": 0, "error": "缺少有效的目标 Profile ICCID"}
-    verb = "enable" if action == "enable" else "disable"
+def _profile_target(slot, sess, iccid, aid, allow_absent=False):
+    rows = _profile_rows(run_lpac_command(["profile", "list"], slot=slot, timeout_sec=25, session=sess))
+    if rows is None:
+        raise RuntimeError("无法确认号码列表或状态，请刷新后核对")
+    for row in rows:
+        cid = row["iccid"].upper()
+        found_aid = str(row.get("isdpAid") or "").upper()
+        if (iccid and cid == iccid) or (aid and found_aid == aid):
+            if (iccid and cid != iccid) or (aid and found_aid != aid):
+                raise RuntimeError("ICCID 与 ISD-P AID 不属于同一号码，已停止操作")
+            return cid, found_aid, row["profileState"].lower()
+    if allow_absent:
+        return None
+    raise RuntimeError("目标号码不在该芯片上，请刷新后核对")
 
-    attempts = []
-    if clean_id:
-        attempts.append(["profile", verb, clean_id, "1"])
-        attempts.append(["profile", verb, clean_id, "0"])
-    if aid_clean:
-        attempts.append(["profile", verb, aid_clean, "0"])
-        attempts.append(["profile", verb, aid_clean, "1"])
 
-    last_res = None
-    succeeded = False
-    notif_status = None
+def _write_profile(slot, sess, eid, target, verb, standby_only):
+    """Only retry an explicit compatibility refusal, after rereading the same chip and profile."""
+    cid, aid, old = target
+    desired = {"enable": "enabled", "disable": "disabled", "delete": None}[verb]
+    if old == desired:
+        return {"ok": 1, "unchanged": True}
+    # lpac treats only 32 hexadecimal characters as an ISD-P AID.
+    attempts = [[cid]] if verb == "delete" else [[cid, "1"], [cid, "0"]]
+    if len(aid) == 32:
+        attempts.extend([[aid]] if verb == "delete" else [[aid, "0"], [aid, "1"]])
+    for idx, args in enumerate(attempts):
+        if standby_only and (os.path.exists("/run/mu300/sim-active-unknown")
+                             or get_active_sim_slot_num(unknown=None) != 3 - int(slot)):
+            return {"ok": 0, "error": "目标槽可能正在提供数据，已停止操作"}
+        _check_sim_switch_busy()
+        try:
+            result = run_lpac_command(["profile", verb, *args], slot=slot, timeout_sec=45, session=sess)
+            _read_eid(slot, sess, eid)
+            current = _profile_target(slot, sess, cid, aid, allow_absent=(verb == "delete"))
+        except Exception as exc:
+            return {"ok": 0, "needs_confirmation": True, "error": f"操作结果待核实，请刷新号码列表，勿重复操作。{exc}"}
+        if current is None or current[2] == desired:
+            return {"ok": 1}
+        reason = str(result.get("error") or "")
+        if (result.get("ok") or result.get("needs_confirmation") or current != target
+                or re.search(r"超时|timeout|timed out|无响应", reason, re.I)):
+            return {"ok": 0, "needs_confirmation": True, "error": "操作结果待核实，请刷新号码列表，勿重复操作"}
+        if (not re.fullmatch(r"es10c_" + verb + r"_profile: (?:refresh refused|iccid or aid not found|"
+                            r"internal error, maybe illegal iccid/aid coding)", reason, re.I)
+                or idx == len(attempts) - 1):
+            return {"ok": 0, "error": reason or "芯片拒绝操作"}
 
+
+def _change_profile(slot, iccid, verb, isdp_aid, auto_notify, standby_only, expected_eid):
+    cid = str(iccid or "").strip().upper()
+    aid = str(isdp_aid or "").strip().upper()
+    if verb not in ("enable", "disable", "delete") or str(slot) not in ("1", "2"):
+        return {"ok": 0, "error": "无效的操作或卡槽"}
+    if (((cid or not aid or verb == "delete") and not re.fullmatch(r"[0-9A-F]{15,20}", cid))
+            or (aid and not re.fullmatch(r"(?:[0-9A-F]{2}){1,16}", aid))):
+        return {"ok": 0, "error": "无效的 ICCID 或 ISD-P AID"}
+    disabled = False
     try:
         with Mu300PtyAtSession(slot=slot) as sess:
-            for cmd_args in attempts:
-                if standby_only and get_active_sim_slot_num(unknown=None) != 3 - int(slot):
-                    return {"ok": 0, "error": "目标槽可能正在提供数据，未执行自动启用"}
-                res = run_lpac_command(cmd_args, slot=slot, timeout_sec=45, session=sess)
-                last_res = res
-                if res.get("ok"):
-                    succeeded = True
-                    break
-                chk = run_lpac_command(["profile", "list"], slot=slot, timeout_sec=25, session=sess)
-                if chk.get("ok") and isinstance(chk.get("data"), list):
-                    for p in chk["data"]:
-                        pid = re.sub(r"[^0-9A-Fa-f]", "", str(p.get("iccid") or "")).upper()
-                        paid = re.sub(r"[^0-9A-Fa-f]", "", str(p.get("isdpAid") or "")).upper()
-                        if (clean_id and pid == clean_id) or (aid_clean and paid == aid_clean):
-                            st = str(p.get("profileState") or "").lower()
-                            if (verb == "enable" and st == "enabled") or (verb == "disable" and st == "disabled"):
-                                succeeded = True
-                                break
-                if succeeded:
-                    break
-            if succeeded and auto_notify:
-                nr = run_lpac_command(["notification", "process", "-a", "-r"], slot=slot, timeout_sec=45, session=sess)
-                notif_status = {"ok": nr.get("ok", 0), "error": nr.get("error", "")}
-    except Exception as e:
-        return {"ok": 0, "error": str(e)}
-
-    if not succeeded:
-        return {"ok": 0, "error": (last_res or {}).get("error") or f"{verb} Profile 失败"}
+            eid = _read_eid(slot, sess, expected_eid)
+            before = _read_notifications(slot, sess) if auto_notify else None
+            target = _profile_target(slot, sess, cid, aid)
+            cid, aid, state = target
+            if verb == "delete" and state == "enabled":
+                # 不以缓存的停用状态为准。删除前停用只允许已确认的备用槽。
+                dis = _write_profile(slot, sess, eid, target, "disable", True)
+                if not dis.get("ok"):
+                    return dict(dis, error="删除前自动停用失败：" + dis["error"])
+                disabled = True
+                target = (cid, aid, "disabled")
+            result = _write_profile(slot, sess, eid, target, verb, standby_only)
+            if not result.get("ok"):
+                if disabled:
+                    result.update(disabled=True, error="号码已停用。" + result["error"])
+                return result
+            ops = {"delete", "disable"} if disabled else {verb}
+            sync = _sync_new_notifications(slot, sess, before, cid, ops, eid) if auto_notify else None
+    except Exception as exc:
+        return {"ok": 0, "error": str(exc), "disabled": disabled}
 
     refresh_error = ""
-    try:
-        refresh_slot_usim_after_switch(slot=slot)
-    except Exception as exc:
-        refresh_error = str(exc)
+    if disabled or (verb != "delete" and not result.get("unchanged")):
+        try:
+            refresh_slot_usim_after_switch(slot=slot)
+        except Exception as exc:
+            refresh_error = str(exc)
+    warning = "回执同步未确认，请查看待处理回执" if sync and not sync.get("ok") else ""
+    if verb == "delete":
+        try:
+            meta = load_json_dict(META_FILE, {"chips": {}, "nicknames": {}})
+            if isinstance(meta.get("nicknames"), dict) and cid in meta["nicknames"]:
+                meta["nicknames"].pop(cid)
+                atomic_write_json(META_FILE, meta, mode=0o600)
+        except OSError:
+            warning = (warning + "。本地备注清理失败").lstrip("。")
+    label = {"enable": "启用", "disable": "停用", "delete": "永久删除"}[verb]
+    msg = "。".join(s for s in (f"已{label}号码 {mask_iccid(cid)}", refresh_error, warning) if s)
+    return {"ok": 1, "slot": int(slot), "iccid": cid, "action": verb, "notification_sync": sync,
+            "refresh_error": refresh_error, "warning": warning, "msg": msg}
 
-    return {
-        "ok": 1,
-        "slot": int(slot),
-        "iccid": clean_id,
-        "action": verb,
-        "notification_sync": notif_status,
-        "refresh_error": refresh_error,
-        "msg": f"已{'启用' if verb == 'enable' else '停用'}号码 {mask_iccid(clean_id)}" + (f"。{refresh_error}" if refresh_error else ""),
-    }
+
+def switch_profile_state(slot, iccid, action="enable", isdp_aid="", auto_notify=True, standby_only=False, expected_eid=""):
+    if action not in ("enable", "disable"):
+        return {"ok": 0, "error": "无效的号码操作"}
+    return _change_profile(slot, iccid, action, isdp_aid, auto_notify, standby_only, expected_eid)
 
 
-def delete_profile(slot, iccid, isdp_aid="", auto_notify=True):
-    clean_id = re.sub(r"[^0-9A-Fa-f]", "", str(iccid or "")).upper()
-    aid_clean = re.sub(r"[^0-9A-Fa-f]", "", str(isdp_aid or "")).upper()
-    if len(clean_id) < 15:
-        return {"ok": 0, "error": "无效的 ICCID"}
-
-    plist = run_lpac_command(["profile", "list"], slot=slot, timeout_sec=30)
-    if plist.get("ok") and isinstance(plist.get("data"), list):
-        for p in plist["data"]:
-            pid = re.sub(r"[^0-9A-Fa-f]", "", str(p.get("iccid") or "")).upper()
-            if pid == clean_id and str(p.get("profileState") or "").lower() == "enabled":
-                aid_clean = aid_clean or str(p.get("isdpAid") or "").upper()
-                dis = switch_profile_state(slot, clean_id, action="disable", isdp_aid=aid_clean, auto_notify=False)
-                if not dis.get("ok"):
-                    return {"ok": 0, "error": f"删除前自动停用该号码失败: {dis.get('error')}"}
-                break
-
-    notif_status = None
-    try:
-        with Mu300PtyAtSession(slot=slot) as sess:
-            res = run_lpac_command(["profile", "delete", clean_id], slot=slot, timeout_sec=45, session=sess)
-            if not res.get("ok") and aid_clean:
-                res = run_lpac_command(["profile", "delete", aid_clean], slot=slot, timeout_sec=45, session=sess)
-            if not res.get("ok"):
-                return {"ok": 0, "error": res.get("error") or "删除 eSIM 号码失败"}
-            if auto_notify:
-                nr = run_lpac_command(["notification", "process", "-a", "-r"], slot=slot, timeout_sec=50, session=sess)
-                notif_status = {"ok": nr.get("ok", 0), "error": nr.get("error", "")}
-    except Exception as e:
-        return {"ok": 0, "error": str(e)}
-
-    meta = load_json_dict(META_FILE, {"chips": {}, "nicknames": {}})
-    if isinstance(meta.get("nicknames"), dict) and clean_id in meta["nicknames"]:
-        meta["nicknames"].pop(clean_id, None)
-        atomic_write_json(META_FILE, meta, mode=0o600)
-
-    return {
-        "ok": 1,
-        "slot": int(slot),
-        "iccid": clean_id,
-        "notification_sync": notif_status,
-        "msg": f"已从芯片永久删除号码 {mask_iccid(clean_id)}" + ("（已同步向运营商发送释放回执）" if (notif_status and notif_status.get("ok")) else ""),
-    }
+def delete_profile(slot, iccid, isdp_aid="", auto_notify=True, expected_eid=""):
+    return _change_profile(slot, iccid, "delete", isdp_aid, auto_notify, False, expected_eid)
 
 
 def set_profile_nickname(slot, iccid, nickname):
@@ -1205,6 +1285,7 @@ def download_profile(
     auto_enable=False,
     auto_notify=True,
     progress_cb=None,
+    expected_eid="",
 ):
     parsed = parse_lpa_activation_code(activation_code, smdp, matching_id, confirmation_code)
     if not parsed.get("ok"):
@@ -1223,17 +1304,13 @@ def download_profile(
         dl_args.extend(["-i", imei_clean])
 
     def snapshot(result):
-        if not result.get("ok") or not isinstance(result.get("data"), list):
+        rows = _profile_rows(result)
+        if rows is None:
             return None
-        profiles = {}
-        for p in result["data"]:
-            cid = str(p.get("iccid") or "").strip().upper() if isinstance(p, dict) else ""
-            if not re.fullmatch(r"[0-9A-F]{15,}", cid) or cid in profiles:
-                return None
-            profiles[cid] = str(p.get("isdpAid") or "").upper()
-        return profiles
+        return {p["iccid"].upper(): str(p.get("isdpAid") or "").upper() for p in rows}
 
     new_iccid = new_aid = ""
+    submitted = False
     downloaded = False
     warning = ""
     notif_sync = None
@@ -1241,38 +1318,50 @@ def download_profile(
 
     try:
         with Mu300PtyAtSession(slot=slot, progress_cb=progress_cb) as sess:
+            eid = _read_eid(slot, sess, expected_eid)
             pre = run_lpac_command(["profile", "list"], slot=slot, timeout_sec=30, session=sess)
             before = snapshot(pre)
+            if before is None:
+                return {"ok": 0, "error": "写卡前无法确认号码列表，未提交激活码，请先刷新"}
+            pending = _read_notifications(slot, sess) if auto_notify else None
 
             if progress_cb:
                 progress_cb("starting", f"正在连接 {parsed['smdp']} 准备下载写入卡 {slot}...", 0)
 
-            dl_res = run_lpac_command(dl_args, slot=slot, timeout_sec=240, mss=180, session=sess)
-            if not dl_res.get("ok"):
-                return {
-                    "ok": 0,
-                    "error": dl_res.get("error") or "下载写入 eSIM 失败",
-                    "smdp": parsed["smdp"],
-                }
-            downloaded = True
+            submitted = True
+            try:
+                dl_res = run_lpac_command(dl_args, slot=slot, timeout_sec=240, mss=180, session=sess)
+            except Exception:
+                dl_res = {"ok": 0, "needs_confirmation": True}
+            downloaded = bool(dl_res.get("ok"))
             apdu_total = dl_res.get("apdu_count", 0)
+            _read_eid(slot, sess, eid)
             after = snapshot(run_lpac_command(["profile", "list"], slot=slot, timeout_sec=30, session=sess))
             # 即使下载响应带 ICCID，也要核对两次列表；绝不把读失败当成空卡。
             payload = dl_res.get("data")
             reported = str((payload.get("iccid") if isinstance(payload, dict) else "") or dl_res.get("iccid") or "").strip().upper()
-            if before is not None and after is not None:
+            if after is not None and before.items() <= after.items():
                 added = set(after) - set(before)
                 if len(added) == 1 and (not reported or reported in added):
                     new_iccid = reported or added.pop()
                     new_aid = after[new_iccid]
 
-            if auto_notify:
+            if not downloaded:
+                reason = str(dl_res.get("error") or "下载写入 eSIM 失败")
+                if after != before or dl_res.get("needs_confirmation") or re.search(r"超时|timeout|timed out", reason, re.I):
+                    hint = f"检测到新增号码 {mask_iccid(new_iccid)}，" if new_iccid else ""
+                    return {"ok": 0, "needs_confirmation": True, "smdp": parsed["smdp"],
+                            "error": hint + "写卡结果待核实，请刷新号码和回执，勿重复提交激活码"}
+                return {"ok": 0, "error": reason, "smdp": parsed["smdp"]}
+            if auto_notify and new_iccid:
                 if progress_cb:
                     progress_cb("notify", "正在向运营商同步安装完成回执...", apdu_total)
-                nr = run_lpac_command(["notification", "process", "-a", "-r"], slot=slot, timeout_sec=50, session=sess)
-                notif_sync = {"ok": nr.get("ok", 0), "error": nr.get("error", "")}
+                seq = payload.get("seqNumber") if isinstance(payload, dict) else None
+                notif_sync = _sync_new_notifications(slot, sess, pending, new_iccid, {"install"}, eid, seq)
     except Exception as e:
         if not downloaded:
+            if submitted:
+                return {"ok": 0, "needs_confirmation": True, "error": "写卡结果待核实，请刷新号码和回执，勿重复提交激活码"}
             return {"ok": 0, "error": str(e)}
         warning = f"写卡后检查失败：{e}"
 
@@ -1296,7 +1385,7 @@ def download_profile(
                                  text=True, timeout=4)
             if svc.stdout.strip() not in ("inactive", "failed"):
                 raise RuntimeError("VoWiFi 正在运行或状态未知")
-            enable_result = switch_profile_state(slot, new_iccid, isdp_aid=new_aid,
+            enable_result = switch_profile_state(slot, new_iccid, isdp_aid=new_aid, expected_eid=eid,
                                                  auto_notify=auto_notify, standby_only=True)
         except Exception as exc:
             enable_result = {"ok": 0, "error": str(exc)}
@@ -1305,10 +1394,13 @@ def download_profile(
         elif enable_result.get("refresh_error"):
             warning = enable_result["refresh_error"]
 
+    if notif_sync and not notif_sync.get("ok"):
+        warning = "。".join(filter(None, [warning, "安装回执同步未确认，请查看待处理回执"]))
     return {
         "ok": 1,
         "slot": int(slot),
         "smdp": parsed["smdp"],
+        "eid": eid,
         "new_iccid": new_iccid,
         "new_iccid_masked": mask_iccid(new_iccid),
         "apdu_count": apdu_total,
@@ -1318,34 +1410,52 @@ def download_profile(
         "enable_result": enable_result,
         "needs_confirmation": not new_iccid,
         "warning": warning,
-        "msg": f"eSIM 写入成功！卡号: {mask_iccid(new_iccid) or '待核实'}" + (f"。{warning}" if warning else ""),
+        "msg": (f"eSIM 写入成功！卡号: {mask_iccid(new_iccid)}" if new_iccid else "芯片已响应，写卡结果待核实") + (f"。{warning}" if warning else ""),
     }
 
 
-def process_notifications(slot=2, seq=None, remove_after=True):
-    args = ["notification", "process"]
-    if remove_after:
-        args.append("-r")
-    if seq is None or str(seq).strip() in ("", "all"):
-        args.append("-a")
-    else:
-        args.append(str(int(seq)))
-    res = run_lpac_command(args, slot=slot, timeout_sec=60)
-    if not res.get("ok"):
-        return {"ok": 0, "error": res.get("error") or "上报通知回执失败"}
-    return {"ok": 1, "msg": "运营商通知回执已成功上报" + ("并清理" if remove_after else "")}
-
-
-def remove_notifications(slot=2, seq=None):
-    args = ["notification", "remove"]
-    if seq is None or str(seq).strip() in ("", "all"):
-        args.append("-a")
-    else:
-        args.append(str(int(seq)))
-    res = run_lpac_command(args, slot=slot, timeout_sec=30)
-    if not res.get("ok"):
-        return {"ok": 0, "error": res.get("error") or "移除通知记录失败"}
+def _change_notifications(slot, seq, process, remove_after, expected_eid):
+    all_pending = seq is None or seq == "all"
+    if not all_pending and (not re.fullmatch(r"[0-9]{1,10}", str(seq)) or int(seq) > 0xffffffff):
+        return {"ok": 0, "error": "无效的回执序号"}
+    try:
+        with Mu300PtyAtSession(slot=slot) as sess:
+            eid = _read_eid(slot, sess, expected_eid)
+            before = _read_notifications(slot, sess)
+            if before is None:
+                return {"ok": 0, "error": "回执列表读取失败，未执行操作"}
+            if not all_pending and int(seq) not in before:
+                return {"ok": 0, "error": "未找到目标回执，请刷新列表"}
+            if not before:
+                return {"ok": 1, "msg": "没有待处理回执"}
+            # lpac 2.3.0 会跳过单独指定的序号 0，并返回成功。不能擅自改成全量操作。
+            if not all_pending and int(seq) == 0:
+                return {"ok": 0, "error": "当前 lpac 不支持单独处理序号 0，请核对回执列表"}
+            args = ["notification", "process" if process else "remove"]
+            if process and remove_after:
+                args.append("-r")
+            args.append("-a" if all_pending else str(int(seq)))
+            res = run_lpac_command(args, slot=slot, timeout_sec=60 if process else 30, session=sess)
+            if not res.get("ok"):
+                return {"ok": 0, "error": res.get("error") or "回执处理未完成，请刷新列表核对"}
+            if remove_after:
+                _read_eid(slot, sess, eid)
+                after = _read_notifications(slot, sess)
+                if after is None or (before.keys() & after.keys() if all_pending else int(seq) in after):
+                    return {"ok": 0, "error": "回执清理未确认，请刷新列表核对"}
+    except Exception as exc:
+        return {"ok": 0, "error": str(exc)}
+    if process:
+        return {"ok": 1, "msg": "运营商通知回执已成功上报" + ("并清理" if remove_after else "")}
     return {"ok": 1, "msg": "芯片内待处理通知记录已移除"}
+
+
+def process_notifications(slot=2, seq=None, remove_after=True, expected_eid=""):
+    return _change_notifications(slot, seq, True, remove_after, expected_eid)
+
+
+def remove_notifications(slot=2, seq=None, expected_eid=""):
+    return _change_notifications(slot, seq, False, True, expected_eid)
 
 
 def set_default_smdp_addr(slot=2, smdp=""):
@@ -1363,19 +1473,24 @@ def reset_standby_sim_slot(slot=2):
     s_num = 2 if int(slot or 2) == 2 else 1
     if os.path.exists("/run/mu300/sim-switching"):
         return {"ok": 0, "slot": s_num, "error": "当前正在执行双卡切换，无法复位卡槽"}
-    if get_active_sim_slot_num() == s_num:
+    if get_active_sim_slot_num(unknown=None) != 3 - s_num:
         return {"ok": 0, "slot": s_num, "error": f"拒绝复位当前活跃上网卡槽 SIM {s_num}"}
 
     bridge = Mu300AtFifoBridge(slot=s_num)
     steps = []
     try:
         bridge.acquire_at_lock(wait_sec=25)
-        r0 = bridge.send_at("AT+CFUN=0", timeout_sec=8)
-        steps.append({"cmd": "AT+CFUN=0", "reply": r0.strip()[:120]})
-        time.sleep(1.0)
-        r2 = bridge.send_at("AT+SFUN=2", timeout_sec=8)
-        steps.append({"cmd": "AT+SFUN=2", "reply": r2.strip()[:120]})
-        time.sleep(1.5)
+        for cmd, wait in (("AT+CFUN=0", 1.0), ("AT+SFUN=2", 1.5)):
+            if (os.path.exists("/run/mu300/sim-active-unknown")
+                    or get_active_sim_slot_num(unknown=None) != 3 - s_num):
+                raise RuntimeError("当前无法确认备用槽，已停止复位")
+            reply = bridge.send_at(cmd, timeout_sec=8)
+            steps.append({"cmd": cmd, "reply": reply.strip()[:120]})
+            if reply.strip().splitlines()[-1:] != ["OK"]:
+                raise RuntimeError(f"卡槽复位未确认 ({cmd})")
+            time.sleep(wait)
+        if "+CPIN: READY" not in bridge.send_at("AT+CPIN?", timeout_sec=4):
+            raise RuntimeError("复位后卡槽尚未就绪，请稍后刷新")
         return {
             "ok": 1,
             "slot": s_num,

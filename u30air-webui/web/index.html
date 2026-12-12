@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>U30Air Linux · 智能控制台</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='1' x2='1' y2='0'%3E%3Cstop offset='0' stop-color='%2306b6d4'/%3E%3Cstop offset='1' stop-color='%234f46e5'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Ctext x='32' y='41' text-anchor='middle' fill='%23fff' font-family='system-ui,sans-serif' font-weight='900' font-size='26'%3E5G%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/app.css?v=fb9d871e">
+  <link rel="stylesheet" href="/app.css?v=3007cc12">
 </head>
 <body class="bg-[#0b0f19] text-slate-200 font-sans antialiased min-h-screen flex flex-col scrollbar-thin selection:bg-cyan-500 selection:text-white relative">
 
@@ -1178,14 +1178,6 @@
 
             <div class="space-y-3">
               <div>
-                <label class="block text-slate-300 font-medium mb-1">底层隧道引擎</label>
-                <select id="vowifi-engine-select" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-cyan-500">
-                  <option value="python">Python 轻量引擎（默认 · SMS / 拒接）</option>
-                  <option value="ims-go">ims-go 外置引擎（GPL-3.0 · USSI / TS.43 / 通话信令）</option>
-                </select>
-              </div>
-
-              <div>
                 <label class="block text-slate-300 font-medium mb-1">运营商预设</label>
                 <select id="vowifi-preset-select" data-change="onVowifiPresetChange" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-cyan-500"></select>
                 <div id="vowifi-preset-notes" class="mt-2 p-2.5 rounded-xl bg-slate-900/70 border border-slate-800 text-[11px] text-slate-300 leading-relaxed"></div>
@@ -1240,6 +1232,7 @@
                   <span class="text-slate-300 text-[11px] shrink-0">来电策略</span>
                   <select id="vowifi-call-mode" class="bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-white text-[11px] font-medium focus:outline-none focus:border-cyan-500">
                     <option value="reject">自动拒接(省电)</option>
+                    <option value="manual">手动接听</option>
                     <option value="otp_window">仅接听窗口内</option>
                     <option value="auto_answer">始终接听录音</option>
                   </select>
@@ -1263,8 +1256,8 @@
                       <select id="vowifi-dh-group" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
                         <option value="14">Group 14 (MODP-2048)</option>
                         <option value="2">Group 2 (MODP-1024)</option>
-                        <option value="19">Group 19 (ECP-256)</option>
-                        <option value="20">Group 20 (ECP-384)</option>
+                        <option value="19" disabled>Group 19（仅旧版）</option>
+                        <option value="20" disabled>Group 20（仅旧版）</option>
                         <option value="15">Group 15 (MODP-3072)</option>
                         <option value="16">Group 16 (MODP-4096)</option>
                       </select>
@@ -1300,8 +1293,8 @@
 
                   <div class="grid grid-cols-3 gap-2">
                     <div>
-                      <label class="block text-slate-400 text-[11px] mb-1">Gm ipsec-3gpp</label>
-                      <select id="vowifi-ipsec-3gpp" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+                      <label class="block text-slate-400 text-[11px] mb-1">Gm IPsec（自动协商）</label>
+                      <select id="vowifi-ipsec-3gpp" disabled title="当前通信服务自动协商，保留旧配置" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
                         <option value="auto">auto</option>
                         <option value="on">on</option>
                         <option value="off">off</option>
@@ -1346,12 +1339,12 @@
 
                   <div class="grid grid-cols-3 gap-2">
                     <label class="flex items-center gap-1.5 text-[11px] text-slate-300">
-                      <input id="vowifi-force-natt" type="checkbox" checked class="rounded border-slate-600 bg-slate-800">
-                      <span>强制 NAT-T 4500</span>
+                      <input id="vowifi-force-natt" disabled title="当前通信服务自动协商，保留旧配置" type="checkbox" checked class="rounded border-slate-600 bg-slate-800">
+                      <span>NAT-T（自动）</span>
                     </label>
                     <label class="flex items-center gap-1.5 text-[11px] text-slate-300">
-                      <input id="vowifi-subscribe-reg" type="checkbox" checked class="rounded border-slate-600 bg-slate-800">
-                      <span>订阅 reg 事件</span>
+                      <input id="vowifi-subscribe-reg" disabled title="当前通信服务自动协商，保留旧配置" type="checkbox" checked class="rounded border-slate-600 bg-slate-800">
+                      <span>注册事件（自动）</span>
                     </label>
                     <label class="flex items-center gap-1.5 text-[11px] text-slate-300">
                       <input id="vowifi-push-calls" type="checkbox" checked class="rounded border-slate-600 bg-slate-800">
@@ -1516,12 +1509,12 @@
 
             <details id="vowifi-imsgo-tools-card" class="glass-card rounded-2xl p-5 space-y-3">
               <summary class="cursor-pointer font-semibold text-white text-sm flex items-center justify-between gap-2 select-none">
-                <span>🚀 外置 ims-go 扩展能力（USSI / TS.43 / 通话信令）</span>
+                <span>Wi-Fi 通话与运营商服务</span>
                 <span class="px-2 py-0.5 rounded text-[10px] font-mono bg-slate-800 text-slate-300 border border-slate-700">GPL-3.0 独立子进程</span>
               </summary>
               <div class="space-y-3 pt-2 border-t border-slate-800/80">
                 <div id="vowifi-imsgo-hint" class="p-2.5 rounded-xl bg-slate-900/75 border border-slate-800 text-[11px] text-slate-300 leading-relaxed">
-                  提示：需在左侧「底层隧道引擎」切换为 ims-go 并保存/重启隧道后激活；日常纯短信收发与保号可继续保持 Python 轻量引擎（约 27 MB 内存）。实时浏览器麦克风/扬声器语音音频流规划为后续 P3-2b 扩展。
+                  注册后即可使用通话和短信。网页语音需要浏览器信任的 HTTPS 或本机访问。
                 </div>
 
                 <!-- USSI (USSD over IMS) -->
@@ -1555,7 +1548,7 @@
                 <!-- Voice Call Signaling + DTMF -->
                 <div class="p-3 rounded-xl bg-slate-900/75 border border-slate-800 space-y-2">
                   <div class="flex flex-wrap items-center justify-between gap-2">
-                    <span class="font-semibold text-amber-300">📞 通话信令与 DTMF 交互</span>
+                    <span class="font-semibold text-amber-300">📞 语音通话与按键</span>
                     <span id="vowifi-call-state" class="px-2 py-0.5 rounded text-[10px] font-mono bg-slate-800 text-slate-400 border border-slate-700">当前无活动通话</span>
                   </div>
                   <div class="flex flex-wrap items-center gap-2">
@@ -1567,7 +1560,10 @@
                   <div class="flex flex-wrap items-center gap-2">
                     <input id="vowifi-call-dtmf" type="text" placeholder="DTMF 按键（例：123#）" class="w-40 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
                     <button type="button" data-action="controlVowifiCall" data-arg="dtmf" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-200 border border-slate-700 transition">发送 DTMF</button>
-                    <span class="text-[10px] text-slate-500">（关闭「来电自动拒接」可在此手动接听或挂断）</span>
+                  </div>
+                  <div class="flex flex-wrap items-center gap-2">
+                    <button type="button" id="vowifi-audio-toggle" data-action="toggleVowifiAudio" disabled class="px-3 py-1.5 rounded-lg bg-cyan-600/25 border border-cyan-500/40 text-cyan-200 disabled:opacity-50">连接麦克风和扬声器</button>
+                    <span id="vowifi-audio-status" class="text-[11px] text-slate-400">接通后可启用网页语音</span>
                   </div>
                 </div>
               </div>
@@ -3343,6 +3339,6 @@
   </div>
 
   <!-- 核心逻辑脚本 (模块化外置强缓存) -->
-  <script src="/app.js?v=c91c9c26" defer></script>
+  <script src="/app.js?v=234f94b5" defer></script>
 </body>
 </html>

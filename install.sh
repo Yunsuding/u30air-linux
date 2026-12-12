@@ -120,6 +120,13 @@ elif [[ -t 0 && "${OPT_MIHOMO}" -eq 0 && "${OPT_BATTERY}" -eq 0 && "${OPT_KEEP_O
   fi
 fi
 
+RT_DIR="${SCRIPT_DIR}/standalone/device-runtime"
+if [[ -d "$RT_DIR" ]]; then
+  targets=$(python3 "${SCRIPT_DIR}/standalone/runtime_files.py")
+  python3 "${SCRIPT_DIR}/standalone/vowifi_install.py" "$RT_DIR/opt-mu300/bin/mu300-ims-go" \
+    "$RT_DIR/systemd/mu300-vowifi.service"
+fi
+
 echo "[1/6] Installing u30air-webui files to ${INSTALL_DIR} ..."
 mkdir -p "${INSTALL_DIR}/web" "${INSTALL_DIR}/modules" "${INSTALL_DIR}/web/modules" "${INSTALL_DIR}/bin" "${INSTALL_DIR}/service"
 cp -f "${SRC_DIR}/server.py" "${INSTALL_DIR}/server.py"
@@ -163,10 +170,6 @@ if [[ -f "${SCRIPT_DIR}/standalone/device-runtime/opt-mu300/bin/mu300-vowifi" ]]
   cp -f "${SCRIPT_DIR}/standalone/device-runtime/opt-mu300/bin/mu300-vowifi" "${MU300_BIN_DIR}/mu300-vowifi"
   chmod 755 "${MU300_BIN_DIR}/mu300-vowifi"
   ln -sf "${MU300_BIN_DIR}/mu300-vowifi" /usr/local/bin/mu300-vowifi
-fi
-if [[ -f "${SCRIPT_DIR}/standalone/device-runtime/systemd/mu300-vowifi.service" ]]; then
-  cp -f "${SCRIPT_DIR}/standalone/device-runtime/systemd/mu300-vowifi.service" /etc/systemd/system/mu300-vowifi.service
-  chmod 644 /etc/systemd/system/mu300-vowifi.service
 fi
 cp -f "${SRC_DIR}/service/"* "${INSTALL_DIR}/service/"
 chmod 755 "${INSTALL_DIR}/server.py" "${INSTALL_DIR}/bin/mu300-mihomo" "${INSTALL_DIR}/bin/mu300-sqc-charge"
@@ -245,11 +248,10 @@ if [[ "${OPT_DISABLE_COCKPIT}" -eq 1 ]]; then
 fi
 
 echo "[6/6] Enabling Dual-SIM AT brokers (if standalone runtime is present) and starting u30air-webui.service on port 8080 ..."
-RT_DIR="${SCRIPT_DIR}/standalone/device-runtime"
 if [[ -d "${RT_DIR}" ]]; then
-  targets=$(python3 "${SCRIPT_DIR}/standalone/runtime_files.py")
   while read -r source dest mode; do
     case "$dest" in
+      /opt/mu300/bin/mu300-ims-go|/etc/systemd/system/mu300-vowifi.service|/opt/mu300/bin/mu300-vowifi) continue ;;
       /mnt/mu300-disk/extra/vpn/*) [[ -d "$(dirname "$dest")" ]] || continue ;;
       /opt/mu300/bin/mu300-power|/opt/mu300/bin/mu300-sqc-charge) [[ "$OPT_BATTERY" == 1 ]] || continue ;;
     esac
@@ -280,14 +282,9 @@ if [[ "${POWER_CONF_CHANGED}" -eq 1 ]] && systemctl is-active --quiet mu300-powe
   systemctl is-active --quiet mu300-power.service
 fi
 
-if systemctl is-active --quiet mu300-vpn.service 2>/dev/null; then
+if systemctl is-active --quiet mu300-vpn.service 2>/dev/null && ! systemctl is-active --quiet mu300-vowifi.service 2>/dev/null; then
   systemctl restart mu300-vpn.service
   systemctl is-active --quiet mu300-vpn.service
-fi
-
-if systemctl is-active --quiet mu300-vowifi.service 2>/dev/null; then
-  systemctl restart mu300-vowifi.service
-  systemctl is-active --quiet mu300-vowifi.service
 fi
 
 LAN_IP="$(ip -4 addr show br-lan 2>/dev/null | awk '/inet / {split($2,a,"/"); print a[1]; exit}')"

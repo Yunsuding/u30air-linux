@@ -3,7 +3,7 @@
   "source_image_version": "v2026.10.27.2",
   "kernel": "5.4.254-gb50db5b6224c",
   "captured_at": "20261112-003720",
-  "entry_count": 306,
+  "entry_count": 307,
   "entries": [
     {
       "device_path": "/etc/mu300/bluetooth.conf.example",
@@ -1875,8 +1875,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 59201,
-      "sha256": "0bb9d69e09855bff6afd1db6754b55947a762017197b747a1735cb459d01ba4a"
+      "size": 66760,
+      "sha256": "93a0a7dc74a5b874abd3c3a8009a41bbda92969da0ca5f7eb16a07c6ec760d9d"
     },
     {
       "device_path": "/opt/mu300/bin/mu300-extra",
@@ -2810,8 +2810,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 99478,
-      "sha256": "0c8696fd56494beb1f598af8a4120eb1c5f8d44be36c381193d2efe3688a9fad"
+      "size": 99989,
+      "sha256": "5b6640dd2ae9675536cedc8013d6c970e272d608207431219e504b2bb9f3c042"
     },
     {
       "device_path": "/opt/mu300/lib/vowifi/__init__.py",
@@ -2910,8 +2910,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 30365,
-      "sha256": "b171f43c7a31ff9b7c8283fff04be48b4cf4d80865dd1c6f67cd8e0ddcf7a61a"
+      "size": 30949,
+      "sha256": "76312a9fb6dcd69dbd00490f817cf9665857fdb88e71027cc65bb1446105c429"
     },
     {
       "device_path": "/opt/mu300/lib/vowifi/tg_bot.py",
@@ -2954,14 +2954,24 @@
       "sha256": "6748ae2ef8233913001f4cdb1cc678a5bda9e72c5266e3c24e9982b1a5d6d9d9"
     },
     {
+      "device_path": "/opt/mu300/bin/mu300-ims-go",
+      "repo_path": "opt-mu300/bin/mu300-ims-go",
+      "mode": "0o755",
+      "uid": 0,
+      "gid": 0,
+      "type": "file",
+      "size": 13762720,
+      "sha256": "be6847c1c9610889fca6d15ad3370114f0f538eaa036707206a7ebd34462baf2"
+    },
+    {
       "device_path": "/etc/systemd/system/mu300-vowifi.service",
       "repo_path": "systemd/mu300-vowifi.service",
       "mode": "0o644",
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 382,
-      "sha256": "d2d20ae59c89529d0e529b51445c85238603e35f6ff74c3a80fd7030f7efe1e5"
+      "size": 347,
+      "sha256": "c631e7994e72d193cc1e8e74ba6f38c548b4a68262402348bec990e8e97aed68"
     }
   ]
 }

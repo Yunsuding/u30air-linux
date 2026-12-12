@@ -551,7 +551,8 @@ class OpenSourcePhase3VoWiFiTests(unittest.TestCase):
         html_txt = (OPEN_SOURCE_ROOT / "u30air-webui" / "web" / "index.html").read_text(encoding="utf-8")
         dom_ids = re.findall(r'\bid="([^"]+)"', html_txt)
         self.assertEqual([k for k, c in collections.Counter(dom_ids).items() if c > 1], [])
-        for req_id in ("vowifi-engine-select", "vowifi-imsgo-tools-card", "vowifi-ussd-code", "vowifi-ts43-output", "vowifi-call-state"):
+        self.assertNotIn("vowifi-engine-select", dom_ids)
+        for req_id in ("vowifi-audio-toggle", "vowifi-imsgo-tools-card", "vowifi-ussd-code", "vowifi-ts43-output", "vowifi-call-state"):
             self.assertIn(req_id, dom_ids)
 
     def test_security_and_reliability_hardening_c1_c2_h1_m1_m2_m4(self):

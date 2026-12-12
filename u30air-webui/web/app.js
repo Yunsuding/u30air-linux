@@ -1,7 +1,7 @@
 // U30 Air WebUI — Core Shell, Global Event Delegation & Lazy ES Module Loader
 // Strict CSP compatible (script-src 'self', zero inline event attributes, zero personal strings)
 
-const MODULE_VERSIONS = {"cellular_sim.js": "7711178d", "esim_vowifi.js": "3940de68", "lan_wifi.js": "c3438f5e", "power_system.js": "fdd6be96", "sms_comm.js": "0fc00b7e", "vpn.js": "0ecbd63a"};
+const MODULE_VERSIONS = {"cellular_sim.js": "7711178d", "esim_vowifi.js": "47aebb5b", "lan_wifi.js": "c3438f5e", "power_system.js": "fdd6be96", "sms_comm.js": "0fc00b7e", "voice_pcm.js": "340a7634", "vpn.js": "0ecbd63a"};
 
 const TAB_MODULES = {
   overview: [],
@@ -182,6 +182,7 @@ const ACTION_MODULE_MAP = {
   sendVowifiUssd: 'esim_vowifi.js',
   checkVowifiEntitlement: 'esim_vowifi.js',
   controlVowifiCall: 'esim_vowifi.js',
+  toggleVowifiAudio: 'esim_vowifi.js',
   runVowifiSimCheck: 'esim_vowifi.js',
   runVowifiProbe: 'esim_vowifi.js',
   sendVowifiSms: 'esim_vowifi.js',
@@ -953,6 +954,7 @@ async function doLogin() {
 
 async function doLogout() {
   if (!confirm('确定退出当前登录状态？')) return;
+  window.stopVowifiAudio?.();
   return withBusy(null, async () => {
     const res = await fetchJson('/api/logout', { method: 'POST' }, { skipAuthHandling: true, timeout: 10000 });
     if (!res?.ok && res?.status !== 401) {

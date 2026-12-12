@@ -37,7 +37,7 @@ ROOT = HERE.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from standalone.runtime_files import runtime_files
+from standalone.runtime_files import IMS_BINARY, IMS_UNIT, runtime_files
 
 RUNTIME_DIR = HERE / "device-runtime"
 BUNDLES_DIR = ROOT / "device-backups" / "offline-bundles"
@@ -164,6 +164,24 @@ def build_stage_tar(extra_vpn_dir: Path, power_conf_override: bool, personal_bac
                 add_item(raw, "/" + name, 0o600)
 
     return buf.getvalue(), manifest
+
+
+def install_stage_files():
+    """Handle the executable/unit before changing files needed by a legacy daemon."""
+    return f"""
+work=$(mktemp -d /tmp/u30air-vowifi.XXXXXX)
+trap 'rm -rf -- "$work"; rm -f /tmp/u30air-stage2.tar.gz' EXIT
+tar -xzf /tmp/u30air-stage2.tar.gz -C "$work" --no-same-owner {IMS_BINARY[1:]} {IMS_UNIT[1:]}
+python3 - "$work{IMS_BINARY}" "$work{IMS_UNIT}" <<'U30_VOWIFI'
+{(HERE / 'vowifi_install.py').read_text(encoding='utf-8')}
+U30_VOWIFI
+mkdir -p /opt/u30air-webui /etc/mu300/vpn/profiles /etc/mu300/vpn/subscriptions
+chmod 0700 /etc/mu300/vpn
+tar -xzf /tmp/u30air-stage2.tar.gz -C / --no-same-owner --exclude={IMS_BINARY[1:]} --exclude={IMS_UNIT[1:]}
+rm -rf -- "$work"
+rm -f /tmp/u30air-stage2.tar.gz
+trap - EXIT
+"""
 
 
 def connect_target(host: str, port: int, user: str, password: str) -> paramiko.SSHClient:
@@ -328,10 +346,7 @@ if [ "$actual" != "{stage_sha}" ]; then
     echo "Stage2 archive SHA256 mismatch!" >&2
     exit 1
 fi
-mkdir -p /opt/u30air-webui /etc/mu300/vpn/profiles /etc/mu300/vpn/subscriptions
-chmod 0700 /etc/mu300/vpn
-tar -xzf /tmp/u30air-stage2.tar.gz -C / --no-same-owner
-rm -f /tmp/u30air-stage2.tar.gz
+{install_stage_files()}
 
 chown -R root:root /opt/u30air-webui /mnt/mu300-disk/extra/vpn
 [ -f /etc/mu300/dhcp-hosts.conf ] || touch /etc/mu300/dhcp-hosts.conf
@@ -376,12 +391,16 @@ if [ -x /opt/mu300/bin/mu300-sim-boot-prep ]; then /opt/mu300/bin/mu300-sim-boot
 systemctl enable u30air-webui.service mu300-power.service >/dev/null
 systemctl restart mu300-power.service
 systemctl restart u30air-webui.service
-systemctl try-restart mu300-vowifi.service
 
 if [ "{args.mode}" != "clean" ] && [ -f /etc/mu300/vpn.conf ]; then
     python3 -c "import sys; sys.path.insert(0, '/opt/u30air-webui'); import server; server.build_merged_vpn_config()" 2>/dev/null || true
-    systemctl enable --now mu300-vpn.service 2>/dev/null || true
-    systemctl restart mu300-vpn.service 2>/dev/null || true
+    if systemctl is-active --quiet mu300-vowifi.service; then
+        systemctl enable mu300-vpn.service 2>/dev/null || true
+        echo "VoWiFi 正在运行，已推迟 VPN 重启。导入的配置将在下次 VPN 启动时生效。"
+    else
+        systemctl enable --now mu300-vpn.service 2>/dev/null || true
+        systemctl restart mu300-vpn.service 2>/dev/null || true
+    fi
 fi
 
 # Verify WebUI HTTP 200 on 127.0.0.1:8080
@@ -401,7 +420,7 @@ if not ok:
 print("WEBUI_HEALTH=200_OK")
 PY
 """
-        res = run_sudo(ssh, apply_cmd, password, timeout=180)
+        res = run_sudo(ssh, apply_cmd, password, timeout=420)
         print(res.strip())
         print(f"\n[SUCCESS] U30 Air ({args.host}) 满血独立维护版注入完成！")
         print(f"  -> 管理面板地址: http://{args.host}:8080/")

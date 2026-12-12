@@ -455,8 +455,8 @@ def validate_and_save_config(patch: dict) -> dict:
 
     if "call_mode" in data:
         cm = str(data["call_mode"] or "reject").strip().lower()
-        if cm not in ("reject", "otp_window", "auto_answer"):
-            raise ValueError("来电处理模式仅支持 reject / otp_window / auto_answer")
+        if cm not in ("reject", "otp_window", "auto_answer", "manual"):
+            raise ValueError("来电处理模式仅支持 reject / otp_window / auto_answer / manual")
         cur["call_mode"] = cm
         cur["reject_calls"] = cm == "reject"
     elif "reject_calls" in data:
@@ -679,9 +679,9 @@ def send_ctl_command(payload: dict, timeout: float = 12.0) -> dict:
 def _require_ims_go_running():
     st = _load_json(STATUS_FILE, {})
     if not st or not _daemon_alive(st):
-        return {"ok": 0, "error": "VoWiFi 守护进程尚未启动，请先切换到 ims-go 引擎并启动隧道"}
+        return {"ok": 0, "error": "VoWiFi 守护进程尚未启动，请先启动通话服务"}
     if str(st.get("engine") or "python").strip().lower() != "ims-go":
-        return {"ok": 0, "error": "该功能需将 VoWiFi 底层引擎切换为 ims-go 并重启隧道后使用"}
+        return {"ok": 0, "error": "当前通信服务版本不支持此功能，请检查部署状态"}
     return None
 
 
@@ -699,23 +699,22 @@ def check_entitlement() -> dict:
     return send_ctl_command({"cmd": "entitlement"}, timeout=35.0)
 
 
-def control_call(action: str, to: str = "", digits: str = "") -> dict:
+def control_call(action: str, to: str = "", digits: str = "", call_id: str = "") -> dict:
     err = _require_ims_go_running()
     if err:
         return err
     return send_ctl_command(
-        {"cmd": "call", "action": str(action or ""), "to": str(to or ""), "digits": str(digits or "")},
+        {"cmd": "call", "action": str(action or ""), "to": str(to or ""), "digits": str(digits or ""), "call_id": call_id},
         timeout=25.0,
     )
 
 
 def arm_voice_otp(seconds: int = 300) -> dict:
-    cfg = load_config()
-    if str(cfg.get("engine") or "python").strip().lower() == "ims-go":
-        return {"ok": 0, "error": "按需语音接听录音由 Python 轻量引擎提供，当前为 ims-go 模式"}
     st = _load_json(STATUS_FILE, {})
     if not st or not _daemon_alive(st):
         return {"ok": 0, "error": "VoWiFi 守护进程尚未运行，请先启动 VoWiFi 隧道"}
+    if st.get("engine") == "ims-go" and "voice_record" not in (st.get("capabilities") or []):
+        return {"ok": 0, "error": "当前版本不支持接听录音，请更新通信服务"}
     sec = max(30, min(1800, int(seconds or 300)))
     return send_ctl_command({"cmd": "arm_voice_otp", "seconds": sec}, timeout=8.0)
 
@@ -2114,6 +2113,7 @@ def main():
     p_call.add_argument("--action", required=True, choices=["dial", "answer", "reject", "hangup", "dtmf"])
     p_call.add_argument("--to", default="")
     p_call.add_argument("--digits", default="")
+    p_call.add_argument("--call-id", default="", help="接听、拒接、挂断和按键必须指定当前 call_id")
 
     p_varm = sub.add_parser("voice-arm", help="开启临时语音验证码接听录音窗口")
     p_varm.add_argument("--seconds", type=int, default=300)
@@ -2199,7 +2199,7 @@ def main():
         _print_redacted(check_entitlement())
         return
     if args.cmd == "call":
-        _print_redacted(control_call(args.action, to=args.to, digits=args.digits))
+        _print_redacted(control_call(args.action, to=args.to, digits=args.digits, call_id=args.call_id))
         return
     if args.cmd == "voice-arm":
         _print_redacted(arm_voice_otp(args.seconds))
@@ -2211,6 +2211,12 @@ def main():
         print(json.dumps(test_gemini_config(), ensure_ascii=False))
         return
     if args.cmd == "daemon":
+        # Old service files can still invoke this entry point after an upgrade.
+        # Transfer ownership to the bundled daemon; never run a second IMS client.
+        info = get_ims_go_info()
+        if "call_id" in (info.get("features") or []):
+            program = os.environ.get("MU300_IMS_GO_BIN", IMS_GO_BIN)
+            os.execv(program, [program, "run"])
         if load_config().get("engine") == "ims-go":
             sys.exit(run_ims_go_daemon())
         daemon = VowifiDaemon()

@@ -212,3 +212,11 @@ python scripts/check.py
 
 - 本项目采用 **[MIT License](./LICENSE)** 开源。
 - 衷心感谢 [`dikeckaan/mu300-linux`](https://github.com/dikeckaan/mu300-linux)（MIT License）奠定的 ZTE U30 Air Linux 引导与硬件抽象基础，[`MetaCubeX/mihomo`](https://github.com/MetaCubeX/mihomo)（GPL-3.0）提供的强大代理内核，以及 [`estkme-group/lpac`](https://github.com/estkme-group/lpac) 提供的轻量 eUICC LPA 工具支持。完整声明见 [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md)。
+
+## Wi-Fi Calling 通信服务
+
+系统直接启动随包提供的 Go 程序。短信、外拨、接听、录音使用同一份注册，无需切换引擎。旧配置保留，更新后请核对卡槽、运营商和来电策略。手动接听与录音互斥。只有开启转写并配置密钥后，自动录音才会发送至所配置的转写服务。音频保存在内存中，重启丢失。
+
+网页通话需要浏览器信任的 HTTPS 或通过 SSH 转发到本机回环地址。接通后点击“连接麦克风和扬声器”。断开音频不会结束电话，请单独挂断。网络状态不明时先查询短信结果，避免重复发送。升级前结束通话并关闭临时接听窗口。
+
+[通信服务源码、离线构建与许可](optional/mu300-ims-go/README.md) · [组件依赖清单](standalone/offline-deps/go/README.md)

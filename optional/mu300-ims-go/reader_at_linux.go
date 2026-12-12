@@ -23,9 +23,9 @@ import (
 )
 
 var (
-	reCCHO       = regexp.MustCompile(`\+CCHO:\s*(\d+)`)
-	reCCHOLine   = regexp.MustCompile(`(?m)^([1-9]\d*)\s*$`)
-	reCGLA       = regexp.MustCompile(`\+CGLA:\s*\d+\s*,\s*"?([0-9A-Fa-f]+)"?`)
+	reCCHO        = regexp.MustCompile(`\+CCHO:\s*(\d+)`)
+	reCCHOLine    = regexp.MustCompile(`(?m)^([1-9]\d*)\s*$`)
+	reCGLA        = regexp.MustCompile(`\+CGLA:\s*\d+\s*,\s*"?([0-9A-Fa-f]+)"?`)
 	reCRSM        = regexp.MustCompile(`\+CRSM:\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*"?([0-9A-Fa-f]*)"?)?`)
 	reCGSN        = regexp.MustCompile(`(?:^|[^0-9])([0-9]{14,16})(?:[^0-9]|$)`)
 	euiccLockFile = "/run/mu300/euicc.lock"
@@ -36,11 +36,12 @@ var (
 // It acquires locks strictly per short command and releases immediately so
 // SIM 1 WAN traffic and on-demand euicc actions never collide or deadlock.
 type atFifoReader struct {
-	slot      int
-	atDir     string
-	cmdFIFO   string
-	atLockDir string
-	seqMu     sync.Mutex
+	expectedICCID string
+	slot          int
+	atDir         string
+	cmdFIFO       string
+	atLockDir     string
+	seqMu         sync.Mutex
 }
 
 var _ simcard.Reader = (*atFifoReader)(nil)
@@ -663,6 +664,14 @@ func (r *atFifoReader) Authenticate3G(ctx context.Context, req simcard.Authentic
 	}
 	var payload []byte
 	err := r.withLocks(ctx, false, func() error {
+		// Bind AKA to the same card as the selected policy. A profile may
+		// change between IMS registration and a later network challenge.
+		if r.expectedICCID != "" {
+			data, sw1, _, err := r.crsmLocked(ctx, 176, 0x2FE2, 0, 0, 10, "")
+			if err != nil || sw1 != 0x90 || !matchesICCID(r.expectedICCID, data) {
+				return errors.New("无法确认当前 SIM 与会话一致，已停止本次认证")
+			}
+		}
 		ch, err := r.openChannelLocked(ctx, req.AID)
 		if err != nil {
 			return err

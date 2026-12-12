@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -21,14 +23,13 @@ import (
 	imssession "github.com/damonto/ims-go/ims/session"
 	"github.com/damonto/ims-go/ims/sip"
 	"github.com/damonto/ims-go/ims/sms"
-	imsvoice "github.com/damonto/ims-go/ims/voice"
-	"github.com/damonto/ims-go/swu/tunnel"
 	"github.com/damonto/ims-go/wfcsetup"
 	ts43 "github.com/damonto/ts43-go"
 	usim "github.com/damonto/wwan-go/sim"
 )
 
 type RuntimeConfig struct {
+	VoiceConfig
 	Engine            string `json:"engine"`
 	Enabled           bool   `json:"enabled"`
 	Slot              int    `json:"slot"`
@@ -94,9 +95,12 @@ var stateLabels = map[string]string{
 }
 
 type DaemonManager struct {
-	opts      RunOptions
-	cfg       RuntimeConfig
-	startedAt string
+	startup    *startupSettings
+	statusMu   sync.Mutex
+	voiceUntil int64
+	opts       RunOptions
+	cfg        RuntimeConfig
+	startedAt  string
 
 	mu          sync.Mutex
 	state       string
@@ -122,43 +126,10 @@ type DaemonManager struct {
 	ussdMu      sync.Mutex
 	ussdSession *ims.USSDSession
 
-	callMu      sync.Mutex
-	currentCall *imsvoice.Call
-}
+	smsMu  sync.Mutex
+	smsOps map[string]*smsOperation
 
-func loadRuntimeConfig(path string) (RuntimeConfig, error) {
-	cfg := RuntimeConfig{
-		Engine:       "ims-go",
-		Slot:         2,
-		Preset:       "vodafone_nl",
-		RouteMode:    "auto",
-		APN:          "ims",
-		EPDGPort:     500,
-		ForceNATT:    true,
-		IPFamily:     "ipv4",
-		SIPTransport: "tcp",
-		NATKeepalive: 25,
-		RegExpires:   3600,
-		RejectCalls:  true,
-		RejectCode:   486,
-		PushSMS:      true,
-		PushCalls:    true,
-		SOCKS5Port:   1080,
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return cfg, err
-	}
-	if err := json.Unmarshal(raw, &cfg); err != nil {
-		return cfg, err
-	}
-	if cfg.Slot != 1 && cfg.Slot != 2 {
-		cfg.Slot = 2
-	}
-	if cfg.RejectCode < 400 || cfg.RejectCode > 699 {
-		cfg.RejectCode = 486
-	}
-	return cfg, nil
+	call *managedCall
 }
 
 func loadCarrierConfigs(carrierDir string) (*ims.CarrierProfiles, *ts43.WFCConfigs, bool, bool) {
@@ -185,61 +156,6 @@ func loadCarrierConfigs(carrierDir string) (*ims.CarrierProfiles, *ts43.WFCConfi
 	return profiles, wfc, hasIMS, hasWFC
 }
 
-func newDaemonManager(opts RunOptions) (*DaemonManager, error) {
-	cfg, err := loadRuntimeConfig(opts.ConfigPath)
-	if err != nil && !os.IsNotExist(err) {
-		return nil, err
-	}
-	if opts.EPDGHost != "" {
-		cfg.EPDGHost = opts.EPDGHost
-	}
-	if opts.IMSDomain != "" {
-		cfg.IMSDomain = opts.IMSDomain
-	}
-	if opts.APN != "" {
-		cfg.APN = opts.APN
-	}
-	if opts.SIPTransport != "" {
-		cfg.SIPTransport = opts.SIPTransport
-	}
-	if opts.EPDGPort > 0 {
-		cfg.EPDGPort = opts.EPDGPort
-	}
-	if opts.RegExpires > 0 {
-		cfg.RegExpires = opts.RegExpires
-	}
-	if opts.NATKeepalive > 0 {
-		cfg.NATKeepalive = opts.NATKeepalive
-	}
-	if opts.SMSC != "" {
-		cfg.SMSC = opts.SMSC
-	}
-	carrierName := strings.TrimSpace(opts.CarrierName)
-	if carrierName == "" {
-		carrierName = cfg.Preset
-	}
-	rm := strings.ToLower(strings.TrimSpace(cfg.RouteMode))
-	if rm == "" || rm == "auto" {
-		if strings.TrimSpace(cfg.SOCKS5Host) != "" {
-			rm = "socks5"
-		} else {
-			rm = "default"
-		}
-	}
-	return &DaemonManager{
-		opts:      opts,
-		cfg:       cfg,
-		startedAt: time.Now().Format("2006-01-02 15:04:05"),
-		state:     "starting",
-		carrier:   carrierName,
-		routeMode: rm,
-		epdgHost:  cfg.EPDGHost,
-		epdgPort:  cfg.EPDGPort,
-		underlay:  newUnderlay(rm, cfg.SOCKS5Host, cfg.SOCKS5Port, cfg.SOCKS5User, cfg.SOCKS5Pass),
-		reregCh:   make(chan struct{}, 1),
-	}, nil
-}
-
 func (m *DaemonManager) statusSnapshot() StatusPayload {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -264,7 +180,7 @@ func (m *DaemonManager) statusSnapshot() StatusPayload {
 		StateLabel:   lbl,
 		Engine:       "ims-go",
 		Netstack:     "gvisor",
-		Capabilities: []string{"sms", "ussi", "ts43", "voice_signal"},
+		Capabilities: []string{"sms", "ussi", "ts43", "voice_signal", "voice_record", "call_id", "browser_audio"},
 		PID:          os.Getpid(),
 		StartedAt:    m.startedAt,
 		UpdatedAt:    time.Now().Format("2006-01-02 15:04:05"),
@@ -284,11 +200,15 @@ func (m *DaemonManager) statusSnapshot() StatusPayload {
 		LastError:    redactLog(m.lastError),
 		Events:       evCopy,
 		ActiveCall:   callCopy,
+		VoiceUntil:   m.voiceUntil,
+		VoiceActive:  m.call != nil && m.call.recording,
 		Entitlement:  entCopy,
 	}
 }
 
 func (m *DaemonManager) writeStatus() {
+	m.statusMu.Lock()
+	defer m.statusMu.Unlock()
 	_ = atomicWriteJSON(m.opts.StatusPath, m.statusSnapshot(), 0o600)
 }
 
@@ -356,19 +276,18 @@ func (m *DaemonManager) logEvent(level, msg string) {
 }
 
 func (m *DaemonManager) Run(ctx context.Context) error {
-	if err := os.MkdirAll(filepath.Dir(m.opts.PIDPath), 0o755); err == nil {
-		_ = atomicWriteFile(m.opts.PIDPath, []byte(fmt.Sprintf("%d\n", os.Getpid())), 0o644)
+	// Acquire the control endpoint before publishing our PID or touching the SIM.
+	stopCtl, err := m.startCtlSocket(ctx)
+	if err != nil {
+		return fmt.Errorf("无法独占通信服务控制通道: %w", err)
+	}
+	defer stopCtl()
+	if err = atomicWriteFile(m.opts.PIDPath, []byte(fmt.Sprintf("%d\n", os.Getpid())), 0600); err != nil {
+		return err
 	}
 	defer os.Remove(m.opts.PIDPath)
 
-	stopCtl, err := m.startCtlSocket(ctx)
-	if err != nil {
-		m.logEvent("warn", fmt.Sprintf("控制 Socket 初始化异常: %v", err))
-	} else {
-		defer stopCtl()
-	}
-
-	m.logEvent("info", fmt.Sprintf("已启用外置 ims-go 引擎 (gVisor netstack, SIM %d, 路由=%s)", m.cfg.Slot, m.routeMode))
+	m.logEvent("info", fmt.Sprintf("已启动 Wi-Fi Calling 服务 (SIM %d, 路由=%s)", m.cfg.Slot, m.routeMode))
 	defer func() {
 		m.setStopped()
 	}()
@@ -453,14 +372,17 @@ func (m *DaemonManager) resolveIMEI(ctx context.Context) string {
 	if s := strings.TrimSpace(m.opts.IMEI); len(s) >= 14 {
 		return s
 	}
-	reader := newATFIFOReader(m.cfg.Slot)
+	m.mu.Lock()
+	slot := m.cfg.Slot
+	m.mu.Unlock()
+	reader := newATFIFOReader(slot)
 	qCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	if imei, err := reader.ReadIMEI(qCtx); err == nil && imei != "" {
 		return imei
 	}
 	// Fallback from slot 1 if secondary slot AT returns empty IMEI
-	if m.cfg.Slot == 2 {
+	if slot == 2 {
 		r1 := newATFIFOReader(1)
 		if imei, err := r1.ReadIMEI(qCtx); err == nil && imei != "" {
 			return imei
@@ -470,25 +392,19 @@ func (m *DaemonManager) resolveIMEI(ctx context.Context) string {
 }
 
 func (m *DaemonManager) buildIMSConfig(imei string, profiles *ims.CarrierProfiles, wfc *ts43.WFCConfigs, hasIMS bool) *ims.Config {
-	apn := strings.TrimSpace(m.cfg.APN)
-	if apn == "" {
-		apn = "ims"
-	}
-	port := m.cfg.EPDGPort
-	if port <= 0 || port > 65535 {
-		port = tunnel.DefaultIKEPort
-	}
-	transport := strings.ToLower(strings.TrimSpace(m.cfg.SIPTransport))
+	m.mu.Lock()
+	cfg, underlay := m.cfg, m.underlay
+	m.mu.Unlock()
+	transport := strings.ToLower(strings.TrimSpace(cfg.SIPTransport))
 	if transport != "udp" && transport != "tcp" {
 		transport = "tcp"
 	}
-	natKA := time.Duration(max(5, m.cfg.NATKeepalive)) * time.Second
-	regExp := time.Duration(max(120, m.cfg.RegExpires)) * time.Second
+	regExp := time.Duration(max(120, cfg.RegExpires)) * time.Second
 
 	svc := ims.ServiceConfig{
 		Transport:       transport,
-		HomeDomain:      strings.TrimSpace(m.cfg.IMSDomain),
-		ServiceCenter:   strings.TrimSpace(m.cfg.SMSC),
+		HomeDomain:      strings.TrimSpace(cfg.IMSDomain),
+		ServiceCenter:   strings.TrimSpace(cfg.SMSC),
 		RegisterExpires: regExp,
 	}
 	if !hasIMS {
@@ -497,7 +413,7 @@ func (m *DaemonManager) buildIMSConfig(imei string, profiles *ims.CarrierProfile
 		svc.IPSecModes = []string{"trans"}
 	}
 
-	epdgHost := strings.TrimSpace(m.cfg.EPDGHost)
+	epdgHost := strings.TrimSpace(cfg.EPDGHost)
 	if epdgHost != "" && !strings.Contains(epdgHost, ":") {
 		svc.IMEI = imei
 	}
@@ -512,12 +428,8 @@ func (m *DaemonManager) buildIMSConfig(imei string, profiles *ims.CarrierProfile
 		},
 		Access: ims.VoWiFi(ims.VoWiFiConfig{
 			EPDG:     epdgHost,
-			Underlay: m.underlay,
-			Tunnel: tunnel.Config{
-				APN:                  apn,
-				InitialPort:          port,
-				NATKeepaliveInterval: natKA,
-			},
+			Underlay: underlay,
+			Tunnel:   cfg.tunnelConfig(hasIMS),
 		}),
 		IMS: svc,
 	}
@@ -531,16 +443,10 @@ func (m *DaemonManager) runSingleSession(ctx context.Context) error {
 
 	profiles, wfc, hasIMS, _ := loadCarrierConfigs(m.opts.CarrierDir)
 	reader := newATFIFOReader(m.cfg.Slot)
-	cfg := m.buildIMSConfig(imei, profiles, wfc, hasIMS)
-
-	// Read ICCID once for status masking and local message correlation
-	if simCard, cerr := usim.New(ctx, reader, cfg.Logger); cerr == nil {
-		masked := maskICCID(simCard.ICCID())
-		m.mu.Lock()
-		m.iccidMasked = masked
-		m.mu.Unlock()
-		_ = simCard.Close()
+	if err := m.prepareSessionConfig(ctx, reader); err != nil {
+		return err
 	}
+	cfg := m.buildIMSConfig(imei, profiles, wfc, hasIMS)
 
 	client, err := ims.New(reader, cfg)
 	if err != nil {
@@ -805,133 +711,6 @@ func (m *DaemonManager) handleInboundSMS(s ims.SMS) {
 	}
 }
 
-func (m *DaemonManager) handleInboundCall(ctx context.Context, ic ims.IncomingCall) {
-	caller := strings.TrimSpace(ic.FromNumber)
-	if caller == "" {
-		caller = strings.TrimSpace(ic.From)
-	}
-	if caller == "" {
-		caller = "未知来电"
-	}
-	ts := ic.ReceivedAt
-	if ts.IsZero() {
-		ts = time.Now()
-	}
-	tsStr := ts.Local().Format("2006-01-02 15:04:05")
-
-	m.mu.Lock()
-	iccidM := m.iccidMasked
-	slot := m.cfg.Slot
-	rejectCalls := m.cfg.RejectCalls
-	rejectCode := m.cfg.RejectCode
-	pushCalls := m.cfg.PushCalls
-	m.mu.Unlock()
-
-	if rejectCalls && ic.Call != nil {
-		rejCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
-		_ = ic.Call.Reject(rejCtx, rejectCode, "Busy Here")
-		cancel()
-
-		_ = appendMessage(m.opts.MessagesPath, MessageRecord{
-			Direction:      "inbound",
-			Kind:           "call",
-			Slot:           slot,
-			ICCIDMasked:    iccidM,
-			Channel:        "vowifi",
-			Unread:         true,
-			DeliveryStatus: "delivered",
-			Peer:           caller,
-			Text:           fmt.Sprintf("VoWiFi 来电已按策略回绝 (%d)", rejectCode),
-			Time:           tsStr,
-		})
-		m.logEvent("info", fmt.Sprintf("收到 VoWiFi 来电 %s，已返回 %d 拒接", maskedPeer(caller), rejectCode))
-		if pushCalls {
-			_ = appendEventJSONL(m.opts.EventsPath, PushEventRecord{
-				Category:    "call",
-				Title:       fmt.Sprintf("[SIM %d VoWiFi 来电提醒] %s", slot, caller),
-				Body:        fmt.Sprintf("来电号码: %s\n处理状态: 已自动拒接 (%d)\n时间: %s", caller, rejectCode, tsStr),
-				Slot:        slot,
-				ICCIDMasked: iccidM,
-				Caller:      caller,
-			})
-		}
-		return
-	}
-
-	callID := ""
-	if ic.Call != nil {
-		callID = ic.Call.ID()
-	}
-	m.callMu.Lock()
-	m.currentCall = ic.Call
-	m.callMu.Unlock()
-
-	m.mu.Lock()
-	m.activeCall = &CallSnapshot{
-		CallID:    callID,
-		From:      caller,
-		Direction: "incoming",
-		State:     string(imsvoice.CallStateRinging),
-		StartedAt: tsStr,
-	}
-	m.mu.Unlock()
-
-	_ = appendMessage(m.opts.MessagesPath, MessageRecord{
-		Direction:      "inbound",
-		Kind:           "call",
-		Slot:           slot,
-		ICCIDMasked:    iccidM,
-		Channel:        "vowifi",
-		Unread:         true,
-		DeliveryStatus: "delivered",
-		Peer:           caller,
-		Text:           "VoWiFi 来电振铃中（可在 WebUI 接听或挂断）",
-		Time:           tsStr,
-	})
-	m.logEvent("info", fmt.Sprintf("收到 VoWiFi 来电 %s（振铃等待信令操作）", maskedPeer(caller)))
-	if pushCalls {
-		_ = appendEventJSONL(m.opts.EventsPath, PushEventRecord{
-			Category:    "call",
-			Title:       fmt.Sprintf("[SIM %d VoWiFi 来电振铃] %s", slot, caller),
-			Body:        fmt.Sprintf("来电号码: %s\n处理状态: 振铃待接听\n时间: %s", caller, tsStr),
-			Slot:        slot,
-			ICCIDMasked: iccidM,
-			Caller:      caller,
-		})
-	}
-}
-
-func (m *DaemonManager) handleCallEvent(ce ims.CallEvent) {
-	m.mu.Lock()
-	if m.activeCall != nil && (m.activeCall.CallID == "" || m.activeCall.CallID == ce.CallID) {
-		m.activeCall.State = string(ce.State)
-		if ce.State == imsvoice.CallStateEnded || ce.State == imsvoice.CallStateFailed {
-			m.activeCall = nil
-		}
-	}
-	m.mu.Unlock()
-	if ce.State == imsvoice.CallStateEnded || ce.State == imsvoice.CallStateFailed {
-		m.callMu.Lock()
-		if m.currentCall == ce.Call {
-			m.currentCall = nil
-		}
-		m.callMu.Unlock()
-	}
-	m.writeStatus()
-}
-
-func (m *DaemonManager) hangupActiveCall(ctx context.Context) {
-	m.callMu.Lock()
-	c := m.currentCall
-	m.currentCall = nil
-	m.callMu.Unlock()
-	if c != nil {
-		hCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-		_ = c.Hangup(hCtx)
-		cancel()
-	}
-}
-
 func (m *DaemonManager) recordEntitlementResult(res wfcsetup.Result, detail string) {
 	snap := EntitlementSnapshot{
 		Scheme:    string(res.Scheme),
@@ -959,6 +738,66 @@ func (m *DaemonManager) recordEntitlementResult(res wfcsetup.Result, detail stri
 }
 
 // Control handlers
+
+type smsOperation struct {
+	fingerprint [32]byte
+	expires     time.Time
+	result      map[string]any
+}
+
+var smsOperationID = regexp.MustCompile("^[a-zA-Z0-9_-]{8,80}$")
+
+func smsUnknown(reason string) map[string]any {
+	return map[string]any{"ok": 0, "pending": true, "delivery_status": "unknown", "error": reason}
+}
+
+// Keep only a fingerprint and the redacted response. Never send on a status request.
+func (m *DaemonManager) smsOnce(id, to, text string, queryOnly bool, send func(string, string) map[string]any) map[string]any {
+	if id == "" && !queryOnly {
+		return send(to, text)
+	}
+	if !smsOperationID.MatchString(id) {
+		return map[string]any{"ok": 0, "error": "短信操作编号无效"}
+	}
+	fp := sha256.Sum256([]byte(to + "\x00" + text))
+	now := time.Now()
+	m.smsMu.Lock()
+	for key, op := range m.smsOps {
+		if !op.expires.IsZero() && now.After(op.expires) {
+			delete(m.smsOps, key)
+		}
+	}
+	if op := m.smsOps[id]; op != nil {
+		defer m.smsMu.Unlock()
+		if op.fingerprint != fp {
+			return map[string]any{"ok": 0, "error": "短信操作编号与内容不匹配"}
+		}
+		if op.result == nil {
+			return smsUnknown("正在提交短信，请稍后查询")
+		}
+		return maps.Clone(op.result)
+	}
+	if queryOnly {
+		m.smsMu.Unlock()
+		return smsUnknown("已无本次短信的提交记录，请核对收件方，勿重复发送")
+	}
+	if len(m.smsOps) >= 256 {
+		m.smsMu.Unlock()
+		return map[string]any{"ok": 0, "error": "短信操作过多，请稍后重试"}
+	}
+	if m.smsOps == nil {
+		m.smsOps = make(map[string]*smsOperation)
+	}
+	op := &smsOperation{fingerprint: fp}
+	m.smsOps[id] = op
+	m.smsMu.Unlock()
+
+	result := send(to, text)
+	m.smsMu.Lock()
+	op.result, op.expires = maps.Clone(result), time.Now().Add(10*time.Minute)
+	m.smsMu.Unlock()
+	return result
+}
 
 func (m *DaemonManager) handleSendSMS(to, text string) map[string]any {
 	m.mu.Lock()
@@ -998,6 +837,16 @@ func (m *DaemonManager) finishSendSMS(ctx context.Context, rec MessageRecord, su
 	}
 	if err != nil {
 		// 只回传协议错误码，网关的原因短语可能回显号码或正文。
+		var timeout interface{ Timeout() bool }
+		var partial *sms.PartialSubmissionError
+		var sipErr *sip.ResponseError
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+			(errors.As(err, &timeout) && timeout.Timeout()) || errors.As(err, &partial) ||
+			(errors.As(err, &sipErr) && (sipErr.StatusCode == 408 || sipErr.StatusCode == 504)) {
+			rec.DeliveryStatus, rec.Error = "unknown", "短信可能已部分或全部提交，请核对收件方，勿重复发送"
+			_ = appendMessage(m.opts.MessagesPath, rec)
+			return smsUnknown(rec.Error)
+		}
 		if resp, ok := errors.AsType[*sip.ResponseError](err); ok {
 			return fail(fmt.Sprintf("短信提交失败 (SIP %d)", resp.StatusCode))
 		}
@@ -1010,12 +859,18 @@ func (m *DaemonManager) finishSendSMS(ctx context.Context, rec MessageRecord, su
 	// 同一段可以先收到 RP-ACK 再收到送达报告。按段去重，等待窗口内失败优先。
 	count := max(1, sub.SegmentCount)
 	acked := make(map[int]bool, count)
+	delivered := make(map[int]bool, count)
 waitLoop:
 	for {
 		select {
 		case upd, ok := <-sub.Updates:
 			if !ok {
 				break waitLoop
+			}
+			if upd.SegmentIndex < 0 || upd.SegmentIndex >= count ||
+				(upd.SegmentCount != 0 && upd.SegmentCount != count) ||
+				(sub.ID != "" && upd.SubmissionID != "" && sub.ID != upd.SubmissionID) {
+				continue
 			}
 			switch upd.State {
 			case ims.SMSRejectedBySMSC:
@@ -1024,8 +879,9 @@ waitLoop:
 				return fail("短信送达失败")
 			// SMSDeliveryCompleted 也可能表示转发未确认，不能单独视为送达。
 			case ims.SMSAcceptedBySMSC, ims.SMSDelivered:
-				if upd.SegmentIndex >= 0 && upd.SegmentIndex < count {
-					acked[upd.SegmentIndex] = true
+				acked[upd.SegmentIndex] = true
+				if upd.State == ims.SMSDelivered {
+					delivered[upd.SegmentIndex] = true
 				}
 			}
 		case <-ctx.Done():
@@ -1042,9 +898,13 @@ waitLoop:
 		rec.DeliveryStatus = "ack"
 		stLbl = "短信中心已确认"
 	}
+	// Keep the legacy ACK status. A delivery report must cover every distinct segment.
+	rec.Parts, rec.DeliveredParts = sub.SegmentCount, len(delivered)
+	rec.DeliveryConfirmed = rec.Parts > 0 && rec.Parts == rec.DeliveredParts
 	_ = appendMessage(m.opts.MessagesPath, rec)
 	return map[string]any{
-		"ok":              1,
+		"ok":    1,
+		"parts": rec.Parts, "delivered_parts": rec.DeliveredParts, "delivery_confirmed": rec.DeliveryConfirmed,
 		"delivery_status": rec.DeliveryStatus,
 		"msg":             fmt.Sprintf("已通过 ims-go 发送短信至 %s（%d 段 · %s）", maskedPeer(rec.Peer), count, stLbl),
 	}
@@ -1136,7 +996,10 @@ func (m *DaemonManager) handleEntitlement() map[string]any {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	reader := newATFIFOReader(m.cfg.Slot)
+	m.mu.Lock()
+	slot := m.cfg.Slot
+	m.mu.Unlock()
+	reader := newATFIFOReader(slot)
 	logger := imsLogger()
 	card, err := usim.New(ctx, reader, logger)
 	if err != nil {
@@ -1144,11 +1007,16 @@ func (m *DaemonManager) handleEntitlement() map[string]any {
 	}
 	defer card.Close()
 
+	reader.expectedICCID = card.ICCID()
+	cfg, _, err := m.startup.resolve(cardIdentity(card), m.opts)
+	if err != nil {
+		return map[string]any{"ok": 0, "error": err.Error()}
+	}
 	imei := m.resolveIMEI(ctx)
 	httpClient := &http.Client{
 		Transport: &http.Transport{
 			Proxy:       nil,
-			DialContext: m.underlay.DialContext,
+			DialContext: sessionUnderlay(cfg).DialContext,
 		},
 		Timeout: 25 * time.Second,
 	}
@@ -1204,105 +1072,6 @@ func actionName(a wfcsetup.Action) string {
 		return "disable_wfc"
 	default:
 		return "none"
-	}
-}
-
-func (m *DaemonManager) handleCallControl(action, to, digits string) map[string]any {
-	action = strings.ToLower(strings.TrimSpace(action))
-	m.mu.Lock()
-	client := m.client
-	registered := m.registered
-	m.mu.Unlock()
-	if client == nil || !registered {
-		return map[string]any{"ok": 0, "error": "当前 ims-go 尚未注册就绪，无法执行通话信令"}
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-
-	switch action {
-	case "dial":
-		target := strings.TrimSpace(to)
-		if target == "" {
-			return map[string]any{"ok": 0, "error": "请填写被叫号码"}
-		}
-		call, err := client.Voice().Dial(ctx, imsvoice.DialRequest{To: target})
-		if err != nil {
-			return map[string]any{"ok": 0, "error": err.Error()}
-		}
-		nowStr := time.Now().Format("2006-01-02 15:04:05")
-		m.callMu.Lock()
-		m.currentCall = call
-		m.callMu.Unlock()
-		m.mu.Lock()
-		m.activeCall = &CallSnapshot{
-			CallID:    call.ID(),
-			To:        target,
-			Direction: "outgoing",
-			State:     string(imsvoice.CallStateDialing),
-			StartedAt: nowStr,
-		}
-		m.mu.Unlock()
-		m.writeStatus()
-		return map[string]any{"ok": 1, "call_id": call.ID(), "msg": fmt.Sprintf("已通过 ims-go 发起通话信令至 %s", maskedPeer(target))}
-
-	case "answer":
-		m.callMu.Lock()
-		c := m.currentCall
-		m.callMu.Unlock()
-		if c == nil {
-			return map[string]any{"ok": 0, "error": "当前没有等待接听的来电"}
-		}
-		if err := c.Answer(ctx, imsvoice.MediaOffer{}); err != nil {
-			return map[string]any{"ok": 0, "error": err.Error()}
-		}
-		m.mu.Lock()
-		if m.activeCall != nil {
-			m.activeCall.State = string(imsvoice.CallStateActive)
-		}
-		m.mu.Unlock()
-		m.writeStatus()
-		return map[string]any{"ok": 1, "msg": "已接听 VoWiFi 通话（注：当前版本仅含信令通道，浏览器实时音频桥规划于 P3-2b）"}
-
-	case "reject", "hangup":
-		m.callMu.Lock()
-		c := m.currentCall
-		m.currentCall = nil
-		m.callMu.Unlock()
-		if c == nil {
-			m.mu.Lock()
-			m.activeCall = nil
-			m.mu.Unlock()
-			m.writeStatus()
-			return map[string]any{"ok": 1, "msg": "当前无活动通话"}
-		}
-		if err := c.Hangup(ctx); err != nil {
-			return map[string]any{"ok": 0, "error": err.Error()}
-		}
-		m.mu.Lock()
-		m.activeCall = nil
-		m.mu.Unlock()
-		m.writeStatus()
-		return map[string]any{"ok": 1, "msg": "已挂断/拒接 VoWiFi 通话"}
-
-	case "dtmf":
-		d := strings.TrimSpace(digits)
-		if d == "" {
-			return map[string]any{"ok": 0, "error": "请填写要发送的 DTMF 按键（如 1#）"}
-		}
-		m.callMu.Lock()
-		c := m.currentCall
-		m.callMu.Unlock()
-		if c == nil {
-			return map[string]any{"ok": 0, "error": "当前无活动通话，无法发送 DTMF"}
-		}
-		if err := c.SendDTMF(ctx, imsvoice.DTMFRequest{Digits: d}); err != nil {
-			return map[string]any{"ok": 0, "error": err.Error()}
-		}
-		return map[string]any{"ok": 1, "msg": fmt.Sprintf("已发送 DTMF 按键: %s", d)}
-
-	default:
-		return map[string]any{"ok": 0, "error": fmt.Sprintf("不支持的通话操作: %s", action)}
 	}
 }
 

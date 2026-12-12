@@ -35,11 +35,12 @@ var directDNSServers = []string{
 }
 
 type u30Underlay struct {
-	routeMode  string // default | auto | direct | socks5
-	socks5Host string
-	socks5Port int
-	socks5User string
-	socks5Pass string
+	epdgNetwork string // "ip4" / "ip6" for DNS lookups, empty for dual stack
+	routeMode   string // default | auto | direct | socks5
+	socks5Host  string
+	socks5Port  int
+	socks5User  string
+	socks5Pass  string
 }
 
 func newUnderlay(routeMode, socks5Host string, socks5Port int, socks5User, socks5Pass string) *u30Underlay {
@@ -64,6 +65,9 @@ func (u *u30Underlay) LocalIP() netip.Addr {
 }
 
 func (u *u30Underlay) LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error) {
+	if network == "ip" && u.epdgNetwork != "" {
+		network = u.epdgNetwork
+	}
 	if ip, err := netip.ParseAddr(strings.TrimSpace(host)); err == nil {
 		return []netip.Addr{ip}, nil
 	}

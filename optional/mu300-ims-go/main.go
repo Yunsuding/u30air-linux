@@ -12,7 +12,7 @@ import (
 	"syscall"
 )
 
-const engineVersion = "0.1.0"
+const engineVersion = "0.2.0"
 
 func imsGoDepVersion() string {
 	bi, ok := debug.ReadBuildInfo()
@@ -35,7 +35,7 @@ func cmdVersion() int {
 		"go_version":     runtime.Version(),
 		"ims_go_version": imsGoDepVersion(),
 		"license":        "GPL-3.0",
-		"features":       []string{"vowifi_netstack", "sms", "ussi", "ts43", "voice_signal"},
+		"features":       []string{"vowifi_netstack", "sms", "ussi", "ts43", "voice_signal", "voice_record", "call_id", "browser_audio"},
 	}
 	raw, _ := json.Marshal(info)
 	fmt.Println(string(raw))
@@ -51,7 +51,7 @@ func cmdRun(args []string) int {
 	fs.StringVar(&opts.EventsPath, "events", "/run/mu300/vowifi-events.jsonl", "Path to vowifi-events.jsonl")
 	fs.StringVar(&opts.SockPath, "sock", "/run/mu300/vowifi-ctl.sock", "Path to control unix socket")
 	fs.StringVar(&opts.PIDPath, "pid", "/run/mu300/vowifi.pid", "Path to daemon PID file")
-	fs.StringVar(&opts.CarrierDir, "carrier-dir", "/etc/mu300/ims-go", "Directory with optional ims.json and wfc.json")
+	fs.StringVar(&opts.CarrierDir, "carrier-dir", envOr("MU300_IMS_GO_CARRIER_DIR", "/etc/mu300/ims-go"), "Directory with optional ims.json and wfc.json")
 	fs.StringVar(&opts.CarrierName, "carrier-name", "", "Resolved carrier display name")
 	fs.StringVar(&opts.EPDGHost, "epdg-host", "", "Resolved ePDG host override")
 	fs.StringVar(&opts.IMSDomain, "ims-domain", "", "Resolved IMS home domain override")

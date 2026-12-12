@@ -38,9 +38,9 @@ def load_env(env_path: Path = None) -> dict:
     return env
 
 
-def run_sudo(ssh: paramiko.SSHClient, password: str, cmd: str):
+def run_sudo(ssh: paramiko.SSHClient, password: str, cmd: str, timeout=60):
     full_cmd = f"sudo -S -p '' -- bash -lc {shlex.quote(cmd)}"
-    stdin, stdout, stderr = ssh.exec_command(full_cmd, timeout=60)
+    stdin, stdout, stderr = ssh.exec_command(full_cmd, timeout=timeout)
     stdin.write(password + "\n")
     stdin.flush()
     stdin.channel.shutdown_write()
@@ -95,7 +95,14 @@ def upload_tree(sftp: paramiko.SFTPClient, local_dir: Path, remote_dir: str):
 
 
 def deploy(target_host: str = None, check_only: bool = False, with_runtime: bool = False):
+    src_ims = RUNTIME_BASE / "opt-mu300/bin/mu300-ims-go"
+    src_vowifi_svc = RUNTIME_BASE / "systemd/mu300-vowifi.service"
+    installer = RUNTIME_BASE.parent / "vowifi_install.py"
+    for required in (installer, src_ims, src_vowifi_svc):
+        if not required.is_file():
+            raise FileNotFoundError(required)
     for py_file in (
+        installer,
         LOCAL_DIR / "server.py",
         *(LOCAL_DIR / "modules").glob("*.py"),
         LOCAL_DIR / "bin" / "mu300-mihomo",
@@ -131,8 +138,9 @@ def deploy(target_host: str = None, check_only: bool = False, with_runtime: bool
         if with_runtime:
             if not RUNTIME_BASE.is_dir():
                 raise RuntimeError("The standalone runtime is missing from this checkout")
-            from standalone.runtime_files import runtime_files
-            runtime_sync_list = runtime_files(RUNTIME_BASE)
+            from standalone.runtime_files import IMS_TARGETS, runtime_files
+            runtime_sync_list = [item for item in runtime_files(RUNTIME_BASE)
+                                 if item[1] not in (*IMS_TARGETS, "/opt/mu300/bin/mu300-vowifi")]
 
         stage_out = run_sudo(
             ssh,
@@ -157,15 +165,15 @@ def deploy(target_host: str = None, check_only: bool = False, with_runtime: bool
                 src_lpac = RUNTIME_BASE / "opt-mu300/bin/lpac"
                 src_vowifi = RUNTIME_BASE / "opt-mu300/bin/mu300-vowifi"
                 src_vowifi_lib = RUNTIME_BASE / "opt-mu300/lib/vowifi"
-                src_vowifi_svc = RUNTIME_BASE / "systemd/mu300-vowifi.service"
                 if src_euicc.exists():
                     upload_text_lf(sftp, src_euicc, f"{remote_tmp}/mu300-euicc")
                 if src_lpac.exists():
                     sftp.put(str(src_lpac), f"{remote_tmp}/lpac")
                 if src_vowifi.exists():
                     upload_text_lf(sftp, src_vowifi, f"{remote_tmp}/mu300-vowifi")
-                if src_vowifi_svc.exists():
-                    upload_text_lf(sftp, src_vowifi_svc, f"{remote_tmp}/mu300-vowifi.service")
+                sftp.put(str(src_ims), f"{remote_tmp}/mu300-ims-go")
+                upload_text_lf(sftp, src_vowifi_svc, f"{remote_tmp}/mu300-vowifi.service")
+                upload_text_lf(sftp, installer, f"{remote_tmp}/vowifi_install.py")
                 vowifi_lib_files = sorted(src_vowifi_lib.glob("*.py")) if src_vowifi_lib.exists() else []
                 if vowifi_lib_files:
                     sftp_mkdir_p(sftp, f"{remote_tmp}/vowifi_lib")
@@ -201,15 +209,19 @@ def deploy(target_host: str = None, check_only: bool = False, with_runtime: bool
                 rt_install_cmds = " && ".join(lines) + " && "
 
             print("[*] Running installer on device ...")
+            ims_install_cmd = (
+                f"python3 {remote_tmp}/vowifi_install.py {remote_tmp}/mu300-ims-go "
+                f"{remote_tmp}/mu300-vowifi.service && "
+            )
             euicc_install_cmd = (
                 f"mkdir -p /opt/mu300/bin /opt/mu300/lib/vowifi && "
                 f"if [ -f {remote_tmp}/mu300-euicc ]; then install -o root -g root -m 755 {remote_tmp}/mu300-euicc /opt/mu300/bin/mu300-euicc && ln -sf /opt/mu300/bin/mu300-euicc /usr/local/bin/mu300-euicc; fi && "
                 f"if [ -f {remote_tmp}/lpac ]; then install -o root -g root -m 755 {remote_tmp}/lpac /opt/mu300/bin/lpac; fi && "
                 f"if [ -d {remote_tmp}/vowifi_lib ]; then for vf in {remote_tmp}/vowifi_lib/*.py; do install -o root -g root -m 644 \"$vf\" \"/opt/mu300/lib/vowifi/$(basename \"$vf\")\"; done; fi && "
                 f"if [ -f {remote_tmp}/mu300-vowifi ]; then install -o root -g root -m 755 {remote_tmp}/mu300-vowifi /opt/mu300/bin/mu300-vowifi && ln -sf /opt/mu300/bin/mu300-vowifi /usr/local/bin/mu300-vowifi; fi && "
-                f"if [ -f {remote_tmp}/mu300-vowifi.service ]; then install -o root -g root -m 644 {remote_tmp}/mu300-vowifi.service /etc/systemd/system/mu300-vowifi.service; fi && "
             )
-            run_sudo(ssh, password, f"{rt_install_cmds}{euicc_install_cmd}bash {remote_tmp}/install.sh --all -y")
+            run_sudo(ssh, password, f"{ims_install_cmd}{rt_install_cmds}{euicc_install_cmd}"
+                                    f"bash {remote_tmp}/install.sh --all -y", timeout=420)
         finally:
             try:
                 run_sudo(ssh, password, f"rm -rf {shlex.quote(remote_tmp)}")

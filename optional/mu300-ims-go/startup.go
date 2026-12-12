@@ -1,0 +1,277 @@
+package main
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"maps"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/damonto/ims-go/swu/tunnel"
+	usim "github.com/damonto/wwan-go/sim"
+)
+
+func envOr(name, fallback string) string {
+	if value := os.Getenv(name); value != "" {
+		return value
+	}
+	return fallback
+}
+
+func defaultRuntimeConfig() RuntimeConfig {
+	return RuntimeConfig{
+		VoiceConfig: defaultVoiceConfig(),
+		Engine:      "ims-go", Slot: 2, Preset: "vodafone_nl", RouteMode: "auto",
+		APN: "ims", EPDGPort: 500, ForceNATT: true, IPFamily: "ipv4", DHGroup: 14,
+		IPSec3GPP: "auto", SIPTransport: "udp", DPDInterval: 120,
+		NATKeepalive: 25, RegExpires: 3600, SubscribeReg: true,
+		RejectCalls: true, RejectCode: 486, PushSMS: true, PushCalls: true, SOCKS5Port: 1080,
+	}
+}
+
+// One immutable snapshot per daemon start. Each session (including a retry
+// after replacing the SIM) starts from the global settings, not the last card.
+type startupSettings struct {
+	fields   map[string]json.RawMessage
+	policies map[string]json.RawMessage
+	profiles []carrierPreset
+}
+
+func readStartupSettings(path string) (*startupSettings, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	s := &startupSettings{
+		fields:   make(map[string]json.RawMessage),
+		profiles: loadPresets(envOr("MU300_VOWIFI_PROFILES_DIR", "/etc/mu300/vowifi-profiles.d")),
+	}
+	if err == nil {
+		if err = json.Unmarshal(raw, &s.fields); err != nil || s.fields == nil {
+			return nil, errors.New("VoWiFi 配置不是有效的 JSON 对象")
+		}
+		if data := s.fields["card_policies"]; data != nil {
+			if err = json.Unmarshal(data, &s.policies); err != nil {
+				return nil, errors.New("VoWiFi 卡策略格式无效")
+			}
+			delete(s.fields, "card_policies")
+		}
+	}
+	return s, nil
+}
+
+func (s *startupSettings) selectedFields(iccid string) (map[string]json.RawMessage, error) {
+	raw := s.policies[strings.ToUpper(reNonHex.ReplaceAllString(iccid, ""))]
+	if iccid == "" || raw == nil {
+		return s.fields, nil
+	}
+	var policy map[string]json.RawMessage
+	if json.Unmarshal(raw, &policy) != nil {
+		return nil, errors.New("当前 SIM 的 VoWiFi 策略格式无效")
+	}
+	fields := maps.Clone(s.fields)
+	// CARD_POLICY_KEYS from mu300-vowifi. Never pick the slot, passwords or
+	// call/recording permissions from a card profile. The sole engine is Go.
+	for _, k := range []string{
+		"preset", "route_mode", "epdg_host", "ims_domain", "apn", "smsc", "epdg_port", "force_natt",
+		"ip_family", "dh_group", "ipsec_3gpp", "sip_transport", "dpd_interval", "nat_keepalive", "reg_expires",
+		"socks5_host", "socks5_port", "socks5_user", "auto_start_on_switch",
+	} {
+		if v, ok := policy[k]; ok {
+			fields[k] = v
+		}
+	}
+	return fields, nil
+}
+
+func (s *startupSettings) resolve(sim simIdentity, opts RunOptions) (RuntimeConfig, string, error) {
+	fields, err := s.selectedFields(sim.iccid)
+	if err != nil {
+		return RuntimeConfig{}, "", err
+	}
+	var id string
+	if raw := fields["preset"]; raw != nil && json.Unmarshal(raw, &id) != nil {
+		return RuntimeConfig{}, "", errors.New("VoWiFi 运营商预设格式无效")
+	}
+	id = strings.ToLower(strings.TrimSpace(id))
+	profile := s.profiles[0]
+	for _, p := range s.profiles {
+		if p.id == id {
+			profile = p
+			break
+		}
+	}
+	cfg := profile.defaults
+	raw, err := json.Marshal(fields)
+	if err != nil || json.Unmarshal(raw, &cfg) != nil {
+		return RuntimeConfig{}, "", errors.New("VoWiFi 参数格式无效")
+	}
+	cfg.Engine = "ims-go"
+	cfg.Preset = profile.id
+	if cfg.Slot != 1 && cfg.Slot != 2 {
+		cfg.Slot = 2
+	}
+	if cfg.RejectCode < 400 || cfg.RejectCode > 699 {
+		cfg.RejectCode = 486
+	}
+	host, domain := plmnDomains(sim.mcc, sim.mnc)
+	domain = cmp.Or(sim.homeDomain, domain)
+	if profile.id == "auto" && host != "" {
+		if matched, ok := matchPreset(s.profiles, sim); ok {
+			// The UI serializes the complete auto template. A value still at
+			// its template default must not suppress a carrier-specific one.
+			inheritAuto(&cfg, profile.defaults, matched.defaults)
+			profile = matched
+			host = cmp.Or(profile.defaults.EPDGHost, host)
+			domain = cmp.Or(profile.defaults.IMSDomain, domain)
+		}
+		cfg.EPDGHost, cfg.IMSDomain = host, domain
+	}
+	// Explicit arguments passed by older launchers always win over JSON.
+	cfg.EPDGHost = cmp.Or(opts.EPDGHost, cfg.EPDGHost, profile.defaults.EPDGHost, host)
+	cfg.IMSDomain = cmp.Or(opts.IMSDomain, cfg.IMSDomain, profile.defaults.IMSDomain, domain)
+	cfg.APN = cmp.Or(opts.APN, cfg.APN, profile.defaults.APN)
+	cfg.SIPTransport = cmp.Or(opts.SIPTransport, cfg.SIPTransport, profile.defaults.SIPTransport)
+	cfg.SMSC = cmp.Or(opts.SMSC, cfg.SMSC)
+	cfg.EPDGPort = cmp.Or(max(0, opts.EPDGPort), cfg.EPDGPort, profile.defaults.EPDGPort)
+	cfg.RegExpires = cmp.Or(max(0, opts.RegExpires), cfg.RegExpires, profile.defaults.RegExpires)
+	cfg.NATKeepalive = cmp.Or(max(0, opts.NATKeepalive), cfg.NATKeepalive, profile.defaults.NATKeepalive)
+	return cfg, cmp.Or(strings.TrimSpace(opts.CarrierName), profile.name), nil
+}
+
+func inheritAuto(cfg *RuntimeConfig, base, target RuntimeConfig) {
+	if cfg.APN == base.APN {
+		cfg.APN = target.APN
+	}
+	if cfg.DHGroup == base.DHGroup {
+		cfg.DHGroup = target.DHGroup
+	}
+	if cfg.SIPTransport == base.SIPTransport {
+		cfg.SIPTransport = target.SIPTransport
+	}
+	if cfg.EPDGPort == base.EPDGPort {
+		cfg.EPDGPort = target.EPDGPort
+	}
+	if cfg.ForceNATT == base.ForceNATT {
+		cfg.ForceNATT = target.ForceNATT
+	}
+	if cfg.IPFamily == base.IPFamily {
+		cfg.IPFamily = target.IPFamily
+	}
+	if cfg.IPSec3GPP == base.IPSec3GPP {
+		cfg.IPSec3GPP = target.IPSec3GPP
+	}
+	if cfg.DPDInterval == base.DPDInterval {
+		cfg.DPDInterval = target.DPDInterval
+	}
+	if cfg.NATKeepalive == base.NATKeepalive {
+		cfg.NATKeepalive = target.NATKeepalive
+	}
+	if cfg.RegExpires == base.RegExpires {
+		cfg.RegExpires = target.RegExpires
+	}
+}
+
+func sessionUnderlay(cfg RuntimeConfig) *u30Underlay {
+	mode := strings.ToLower(strings.TrimSpace(cfg.RouteMode))
+	if mode == "" || mode == "auto" {
+		mode = "default"
+		if strings.TrimSpace(cfg.SOCKS5Host) != "" {
+			mode = "socks5"
+		}
+	}
+	u := newUnderlay(mode, cfg.SOCKS5Host, cfg.SOCKS5Port, cfg.SOCKS5User, cfg.SOCKS5Pass)
+	switch cfg.IPFamily {
+	case "ipv4":
+		u.epdgNetwork = "ip4"
+	case "ipv6":
+		u.epdgNetwork = "ip6"
+	}
+	return u
+}
+
+func (cfg RuntimeConfig) tunnelConfig(hasIMS bool) tunnel.Config {
+	port := cfg.EPDGPort
+	if port <= 0 || port > 65535 {
+		port = tunnel.DefaultIKEPort
+	}
+	t := tunnel.Config{
+		APN:                  cmp.Or(strings.TrimSpace(cfg.APN), "ims"),
+		InitialPort:          port,
+		NATKeepaliveInterval: time.Duration(max(5, cfg.NATKeepalive)) * time.Second,
+	}
+	// Leave template defaults unset when ims.json provides the operator policy.
+	if cfg.DPDInterval > 0 && (!hasIMS || cfg.DPDInterval != 120) {
+		t.LivenessTimeout = time.Duration(cfg.DPDInterval) * time.Second
+	}
+	switch cfg.DHGroup {
+	case 2, 5, 14, 15, 16:
+		if !hasIMS || cfg.DHGroup != 14 {
+			t.DHGroups = []uint16{uint16(cfg.DHGroup)}
+		}
+	}
+	return t
+}
+
+func newDaemonManager(opts RunOptions) (*DaemonManager, error) {
+	settings, err := readStartupSettings(opts.ConfigPath)
+	if err != nil {
+		return nil, err
+	}
+	m := &DaemonManager{
+		opts: opts, startup: settings, state: "starting",
+		startedAt: time.Now().Format("2006-01-02 15:04:05"),
+		reregCh:   make(chan struct{}, 1),
+	}
+	if err := m.applySessionIdentity(simIdentity{}); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+func (m *DaemonManager) applySessionIdentity(sim simIdentity) error {
+	cfg, carrier, err := m.startup.resolve(sim, m.opts)
+	if err != nil {
+		return err
+	}
+	underlay := sessionUnderlay(cfg)
+	m.mu.Lock()
+	m.cfg, m.carrier, m.iccidMasked = cfg, carrier, maskICCID(sim.iccid)
+	m.routeMode, m.underlay = underlay.routeMode, underlay
+	m.epdgHost, m.epdgPort = cfg.EPDGHost, cfg.EPDGPort
+	m.mu.Unlock()
+	return nil
+}
+
+func cardIdentity(card *usim.Card) simIdentity {
+	gid := card.GID1()
+	for strings.HasSuffix(gid, "FF") {
+		gid = strings.TrimSuffix(gid, "FF")
+	}
+	return simIdentity{
+		iccid: card.ICCID(), mcc: card.MCC(), mnc: card.MNC(), spn: card.SPN(),
+		gid1: gid, homeDomain: card.HomeDomain(),
+	}
+}
+
+func blankSIM(iccid, imsi string) bool {
+	repeated := func(v string) bool { return len(v) > 0 && strings.Trim(v, v[:1]) == "" }
+	return iccid == "" || imsi == "" || (len(iccid) >= 16 && repeated(iccid[2:])) ||
+		(len(imsi) >= 10 && repeated(imsi)) || imsi == "001010123456063" || imsi == "001010000000001"
+}
+
+func (m *DaemonManager) prepareSessionConfig(ctx context.Context, reader *atFifoReader) error {
+	card, err := usim.New(ctx, reader, imsLogger())
+	if err != nil {
+		return errors.New("读取 SIM 卡资料失败，等待重试")
+	}
+	defer card.Close()
+	if blankSIM(card.ICCID(), card.IMSI()) {
+		return errors.New("SIM 尚未启用有效号码，等待重试")
+	}
+	reader.expectedICCID = card.ICCID()
+	return m.applySessionIdentity(cardIdentity(card))
+}

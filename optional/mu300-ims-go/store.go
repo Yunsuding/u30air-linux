@@ -62,6 +62,8 @@ type EntitlementSnapshot struct {
 }
 
 type StatusPayload struct {
+	VoiceUntil   int64                `json:"voice_otp_until"`
+	VoiceActive  bool                 `json:"voice_call_active"`
 	State        string               `json:"state"`
 	StateLabel   string               `json:"state_label"`
 	Engine       string               `json:"engine"`
@@ -90,22 +92,35 @@ type StatusPayload struct {
 }
 
 type MessageRecord struct {
-	ID             string `json:"id"`
-	Direction      string `json:"direction"`
-	Kind           string `json:"kind"`
-	Slot           int    `json:"slot"`
-	ICCIDMasked    string `json:"iccid_masked"`
-	Channel        string `json:"channel"`
-	Unread         bool   `json:"unread"`
-	DeliveryStatus string `json:"delivery_status"`
-	Error          string `json:"error,omitempty"`
-	Peer           string `json:"peer"`
-	Text           string `json:"text"`
-	OTPCode        string `json:"otp_code"`
-	Time           string `json:"time"`
+	ASRStart          int64   `json:"asr_started_at,omitempty"`
+	AudioID           string  `json:"audio_id,omitempty"`
+	VoiceStatus       string  `json:"voice_status,omitempty"`
+	Duration          float64 `json:"duration_sec,omitempty"`
+	Codec             string  `json:"codec,omitempty"`
+	EndReason         string  `json:"end_reason,omitempty"`
+	Transcript        string  `json:"transcript,omitempty"`
+	Translation       string  `json:"translation,omitempty"`
+	TargetLang        string  `json:"target_lang,omitempty"`
+	ID                string  `json:"id"`
+	Direction         string  `json:"direction"`
+	Kind              string  `json:"kind"`
+	Slot              int     `json:"slot"`
+	ICCIDMasked       string  `json:"iccid_masked"`
+	Channel           string  `json:"channel"`
+	Unread            bool    `json:"unread"`
+	DeliveryStatus    string  `json:"delivery_status"`
+	Parts             int     `json:"parts,omitempty"`
+	DeliveredParts    int     `json:"delivered_parts,omitempty"`
+	DeliveryConfirmed bool    `json:"delivery_confirmed,omitempty"`
+	Error             string  `json:"error,omitempty"`
+	Peer              string  `json:"peer"`
+	Text              string  `json:"text"`
+	OTPCode           string  `json:"otp_code"`
+	Time              string  `json:"time"`
 }
 
 type PushEventRecord struct {
+	VoiceID     string `json:"voice_msg_id,omitempty"`
 	Category    string `json:"category"`
 	Title       string `json:"title"`
 	Body        string `json:"body"`
@@ -230,9 +245,6 @@ func loadMessages(path string) []MessageRecord {
 }
 
 func appendMessage(path string, rec MessageRecord) error {
-	storeMu.Lock()
-	defer storeMu.Unlock()
-
 	if rec.Time == "" {
 		rec.Time = time.Now().Format("2006-01-02 15:04:05")
 	}
@@ -242,6 +254,23 @@ func appendMessage(path string, rec MessageRecord) error {
 	if rec.Channel == "" {
 		rec.Channel = "vowifi"
 	}
+	return editInbox(path, func(items []json.RawMessage) ([]json.RawMessage, error) {
+		row, err := json.Marshal(rec)
+		if err != nil {
+			return nil, err
+		}
+		items = append([]json.RawMessage{row}, items...)
+		if len(items) > maxMessagesStore {
+			items = items[:maxMessagesStore]
+		}
+		return items, nil
+	})
+}
+
+func editInbox(path string, edit func([]json.RawMessage) ([]json.RawMessage, error)) error {
+	storeMu.Lock()
+	defer storeMu.Unlock()
+
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
@@ -257,13 +286,9 @@ func appendMessage(path string, rec MessageRecord) error {
 	if err != nil {
 		return err
 	}
-	row, err := json.Marshal(rec)
+	items, err = edit(items)
 	if err != nil {
 		return err
-	}
-	items = append([]json.RawMessage{row}, items...)
-	if len(items) > maxMessagesStore {
-		items = items[:maxMessagesStore]
 	}
 	doc["version"] = json.RawMessage("1")
 	doc["items"], err = json.Marshal(items)

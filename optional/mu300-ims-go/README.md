@@ -1,17 +1,49 @@
-# mu300-ims-go (Optional External VoWiFi Engine)
+# U30 Air Wi-Fi Calling
 
-`mu300-ims-go` is an optional, standalone **GNU GPL v3.0** companion binary for U30Air Linux (`u30air-linux`).  
-It integrates [`github.com/damonto/ims-go`](https://github.com/damonto/ims-go) (GPL-3.0) with a zero-CGO (`CGO_ENABLED=0`) `linux/arm64` build, providing:
+The bundled Linux ARM64 service runs `/opt/mu300/bin/mu300-ims-go run` under
+`mu300-vowifi.service`. The source directory retains its original name for
+compatibility. One service owns the control socket and a single IMS session for
+the configured SIM. The panel and phone controls share that session. The
+service does not invoke a Python launcher or download code at runtime.
 
-- Userspace **SWu/IKEv2 + gVisor Netstack** VoWiFi tunnel (compatible with `default`, `direct` via `SO_MARK=0x2d0`, and pure-Go RFC 1928 `socks5` TCP/UDP Relay).
-- Short-lived per-command lock bridge over U30 Air's secondary AT FIFO (`/run/mu300-at4` for SIM 2, `/run/mu300-at` for SIM 1) so SIM 1 WAN traffic stays uninterrupted.
-- **SMS-over-IP**, multi-turn **USSI (USSD over IMS)**, **GSMA TS.43 / WFC Entitlement** checks (via optional `/etc/mu300/ims-go/{ims.json,wfc.json}`), and **IMS voice call signaling + DTMF**.
+## Operation
 
-## Licensing & Process Isolation
+- Start Wi-Fi Calling from the panel after selecting the standby SIM and its
+  carrier or auto profile. Existing `/etc/mu300/vowifi.json` settings and card
+  profiles remain usable. Restart the service after changing settings. Never
+  start a second instance. The previous `engine` value is ignored by the unit.
+- SMS submit, SMSC acceptance and confirmed delivery are separate outcomes.
+  Requests with an operation ID can be queried for ten minutes in memory.
+  A restart loses this cache. Check history before retrying an uncertain send.
+- The initial incoming-call policy is rejection. Choose manual pickup to talk
+  in the browser. Timed pickup or automatic recording is separate and
+  exclusive. The configured whitelist applies before automatic pickup.
+  The recorder writes mono WAV under `/run/mu300/voicemail` in RAM, keeping
+  up to 10 files or 8 MiB. Reboot clears audio. Transcription sends the
+  recording to the configured Gemini endpoint only when enabled with a key.
+- Connect the microphone explicitly after the call is established. Use an
+  authenticated, trusted HTTPS origin or a loopback port forwarded over SSH.
+  For example, forward a local port with
+  `ssh -N -L 127.0.0.1:18080:127.0.0.1:8080 user@device` and open
+  `http://127.0.0.1:18080`. Plain HTTP on a LAN address cannot access the mic.
+  The audio worklet and the authenticated same-origin API exchange bounded
+  PCM batches. Only one browser stream may attach to a confirmed manual call.
+  Disconnecting audio does not hang up the call. Use the hangup button.
+- Media supports 20 ms AMR, AMR-WB and PCMU. This is a local PCM bridge,
+  not WebRTC. Use a low-latency connection. Carrier and browser support vary.
+  The panel still handles authentication, settings, inbox, push and Telegram.
+- The installer compares the binary and unit, checks for a live call or timed
+  pickup before replacing them, and checks recovery after restarting an active
+  service. Keep the previous complete release for rollback. Never restore
+  individual executables or start two daemons to diagnose a registration issue.
 
-- This directory (`optional/mu300-ims-go/`) is licensed under the **GNU General Public License v3.0** (see [`LICENSE`](LICENSE)) due to linking [`github.com/damonto/ims-go`](https://github.com/damonto/ims-go).
-- The core `u30air-linux` WebUI and system utilities remain **MIT licensed** and interact with `mu300-ims-go` **solely as an external OS child process** via `/run/mu300/vowifi-ctl.sock` and JSON state files.
-- Modular separation between SIM reader, underlay transport, lifecycle manager, and USSI/TS.43/call control follows clean-room engineering design inspired by standard open modem controllers.
+## Distribution
+
+This component uses the [GNU GPL v3.0](LICENSE). The Web UI runs as a
+separate service and uses the private `/run/mu300/vowifi-ctl.sock` and JSON
+state. Keep this source tree, build script, license and
+[offline source archives and notices](../../standalone/offline-deps/go/README.md)
+with the executable in `standalone/device-runtime/opt-mu300/bin/`.
 
 ## Offline tests and cross-compilation (`linux/arm64`)
 

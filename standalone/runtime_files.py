@@ -1,6 +1,12 @@
 """Common runtime targets for host deployment, offline provisioning and local installs."""
 from pathlib import Path
 
+# The executable and systemd unit are installed as a pair, including on
+# panel deployments. Never run the executable through LF normalization.
+IMS_BINARY = "/opt/mu300/bin/mu300-ims-go"
+IMS_UNIT = "/etc/systemd/system/mu300-vowifi.service"
+IMS_TARGETS = (IMS_BINARY, IMS_UNIT)
+
 
 def runtime_files(runtime_base):
     files = [
@@ -30,11 +36,12 @@ def runtime_files(runtime_base):
         (runtime_base / "opt-mu300/bin/mu300-sms-forward", "/opt/mu300/bin/mu300-sms-forward", "755"),
         (runtime_base / "opt-mu300/bin/mu300-ussd", "/opt/mu300/bin/mu300-ussd", "755"),
         (runtime_base / "opt-mu300/bin/mu300-vowifi", "/opt/mu300/bin/mu300-vowifi", "755"),
+        (runtime_base / "opt-mu300/bin/mu300-ims-go", IMS_BINARY, "755"),
         (runtime_base / "systemd/mu300-atd4.service", "/etc/systemd/system/mu300-atd4.service", "644"),
         (runtime_base / "systemd/mu300-atd5.service", "/etc/systemd/system/mu300-atd5.service", "644"),
         (runtime_base / "systemd/mu300-sim-prepare.service", "/etc/systemd/system/mu300-sim-prepare.service", "644"),
         (runtime_base / "systemd/mu300-sim-warmup.service", "/etc/systemd/system/mu300-sim-warmup.service", "644"),
-        (runtime_base / "systemd/mu300-vowifi.service", "/etc/systemd/system/mu300-vowifi.service", "644"),
+        (runtime_base / "systemd/mu300-vowifi.service", IMS_UNIT, "644"),
         (runtime_base / "systemd/mu300-atd.service.d/u30air-slot0.conf", "/etc/systemd/system/mu300-atd.service.d/u30air-slot0.conf", "644"),
         (runtime_base / "systemd/mu300-atd2.service.d/u30air-slot0.conf", "/etc/systemd/system/mu300-atd2.service.d/u30air-slot0.conf", "644"),
         (runtime_base / "systemd/mu300-mobile-data.service.d/fast-redial.conf", "/etc/systemd/system/mu300-mobile-data.service.d/fast-redial.conf", "644"),

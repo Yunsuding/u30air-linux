@@ -6,7 +6,14 @@ import (
 	"os"
 	"strings"
 	"sync/atomic"
+
+	"github.com/damonto/wwan-go/sim/simfile"
 )
+
+func matchesICCID(expected string, data []byte) bool {
+	var id simfile.ICCID
+	return expected != "" && id.UnmarshalBinary(data) == nil && strings.EqualFold(id.String(), expected)
+}
 
 // mu300-atd only accepts answer.<digits>. Readers are recreated on reconnect,
 // so the sequence must span all readers to keep late replies isolated.

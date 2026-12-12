@@ -62,3 +62,11 @@ The offline flashing Release bundles (`mu300-kernel.tar.gz`, `mu300-ubuntu-rootf
 
 - **`lpac` (`standalone/device-runtime/opt-mu300/bin/lpac`)**: Official unmodified ARM64 Linux CLI binary from https://github.com/estkme-group/lpac (`v2.3.0`), invoked as an independent external user-space process (`libeuicc` & `lpac` under **GNU Lesser General Public License v2.1 (LGPL-2.1)**; `cJSON` under **MIT License**). Complete source code is available at https://github.com/estkme-group/lpac.
 - **`jsQR` (`u30air-webui/web/jsqr.min.js`)**: Pure JavaScript browser QR code reader from https://github.com/cozmo/jsQR (`v1.4.0`) — Licensed under the **Apache License 2.0**.
+
+## Wi-Fi Calling daemon
+
+The ARM64 `mu300-ims-go` binary is distributed under [GPL-3.0](optional/mu300-ims-go/LICENSE).
+[Corresponding source and build instructions](optional/mu300-ims-go/README.md)
+and the [pinned module sources and notices](standalone/offline-deps/go/README.md)
+are included in this release. The Web UI communicates with the daemon over
+a local Unix socket. The Go runtime license accompanies the component.

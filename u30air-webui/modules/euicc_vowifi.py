@@ -77,7 +77,7 @@ def get_euicc_overview_cached(slot=2, force=False):
     now = time.time()
     if not force:
         cached = EUICC_OVERVIEW_CACHE[s_num]
-        if cached["data"] and (now - cached["time"] < EUICC_OVERVIEW_TTL):
+        if cached["data"] and not cached["data"].get("partial") and (now - cached["time"] < EUICC_OVERVIEW_TTL):
             out = _enrich_euicc_overview_phones(dict(cached["data"]))
             out["active_data_slot"] = get_active_sim_slot_idx() + 1
             out["download"] = get_euicc_download_status()["download"]
@@ -99,6 +99,7 @@ def get_euicc_overview_cached(slot=2, force=False):
     if (
         isinstance(res, dict)
         and not res.get("ok")
+        and force and res.get("can_reset", res.get("error") == "无响应")
         and s_num != get_active_sim_slot_idx() + 1
         and not EUICC_DOWNLOAD_STATE.get("running")
         and mod.find_lpac_bin()
@@ -126,6 +127,8 @@ def get_euicc_overview_cached(slot=2, force=False):
             slot_cache[str(s_num - 1)] = c_rec
             save_sim_slot_cache(slot_cache)
     if isinstance(res, dict):
+        if not res.get("ok") or res.get("partial"):
+            _invalidate_euicc_cache(s_num)
         if res.get("ok"):
             res = _enrich_euicc_overview_phones(res)
         res.update(reset_status)
@@ -182,6 +185,8 @@ def start_euicc_download_job(req_data):
             "new_iccid_masked": "",
             "enable_result": None,
             "warning": "",
+            "notification_sync": None,
+            "needs_confirmation": False,
             "logs": [f"[{time.strftime('%H:%M:%S')}] 启动写卡任务 -> {parsed['smdp']} (SIM {s_num})"],
         })
 
@@ -215,20 +220,22 @@ def start_euicc_download_job(req_data):
                     auto_enable=False,
                     auto_notify=auto_notify,
                     progress_cb=_on_progress,
+                    expected_eid=str(req_data.get("eid") or "").strip(),
                 )
             finally:
                 lk.release()
 
             _invalidate_euicc_cache(s_num)
-            if res.get("ok") and auto_enable and res.get("new_iccid"):
+            if res.get("ok") and not res.get("needs_confirmation") and auto_enable and res.get("new_iccid"):
                 res["msg"] = res.get("msg") or "eSIM 写入完成"
                 _on_progress("enable", "已下载，正在确认卡槽与会话状态...", res.get("apdu_count"))
                 activation = _run_euicc_change(mod, "euicc.enable", s_num, {
+                    "eid": res.get("eid") or "",
                     "iccid": res["new_iccid"], "isdp_aid": res.get("new_isdp_aid"), "auto_notify": auto_notify,
                 }, after_download=True)
                 res["enable_result"] = {k: activation[k] for k in (
                     "ok", "msg", "error", "vowifi_auto_started", "vowifi_auto_start_error",
-                    "vowifi_restore_skipped", "refresh_error") if k in activation}
+                    "vowifi_restore_skipped", "refresh_error", "notification_sync", "warning", "needs_confirmation") if k in activation}
                 if not activation.get("ok"):
                     res["warning"] = "未自动启用，请稍后手动启用：" + (activation.get("error") or "状态未知")
                     res["msg"] += "。" + res["warning"]
@@ -236,8 +243,8 @@ def start_euicc_download_job(req_data):
                     res["msg"] += "。" + (activation.get("msg") or "已启用")
                     if activation.get("vowifi_auto_started"):
                         res["msg"] += "，已启动 VoWiFi，请查看注册状态"
-                    if activation.get("refresh_error") or activation.get("vowifi_auto_start_error") or activation.get("error"):
-                        res["warning"] = activation.get("refresh_error") or activation.get("vowifi_auto_start_error") or activation["error"]
+                    if any(activation.get(k) for k in ("refresh_error", "vowifi_auto_start_error", "error", "warning")):
+                        res["warning"] = activation.get("refresh_error") or activation.get("vowifi_auto_start_error") or activation.get("error") or activation["warning"]
                         if res["warning"] not in res["msg"]:
                             res["msg"] += "。" + res["warning"]
         except Exception as e:
@@ -252,13 +259,15 @@ def start_euicc_download_job(req_data):
                 final_msg = res.get("msg") if ok_flag else (res.get("error") or "写卡失败")
                 EUICC_DOWNLOAD_STATE.update({
                     "running": False,
-                    "phase": "done" if ok_flag else "failed",
+                    "phase": "unconfirmed" if res.get("needs_confirmation") else ("done" if ok_flag else "failed"),
                     "msg": final_msg,
                     "apdu_count": int(res.get("apdu_count", EUICC_DOWNLOAD_STATE.get("apdu_count", 0)) or 0),
                     "finished_at": time.time(),
                     "ok": ok_flag,
                     "error": "" if ok_flag else str(res.get("error") or "写卡失败"),
                     "enable_result": res.get("enable_result"),
+                    "notification_sync": res.get("notification_sync"),
+                    "needs_confirmation": bool(res.get("needs_confirmation")),
                     "warning": res.get("warning", ""),
                     "new_iccid": str(res.get("new_iccid") or ""),
                     "new_iccid_masked": str(res.get("new_iccid_masked") or ""),
@@ -357,7 +366,7 @@ def _resume_euicc_vowifi(res, s_num, control_version, auto_iccid=""):
 
 
 def _euicc_change_block_reason(method, s_num, iccid, aid):
-    if os.path.exists("/run/mu300/sim-switching"):
+    if os.path.exists("/run/mu300/sim-switching") or os.path.exists("/run/mu300/sim-active-unknown"):
         return "当前正在执行双卡切换，请稍后重试"
     if s_num != get_active_sim_slot_idx() + 1:
         return ""
@@ -370,7 +379,7 @@ def _euicc_change_block_reason(method, s_num, iccid, aid):
         return blocked
     cached = EUICC_OVERVIEW_CACHE[s_num]
     ov = cached["data"] or {}
-    if not ov.get("ok") or ov.get("slot") != s_num or ov.get("enabled_iccid") == iccid:
+    if not ov.get("ok") or ov.get("profiles_ok") is False or ov.get("slot") != s_num or ov.get("enabled_iccid") == iccid:
         return blocked
     if not 0 <= time.time() - cached["time"] < EUICC_OVERVIEW_TTL:
         return blocked
@@ -388,7 +397,7 @@ def _run_euicc_change(mod, method, s_num, req_data, auto_reset=False, after_down
         # 与 mu300-euicc 一致，启停允许仅使用 ISD-P AID，删除必须有 ICCID。
         if aid and not re.fullmatch(r"[0-9A-F]+", aid):
             return {"ok": 0, "error": "无效的 ISD-P AID"}
-        if (iccid or not aid or method == "euicc.delete") and not re.fullmatch(r"[0-9A-F]{15,}", iccid):
+        if (iccid or not aid or method == "euicc.delete") and not re.fullmatch(r"[0-9A-F]{15,20}", iccid):
             return {"ok": 0, "error": "无效的 ICCID"}
 
     # 使停服、操作、恢复成为一次互斥操作，systemctl 始终在 AT 锁外执行。
@@ -438,22 +447,24 @@ def _run_euicc_change(mod, method, s_num, req_data, auto_reset=False, after_down
             if reset:
                 result = mod.reset_standby_sim_slot(slot=s_num)
             else:
-                kwargs = {"isdp_aid": aid, "auto_notify": bool(req_data.get("auto_notify", True))}
-                if method == "euicc.enable" and after_download:
-                    kwargs["standby_only"] = True
+                kwargs = {"isdp_aid": aid, "auto_notify": bool(req_data.get("auto_notify", True)),
+                          "expected_eid": str(req_data.get("eid") or "").strip()}
                 if method == "euicc.delete":
                     result = mod.delete_profile(s_num, iccid, **kwargs)
                 else:
-                    result = mod.switch_profile_state(s_num, iccid, action=method.split(".")[1], **kwargs)
+                    result = mod.switch_profile_state(s_num, iccid, action=method.split(".")[1], standby_only=True, **kwargs)
             res.update(result)
             _invalidate_euicc_cache(s_num)
             if not res.get("ok"):
+                if res.get("disabled") or res.get("needs_confirmation"):
+                    # 无法确认原号码仍在工作时，不按旧绑定重启 VoWiFi。
+                    restore = False
                 return res
 
             # 卡操作已提交，后续探测异常也不能误拉起已切走或已停用的号码。
             if method == "euicc.enable":
                 restore = False
-                auto_iccid = iccid
+                auto_iccid = res.get("iccid") or iccid
             elif not reset:
                 restore = bool(restore and old_id and iccid and mask_iccid(iccid) != old_id)
             if not auto_reset:
@@ -493,6 +504,9 @@ def handle_euicc_api(method, req_data):
     if slot not in ("1", "2"):
         return {"ok": 0, "error": "无效的 SIM 卡槽"}
     s_num = int(slot)
+    expected_eid = str(req_data.get("eid") or "").strip()
+    if expected_eid and not re.fullmatch(r"[0-9]{32}", expected_eid):
+        return {"ok": 0, "error": "无效的芯片 EID，请刷新卡槽"}
 
     if method == "euicc.overview":
         return get_euicc_overview_cached(slot=s_num, force=bool(req_data.get("force", False)))
@@ -511,6 +525,13 @@ def handle_euicc_api(method, req_data):
             req_data.get("matching_id", ""),
             req_data.get("confirmation_code", ""),
         )
+
+    if (method in ("euicc.enable", "euicc.disable", "euicc.delete", "euicc.download",
+                   "euicc.notif_process", "euicc.notif_remove", "euicc.sim_reset")
+            and not getattr(mod, "VERIFIED_PROFILE_WRITES", False)):
+        return {"ok": 0, "error": "设备的 eSIM 组件版本过旧，请同步更新 mu300-euicc 后再操作"}
+    if method in ("euicc.notif_process", "euicc.notif_remove") and req_data.get("seq", "all") in (None, ""):
+        return {"ok": 0, "error": "请指定有效回执序号，或明确选择全部"}
 
     if method == "euicc.download":
         return start_euicc_download_job(req_data)
@@ -560,12 +581,13 @@ def handle_euicc_api(method, req_data):
                 slot=s_num,
                 seq=req_data.get("seq", "all"),
                 remove_after=bool(req_data.get("remove_after", True)),
+                expected_eid=expected_eid,
             )
             _invalidate_euicc_cache(s_num)
             return res
 
         if method == "euicc.notif_remove":
-            res = mod.remove_notifications(slot=s_num, seq=req_data.get("seq", "all"))
+            res = mod.remove_notifications(slot=s_num, seq=req_data.get("seq", "all"), expected_eid=expected_eid)
             _invalidate_euicc_cache(s_num)
             return res
 
@@ -942,6 +964,55 @@ def _get_vowifi_full_status(mod):
     return res
 
 
+_VOWIFI_SMS_LOCK = threading.Lock()
+_VOWIFI_SMS_OPS = {}
+
+
+def _send_vowifi_sms_once(mod, req, to, text):
+    op = req.get("operation_id", "")
+    query = bool(req.get("query_only"))
+    if not isinstance(op, str) or ((op or query) and not re.fullmatch(r"[A-Za-z0-9_-]{8,80}", op)):
+        return {"ok": 0, "error": "无效的短信操作编号"}
+    unknown = {"ok": 0, "pending": True, "delivery_status": "unknown",
+               "error": "短信可能已部分或全部提交，请核对收件方，勿重复发送"}
+    # 查询必须用独立命令，旧引擎会忽略 send_sms 携带的 query_only 并再次发送。
+    payload = {"cmd": "sms_status" if query else "send_sms", "to": to, "text": text}
+    if op:
+        payload["operation_id"] = op
+        fp = hashlib.sha256(json.dumps([to, text]).encode()).digest()
+        with _VOWIFI_SMS_LOCK:
+            now = time.monotonic()
+            for key, entry in list(_VOWIFI_SMS_OPS.items()):
+                if not entry["busy"] and entry["expires"] <= now:
+                    del _VOWIFI_SMS_OPS[key]
+            entry = _VOWIFI_SMS_OPS.get(op)
+            if entry:
+                if entry["fp"] != fp:
+                    return {"ok": 0, "error": "短信操作编号与内容不匹配"}
+                if entry["busy"] or not (query and entry["result"].get("pending")):
+                    return dict(entry["result"])
+            elif len(_VOWIFI_SMS_OPS) >= 256:
+                return unknown if query else {"ok": 0, "error": "发送操作过多，请稍后重试"}
+            else:
+                entry = _VOWIFI_SMS_OPS[op] = {"fp": fp, "result": unknown}
+            entry["busy"] = True
+    try:
+        result = mod.send_ctl_command(payload, timeout=5.0 if query else 32.0)
+    except Exception:
+        result = None
+    if not isinstance(result, dict) or (not result.get("ok") and (
+            result.get("pending") or result.get("delivery_status") == "unknown" or
+            (query and result.get("delivery_status") != "failed") or
+            not result.get("error") or re.search(
+                r"timed? ?out|超时|未返回有效响应|connection reset|broken pipe|no response|"
+                r"expecting value|unterminated string|SIP.*\b(?:408|504)\b", str(result["error"]), re.I))):
+        result = unknown
+    if op:
+        with _VOWIFI_SMS_LOCK:
+            entry.update(busy=False, result=dict(result), expires=time.monotonic() + 600)
+    return result
+
+
 def handle_vowifi_api(method, req_data):
     """统一路由 Phase 3 VoWiFi 隧道、预检探活、配置与短信接口"""
     if not str(method or "").startswith("vowifi."):
@@ -1078,14 +1149,16 @@ def handle_vowifi_api(method, req_data):
     if method == "vowifi.reregister":
         return mod.send_ctl_command({"cmd": "reregister"}, timeout=6.0)
 
-    if method == "vowifi.send_sms":
+    if method in ("vowifi.send_sms", "vowifi.sms_status"):
+        if method == "vowifi.sms_status":
+            req_data = dict(req_data, query_only=True)
         to_num = str(req_data.get("to") or "").strip()
         text = str(req_data.get("text") or "").strip()
         if not re.fullmatch(r"\+?[0-9]{3,20}", to_num):
             return {"ok": 0, "error": "收件号码格式不合法（例：+31612345678）"}
         if not (1 <= len(text) <= 600):
             return {"ok": 0, "error": "短信内容长度需在 1~600 字之间"}
-        return mod.send_ctl_command({"cmd": "send_sms", "to": to_num, "text": text}, timeout=25.0)
+        return _send_vowifi_sms_once(mod, req_data, to_num, text)
 
     if method == "vowifi.ussd":
         act = str(req_data.get("action") or "send").strip().lower()
@@ -1110,7 +1183,23 @@ def handle_vowifi_api(method, req_data):
             return {"ok": 0, "error": "被叫号码格式不合法（仅允许 + 与数字/*/#，长度 2~24）"}
         if act == "dtmf" and not re.fullmatch(r"[0-9*#A-Da-d]{1,16}", digits):
             return {"ok": 0, "error": "DTMF 按键需为 1~16 位 0-9/*/#/A-D"}
-        return mod.control_call(act, to=to_num, digits=digits)
+        call_id = str(req_data.get("call_id") or "")
+        if (act == "dial" and call_id) or (act != "dial" and not re.fullmatch(r"[a-f0-9]{32}", call_id)):
+            return {"ok": 0, "error": "请刷新通话状态后重试"}
+        return mod.control_call(act, to=to_num, digits=digits, call_id=call_id)
+
+    if method == "vowifi.audio":
+        action = req_data.get("action")
+        cid = str(req_data.get("call_id") or "")
+        sid = str(req_data.get("stream_id") or "")
+        if action not in ("open", "exchange", "close") or not all(
+                re.fullmatch(r"[a-f0-9]{32}", ident) for ident in (cid, sid)):
+            return {"ok": 0, "error": "通话或音频会话无效"}
+        pcm = req_data.get("pcm", "")
+        if not isinstance(pcm, str) or len(pcm) > 8536 or not re.fullmatch(r"[A-Za-z0-9+/]*={0,2}", pcm):
+            return {"ok": 0, "error": "音频数据无效"}
+        return mod.send_ctl_command({"cmd": "audio", "action": action, "call_id": cid,
+                                     "stream_id": sid, "pcm": pcm}, timeout=2.0)
 
     if method == "vowifi.voice_arm":
         sec = int(req_data.get("seconds") or 300)

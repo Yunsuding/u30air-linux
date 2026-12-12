@@ -204,6 +204,13 @@ def normalize_message_record(rec: dict, default_channel: str = "vowifi", card_la
         "delivery_status": status,
         "error": str(r.get("error") or ""),
     }
+    if kind == "sms" and direction == "outbound" and ch == "vowifi":
+        if status == "failed" and re.search(r"timed? ?out|超时|SIP.*\b(?:408|504)\b", out["error"], re.I):
+            out["delivery_status"] = "unknown"
+        parts, delivered = r.get("parts"), r.get("delivered_parts", 0)
+        if type(parts) is int and type(delivered) is int and 0 < parts <= 255 and 0 <= delivered <= parts:
+            out.update(parts=parts, delivered_parts=delivered, delivery_confirmed=(
+                status == "ack" and r.get("delivery_confirmed") is True and delivered == parts))
     if kind == "call" or any(k in r for k in ("audio_id", "transcript", "translation", "voice_status", "sdp_codecs")):
         out["audio_id"] = str(r.get("audio_id") or "")
         try:

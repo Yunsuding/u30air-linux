@@ -65,7 +65,7 @@ def main():
     env["GOOS"] = "linux"
     env["GOARCH"] = "arm64"
 
-    cmd = [go_exe, "build", "-mod=readonly", "-trimpath", "-ldflags=-s -w", "-o", str(OUT_BIN), "."]
+    cmd = [go_exe, "build", "-mod=readonly", "-buildvcs=false", "-trimpath", "-ldflags=-s -w", "-o", str(OUT_BIN), "."]
     print("[*] Building:", " ".join(cmd))
     res = subprocess.run(cmd, cwd=str(BASE), env=env)
     if res.returncode != 0:

@@ -170,3 +170,10 @@ python scripts/check.py
 
 - Released under the **[MIT License](./LICENSE)**.
 - Built on top of [`dikeckaan/mu300-linux`](https://github.com/dikeckaan/mu300-linux) (MIT License), powered by [`MetaCubeX/mihomo`](https://github.com/MetaCubeX/mihomo) (GPL-3.0) and [`estkme-group/lpac`](https://github.com/estkme-group/lpac) for eUICC management. See **[`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md)** for full details.
+
+## Wi-Fi Calling
+
+The release bundles a GPL-3.0 Linux ARM64 service for SMS, IMS calls,
+recording and browser audio. It runs separately from the Web UI and reads
+existing settings. See the [service guide and source](optional/mu300-ims-go/README.md)
+for microphone access, recording retention, upgrade checks and offline builds.

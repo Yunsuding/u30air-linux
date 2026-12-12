@@ -11,7 +11,7 @@ import (
 
 var errATUnsupported = errors.New("AT FIFO SIM reader is only supported on Linux")
 
-type atFifoReader struct{}
+type atFifoReader struct{ expectedICCID string }
 
 var _ simcard.Reader = (*atFifoReader)(nil)
 
