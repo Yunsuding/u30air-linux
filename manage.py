@@ -46,16 +46,11 @@ def get_ssh_client(config: dict) -> paramiko.SSHClient:
     user = config.get("SSH_USER", "ubuntu")
     password = config.get("SSH_KEY_PASS", "")
 
-    ssh = paramiko.SSHClient()
-    ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-    try:
-        ssh.connect(host, port=port, username=user, password=password, timeout=8)
-    except Exception:
-        if host != "192.168.78.1":
-            print(f"[!] 连接 {host} 超时，自动回退尝试局域网/USB 网关 192.168.78.1 ...")
-            ssh.connect("192.168.78.1", port=port, username=user, password=password, timeout=8)
-        else:
-            raise
+    # 固定主机指纹 (TOFU) 且仅在 TCP 不可达时回退局域网/USB 网关，认证/指纹错误立即中止
+    from ssh_pin import connect_pinned
+    ssh, used_host = connect_pinned(config, [host, "192.168.78.1"], port=port, user=user, password=password, timeout=8)
+    if used_host != host:
+        print(f"[!] {host} 不可达，已通过局域网/USB 网关 {used_host} 连接（主机指纹已校验）")
     return ssh
 
 

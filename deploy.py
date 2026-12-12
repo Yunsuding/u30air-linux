@@ -112,17 +112,10 @@ def deploy(target_host: str = None, check_only: bool = False, with_runtime: bool
         sys.exit(1)
 
     print(f"[*] Connecting to {user}@{host}:{port} ...")
-    ssh = paramiko.SSHClient()
-    ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-    try:
-        ssh.connect(host, port=port, username=user, password=password, timeout=10)
-    except Exception as e:
-        if not target_host and host != "192.168.78.1":
-            print(f"[!] {host} unreachable ({e}), falling back to LAN/USB gateway 192.168.78.1 ...")
-            host = "192.168.78.1"
-            ssh.connect(host, port=port, username=user, password=password, timeout=10)
-        else:
-            raise
+    # Pinned host key (TOFU); only fall back to the LAN/USB gateway when TCP is unreachable.
+    from ssh_pin import connect_pinned
+    candidates = [host] if target_host or host == "192.168.78.1" else [host, "192.168.78.1"]
+    ssh, host = connect_pinned(env, candidates, port=port, user=user, password=password, timeout=10)
 
     try:
         if check_only:

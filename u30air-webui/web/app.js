@@ -861,7 +861,7 @@ async function loadFullVpnData() {
     if (profRes && profRes.profiles) {
       const select = document.getElementById('vpn-select-profile');
       select.innerHTML = profRes.profiles.map(p =>
-        `<option value="${p.id}" ${p.id === currentVpnProfileId ? 'selected' : ''}>${p.name || p.id} (${p.type})</option>`
+        `<option value="${escapeHtml(p.id)}" ${p.id === currentVpnProfileId ? 'selected' : ''}>${escapeHtml(p.name || p.id)} (${escapeHtml(p.type)})</option>`
       ).join('');
     }
 
@@ -903,7 +903,7 @@ async function loadVpnNodes(profileId) {
     updateDualGroupSummary(res);
     renderNodesForCurrentGroup();
   } else {
-    tbody.innerHTML = `<tr><td colspan="4" class="py-6 text-center text-slate-400 font-sans">${(res && (res.error || res.detail)) || '暂无可用节点，请先在「订阅管理」中添加订阅链接'}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="4" class="py-6 text-center text-slate-400 font-sans">${escapeHtml((res && (res.error || res.detail)) || '暂无可用节点，请先在「订阅管理」中添加订阅链接')}</td></tr>`;
   }
 }
 
@@ -1266,12 +1266,12 @@ async function loadVpnProfiles() {
     box.innerHTML = res.profiles.map(p => `
       <div class="p-3 bg-slate-900/60 border border-slate-800 rounded-xl flex items-center justify-between">
         <div>
-          <div class="font-bold text-white text-xs">${p.name || p.id} ${p.active ? '<span class="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-400 text-[10px] ml-1">当前在用</span>' : ''}</div>
-          <div class="text-[11px] text-slate-400 font-mono mt-0.5">类型: ${p.type} · 核心: ${p.engine}</div>
+          <div class="font-bold text-white text-xs">${escapeHtml(p.name || p.id)} ${p.active ? '<span class="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-400 text-[10px] ml-1">当前在用</span>' : ''}</div>
+          <div class="text-[11px] text-slate-400 font-mono mt-0.5">类型: ${escapeHtml(p.type)} · 核心: ${escapeHtml(p.engine)}</div>
         </div>
         <div class="flex items-center gap-2">
-          ${!p.active ? `<button onclick="changeVpnProfile('${p.id}')" class="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-xs">启用</button>` : ''}
-          <button onclick="removeVpnProfile('${p.id}')" class="px-2 py-1 text-rose-400 hover:underline text-xs">删除</button>
+          ${!p.active ? `<button onclick="changeVpnProfile('${escapeJs(p.id)}')" class="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-xs">启用</button>` : ''}
+          <button onclick="removeVpnProfile('${escapeJs(p.id)}')" class="px-2 py-1 text-rose-400 hover:underline text-xs">删除</button>
         </div>
       </div>
     `).join('');
@@ -3432,7 +3432,7 @@ async function unblockClient(mac) {
 }
 
 function escapeHtml(str) {
-  return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  return String(str ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 function escapeJs(str) {
   return String(str || '')

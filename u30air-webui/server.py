@@ -2312,9 +2312,19 @@ def parse_mihomo_proxies_and_groups(yaml_path):
             proxy_map[name] = p
     return proxies, proxy_groups, proxy_map
 
+_VPN_PROFILE_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
+
+
+def _valid_vpn_profile_id(profile_id):
+    """防路径穿越：profile_id 只允许字母数字与 _.-，且不含路径分隔符"""
+    return isinstance(profile_id, str) and bool(_VPN_PROFILE_ID_RE.fullmatch(profile_id))
+
+
 def get_vpn_nodes(profile_id=None):
     if not profile_id:
         profile_id = 'mihomo'
+    if not _valid_vpn_profile_id(profile_id):
+        return {"ok": 0, "error": "无效的 profile 标识", "groups": []}
     # 若请求的是某个已融合的子订阅，统一展示活动合成配置
     sources = discover_vpn_sources()
     if len(sources) > 1 and any(s["id"] == profile_id for s in sources):
@@ -2435,6 +2445,8 @@ def get_vpn_nodes(profile_id=None):
 def test_node_latency(profile_id, group_name, node_name):
     if not node_name:
         return {"ok": 0, "error": "missing node"}
+    if profile_id and not _valid_vpn_profile_id(profile_id):
+        return {"ok": 0, "error": "无效的 profile 标识"}
     if node_name == 'DIRECT':
         return {"ok": 1, "delay": 1}
     if node_name == 'REJECT':
@@ -2476,6 +2488,12 @@ def test_node_latency(profile_id, group_name, node_name):
 def select_vpn_node(profile_id, group_name, node_name):
     if not profile_id:
         profile_id = 'mihomo'
+    if not _valid_vpn_profile_id(profile_id):
+        return {"ok": 0, "error": "无效的 profile 标识", "groups": []}
+    group_name = str(group_name or "").strip()
+    node_name = str(node_name or "").strip()
+    if not group_name or not node_name or any(ch in (group_name + node_name) for ch in "\r\n\x00"):
+        return {"ok": 0, "error": "无效的策略组或节点名称", "groups": []}
     sources = discover_vpn_sources()
     if len(sources) > 1 and any(s["id"] == profile_id for s in sources):
         profile_id = 'mihomo'
@@ -2568,6 +2586,12 @@ def select_vpn_node(profile_id, group_name, node_name):
         timeout=2.5
     )
     if code not in (200, 204):
+        if isinstance(code, int) and 400 <= code < 500:
+            # 控制器明确拒绝 (组/节点不存在等)，不应重启 VPN 导致整机断流
+            res = get_vpn_nodes(profile_id)
+            if isinstance(res, dict):
+                res.setdefault("warning", f"Mihomo 拒绝切换 (HTTP {code})，已保存选择但未热生效")
+            return res
         try:
             subprocess.run(["/opt/mu300/bin/mu300-vpn", "restart"], capture_output=True, timeout=12)
         except Exception as e:
@@ -2700,7 +2724,26 @@ def _dns_query_a_marked(hostname, dns_ip="223.5.5.5", mark=0x2D0, timeout=3.5):
     return ""
 
 
-def _fetch_url_direct_uplink(url, user_agent=SUB_FETCH_USER_AGENT, timeout=15, _redirects=0):
+def _sub_ssl_context(insecure=False):
+    """订阅拉取 TLS 上下文：默认严格校验证书；仅当该订阅显式 opt-in (insecure 标记文件) 时才跳过校验"""
+    ctx = ssl.create_default_context()
+    if insecure:
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+    return ctx
+
+
+def _is_cert_verify_error(exc):
+    if isinstance(exc, ssl.SSLCertVerificationError):
+        return True
+    reason = getattr(exc, "reason", None)
+    return isinstance(reason, ssl.SSLCertVerificationError)
+
+
+SUB_FETCH_MAX_BYTES = 4 * 1024 * 1024
+
+
+def _fetch_url_direct_uplink(url, user_agent=SUB_FETCH_USER_AGENT, timeout=15, _redirects=0, insecure=False):
     """当代理节点因改 SNI 全部失效导致系统 DNS 1.1.1.1 超时时，强制打标 SO_MARK=0x2d0 走蜂窝物理网卡直连拉取订阅"""
     if _redirects > 4:
         raise RuntimeError("Too many redirects")
@@ -2730,9 +2773,7 @@ def _fetch_url_direct_uplink(url, user_agent=SUB_FETCH_USER_AGENT, timeout=15, _
             pass
         raw_sock.connect((target_ip, port))
         if scheme == "https":
-            ctx = ssl.create_default_context()
-            ctx.check_hostname = False
-            ctx.verify_mode = ssl.CERT_NONE
+            ctx = _sub_ssl_context(insecure)
             conn_sock = ctx.wrap_socket(raw_sock, server_hostname=host)
         else:
             conn_sock = raw_sock
@@ -2777,7 +2818,7 @@ def _fetch_url_direct_uplink(url, user_agent=SUB_FETCH_USER_AGENT, timeout=15, _
 
     if status_code in (301, 302, 303, 307, 308) and hdr_map.get("location"):
         next_url = urllib.parse.urljoin(f"{scheme}://{host}:{port}{req_path}", hdr_map["location"])
-        return _fetch_url_direct_uplink(next_url, user_agent=user_agent, timeout=timeout, _redirects=_redirects + 1)
+        return _fetch_url_direct_uplink(next_url, user_agent=user_agent, timeout=timeout, _redirects=_redirects + 1, insecure=insecure)
     if status_code != 200:
         raise RuntimeError(f"HTTP {status_code}")
 
@@ -2881,15 +2922,18 @@ def refresh_vpn_subscription(sub_id="all", only_if_changed=False, force=False, s
                     continue
 
                 content = ""
+                # 默认严格校验 TLS 证书；自签名机场可在订阅目录放置 insecure 标记文件显式放行
+                sub_insecure = os.path.exists(os.path.join(s_path, "insecure"))
                 try:
-                    ctx = ssl.create_default_context()
-                    ctx.check_hostname = False
-                    ctx.verify_mode = ssl.CERT_NONE
+                    ctx = _sub_ssl_context(sub_insecure)
                     req = urllib.request.Request(url, headers={"User-Agent": SUB_FETCH_USER_AGENT})
                     with urllib.request.urlopen(req, context=ctx, timeout=10) as resp:
-                        content = resp.read().decode("utf-8", errors="ignore")
-                except Exception:
-                    content = _fetch_url_direct_uplink(url, timeout=15)
+                        content = resp.read(SUB_FETCH_MAX_BYTES).decode("utf-8", errors="ignore")
+                except Exception as fetch_exc:
+                    if _is_cert_verify_error(fetch_exc):
+                        # 证书校验失败可能是中间人劫持，禁止静默回退到直连通道
+                        raise RuntimeError(f"订阅服务器 TLS 证书校验失败: {fetch_exc}")
+                    content = _fetch_url_direct_uplink(url, timeout=15, insecure=sub_insecure)
 
                 out_lines = _normalize_subscription_yaml(content)
                 parsed_proxies, _ = _extract_mihomo_sub_data_lines(out_lines)
@@ -5716,36 +5760,65 @@ def start_flash_switch(target_slot=2, duration_sec=120, return_on_sms=True, radi
                     os.remove("/run/mu300/wan-user-down")
                 except OSError:
                     pass
-            cur_active = get_active_sim_slot_idx() + 1
-            if cur_active != orig_slot:
-                for _attempt in range(2):
-                    r_back = subprocess.run(
-                        ["/opt/mu300/bin/mu300-sim", "switch", str(orig_slot)],
-                        capture_output=True,
-                        text=True,
-                        timeout=120,
-                        env=dict(os.environ, MU300_SIM_WAN_WAIT="45"),
-                    )
-                    if r_back.returncode == 0 or (get_active_sim_slot_idx() + 1) == orig_slot:
-                        break
-                    time.sleep(2)
-            _invalidate_cellular_caches()
-            p_orig = probe_sim_slot(orig_slot, power_sim=False, check_euicc=False)
-            if p_orig.get("iccid"):
-                sync_iccid_traffic_ledger(p_orig["iccid"], orig_slot - 1)
-            update_public_ip_async()
-
-            with SIM_SWITCH_LOCK:
-                FLASH_SWITCH_STATE.update({
-                    "running": False,
-                    "phase": "done",
-                    "finished_at": time.time(),
-                    "captured_sms": list(captured),
-                    "msg": (
-                        f"闪切完成！已捕获 {len(captured)} 条新短信并安全切回 SIM {orig_slot}"
-                        if captured else f"闪切结束，已安全切回 SIM {orig_slot} 恢复上网"
+            return_err = ""
+            try:
+                try:
+                    cur_active = get_active_sim_slot_idx() + 1
+                except Exception:
+                    cur_active = 0
+                if cur_active != orig_slot:
+                    for _attempt in range(2):
+                        try:
+                            r_back = subprocess.run(
+                                ["/opt/mu300/bin/mu300-sim", "switch", str(orig_slot)],
+                                capture_output=True,
+                                text=True,
+                                timeout=120,
+                                env=dict(os.environ, MU300_SIM_WAN_WAIT="45"),
+                            )
+                            if r_back.returncode == 0:
+                                return_err = ""
+                                break
+                            out_lines = ((r_back.stdout or "") + "\n" + (r_back.stderr or "")).strip().splitlines()
+                            return_err = (out_lines[-1].strip() if out_lines else "") or f"切回 SIM {orig_slot} 失败 (rc={r_back.returncode})"
+                        except Exception as e_back:
+                            return_err = f"切回 SIM {orig_slot} 异常: {e_back}"
+                        try:
+                            if (get_active_sim_slot_idx() + 1) == orig_slot:
+                                return_err = ""
+                                break
+                        except Exception:
+                            pass
+                        time.sleep(2)
+                for _step in (
+                    _invalidate_cellular_caches,
+                    lambda: (lambda p: sync_iccid_traffic_ledger(p["iccid"], orig_slot - 1) if p.get("iccid") else None)(
+                        probe_sim_slot(orig_slot, power_sim=False, check_euicc=False) or {}
                     ),
-                })
+                    update_public_ip_async,
+                ):
+                    try:
+                        _step()
+                    except Exception as e_step:
+                        print(f"[FlashSwitch] 切回后收尾步骤异常: {e_step}", file=sys.stderr)
+            finally:
+                # 无论切回过程是否抛异常，都必须释放 running 标志，避免永久阻塞换卡与通信守护
+                with SIM_SWITCH_LOCK:
+                    if return_err:
+                        prev_err = FLASH_SWITCH_STATE.get("error") or ""
+                        FLASH_SWITCH_STATE["error"] = (prev_err + "; " if prev_err else "") + return_err
+                        done_msg = f"⚠️ 自动切回 SIM {orig_slot} 未确认成功：{return_err}，请在双卡页手动检查"
+                    elif captured:
+                        done_msg = f"闪切完成！已捕获 {len(captured)} 条新短信并安全切回 SIM {orig_slot}"
+                    else:
+                        done_msg = f"闪切结束，已安全切回 SIM {orig_slot} 恢复上网"
+                    FLASH_SWITCH_STATE.update({
+                        "running": False,
+                        "phase": "done",
+                        "finished_at": time.time(),
+                        "captured_sms": list(captured),
+                        "msg": done_msg,
+                    })
 
             # 待主卡网络恢复后，立即将捕获到的副卡验证码短信推送出去
             if captured:
@@ -6292,7 +6365,13 @@ class ThreadedHTTPServer(ThreadingMixIn, HTTPServer):
     allow_reuse_address = True
     request_queue_size = 64
 
+MAX_POST_BODY_BYTES = 2 * 1024 * 1024
+
+
 class WebUIHandler(BaseHTTPRequestHandler):
+    # 套接字读写超时 (防 slowloris 慢速连接长期占用线程)；不影响后端处理耗时
+    timeout = 30
+
     def handle_one_request(self):
         try:
             super().handle_one_request()
@@ -6587,12 +6666,54 @@ class WebUIHandler(BaseHTTPRequestHandler):
         else:
             self.send_error(404, "File not found")
 
+    def _read_json_body(self):
+        """安全读取 POST JSON 请求体：限制大小、拒绝畸形输入；失败时已回写错误响应并返回 None"""
+        raw_len = self.headers.get("Content-Length", "0") or "0"
+        try:
+            length = int(raw_len)
+        except (TypeError, ValueError):
+            self.close_connection = True
+            self.send_json({"ok": 0, "error": "bad_request", "detail": "Content-Length 非法"}, code=400)
+            return None
+        if length < 0:
+            self.close_connection = True
+            self.send_json({"ok": 0, "error": "bad_request", "detail": "Content-Length 非法"}, code=400)
+            return None
+        if length > MAX_POST_BODY_BYTES:
+            # 不读取超大请求体，直接关闭连接，避免未鉴权内存耗尽 (MemoryMax=128M)
+            self.close_connection = True
+            self.send_json({"ok": 0, "error": "payload_too_large", "detail": "请求体过大"}, code=413)
+            return None
+        if length == 0:
+            return {}
+        try:
+            body = self.rfile.read(length).decode("utf-8")
+            req_json = json.loads(body) if body.strip() else {}
+        except (UnicodeDecodeError, ValueError):
+            self.send_json({"ok": 0, "error": "bad_request", "detail": "请求体不是合法的 UTF-8 JSON"}, code=400)
+            return None
+        if not isinstance(req_json, dict):
+            self.send_json({"ok": 0, "error": "bad_request", "detail": "请求体必须是 JSON 对象"}, code=400)
+            return None
+        return req_json
+
     def do_POST(self):
         path = self.path.split("?")[0]
-        length = int(self.headers.get("Content-Length", 0))
-        body = self.rfile.read(length).decode("utf-8") if length > 0 else ""
-        req_json = json.loads(body) if body else {}
+        req_json = self._read_json_body()
+        if req_json is None:
+            return
+        try:
+            self._dispatch_post(path, req_json)
+        except (BrokenPipeError, ConnectionResetError):
+            raise
+        except Exception as exc:
+            print(f"[WebUI] POST {path} 处理异常: {type(exc).__name__}: {exc}", file=sys.stderr)
+            try:
+                self.send_json({"ok": 0, "error": "internal_error", "detail": f"{type(exc).__name__}: {str(exc)[:200]}"}, code=500)
+            except Exception:
+                self.close_connection = True
 
+    def _dispatch_post(self, path, req_json):
         # 1. 登录端点 (含防暴力破解保护)
         if path == "/api/login":
             client_ip = self.client_address[0] if self.client_address else "unknown"
@@ -8373,7 +8494,7 @@ def _fetch_github_json(url, timeout=14):
         if "_fetch_url_direct_uplink" in globals() and sys.platform.startswith("linux"):
             try:
                 raw = _fetch_url_direct_uplink(url, timeout=timeout, user_agent=headers["User-Agent"])
-                return json.loads(raw.decode("utf-8"))
+                return json.loads(raw if isinstance(raw, str) else raw.decode("utf-8"))
             except Exception:
                 pass
         raise first_err
@@ -8683,6 +8804,7 @@ def start_mihomo_update_job(req_data):
                         up["asset_url"],
                         gz_tmp,
                         expected_sha256=up.get("asset_sha256", ""),
+                        require_sha256=True,
                         timeout=240,
                         progress_cb=lambda dl, tot: _append_mihomo_upd_log(
                             "downloading_kernel",
