@@ -424,19 +424,23 @@ def get_cellular_ip_info():
 
 def get_overview_data(req=None):
     """The homepage POST and direct GET must expose the same live details (带 4.5s 缓存降低子进程开销)."""
+    force = False
+    if isinstance(req, dict) and "force" in req:
+        req = dict(req)
+        force = bool(req.pop("force"))
+    use_cache = req is None or req == {}
     now = time.time()
     cache = globals().get("OVERVIEW_API_CACHE")
-    if req is None and cache and cache.get("data") is not None and (now - cache.get("time", 0) < 4.5):
+    if use_cache and not force and cache and cache.get("data") is not None and (now - cache.get("time", 0) < 4.5):
         data = dict(cache["data"])
     else:
-        data = run_mu300_api("overview", req) if req is not None else run_mu300_api("overview")
+        data = run_mu300_api("overview") if use_cache else run_mu300_api("overview", req)
         if not isinstance(data, dict):
             return {"ok": 0, "error": "概览数据不可用"}
         if not data.get("ok"):
             return data
-        if cache is not None and req is None:
-            cache["time"] = now
-            cache["data"] = dict(data)
+        if cache is not None and use_cache:
+            cache.update(time=now, data=dict(data))
         data = dict(data)
 
     data["system_version"] = get_system_version()

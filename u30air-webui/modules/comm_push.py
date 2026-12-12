@@ -6,6 +6,8 @@ COMM_PUSH_SEEN_FILE = "/etc/mu300/webui-comm-seen.json"
 COMM_EVENTS_FILE = "/run/mu300/webui-comm-events.json"
 COMM_EVENTS_LOCK = threading.Lock()
 RING_ALERT_DEBOUNCE_SEC = 25.0
+SMS_PUSH_WINDOW_PER_SLOT = 100
+SMS_PUSH_SEEN_LIMIT = 400
 
 
 def extract_sms_otp(text):
@@ -610,7 +612,7 @@ def handle_sim_comm_api(method, req_data):
     return None
 
 
-def _seen_sms_from_list(items, max_items=200):
+def _seen_sms_from_list(items, max_items=SMS_PUSH_SEEN_LIMIT):
     """构建保持插入顺序的短信指纹去重表，严格保留最新 max_items 条"""
     od = collections.OrderedDict()
     for raw in (items or []):
@@ -626,7 +628,7 @@ def _seen_sms_from_list(items, max_items=200):
     return od
 
 
-def _seen_sms_add(seen_od, sig, max_items=200):
+def _seen_sms_add(seen_od, sig, max_items=SMS_PUSH_SEEN_LIMIT):
     """尝试登记新短信指纹：若已存在返回 False；若为新短信则追加并裁剪至最新 max_items 条返回 True"""
     k = str(sig or "").strip()
     if not k or k in seen_od:
@@ -674,13 +676,13 @@ def start_comm_and_quota_watcher():
         ring_debounce_cache = {}
         _sync_tg_bot_worker()
 
-        # 初始化已有短信已读指纹（有序保留最新 200 条），避免服务重启时重复推送历史旧短信
+        # 指纹容量覆盖双卡扫描窗口，并为近期移出窗口的短信保留余量。
         seen_data = _load_json_dict(COMM_PUSH_SEEN_FILE, {"sms": []})
-        seen_sms = _seen_sms_from_list(seen_data.get("sms") or [], max_items=200)
+        seen_sms = _seen_sms_from_list(seen_data.get("sms") or [])
         if not seen_sms:
             init_msgs = list_slot_sms().get("messages") or []
-            for m in reversed(init_msgs):
-                _seen_sms_add(seen_sms, f"{m.get('slot', 1)}:{m.get('id')}:{m.get('time')}", max_items=200)
+            for m in reversed(init_msgs[:SMS_PUSH_WINDOW_PER_SLOT]):
+                _seen_sms_add(seen_sms, f"{m.get('slot', 1)}:{m.get('id')}:{m.get('time')}")
             if seen_sms:
                 _atomic_write_text(COMM_PUSH_SEEN_FILE, json.dumps({"sms": list(seen_sms.keys())}), mode=0o600)
 
@@ -762,9 +764,9 @@ def start_comm_and_quota_watcher():
                     for target_slot in slots_to_read:
                         sms_res = list_slot_sms(target_slot)
                         msgs = sms_res.get("messages") or []
-                        for m in reversed(msgs):
+                        for m in reversed(msgs[:SMS_PUSH_WINDOW_PER_SLOT]):
                             sig = f"{target_slot}:{m.get('id')}:{m.get('time')}"
-                            if not _seen_sms_add(seen_sms, sig, max_items=200):
+                            if not _seen_sms_add(seen_sms, sig):
                                 continue
                             dirty_seen = True
                             if p_cfg.get("enabled") and p_cfg.get("push_sms", True):

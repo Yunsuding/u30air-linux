@@ -2,6 +2,7 @@
 """Shadow/libcrypt authentication, security headers + CSP, declarative GET/POST/RPC route tables & HTTP server."""
 
 _SESSIONS_LOADED = False
+_SESSION_PERSIST_LOCK = threading.Lock()
 _CRYPT_LOCK = threading.Lock()
 _LIBCRYPT_HANDLE = None
 _LIBCRYPT_PROBED = False
@@ -33,13 +34,14 @@ def _ensure_sessions_loaded():
 
 def save_sessions():
     try:
-        with STATE_LOCK:
-            now = time.time()
-            valid = {k: v for k, v in SESSIONS.items() if isinstance(v, dict) and v.get("expire", 0) > now}
-            payload = json.dumps(valid)
-        _atomic_write_text(SESSIONS_FILE, payload, mode=0o600)
-    except Exception:
-        pass
+        with _SESSION_PERSIST_LOCK:
+            with STATE_LOCK:
+                now = time.time()
+                valid = {k: v for k, v in SESSIONS.items() if isinstance(v, dict) and v.get("expire", 0) > now}
+                payload = json.dumps(valid)
+            _atomic_write_text(SESSIONS_FILE, payload, mode=0o600)
+    except Exception as e:
+        print(f"[Auth] 会话落盘失败 ({type(e).__name__})")
 
 
 def _read_shadow_hash(username, shadow_path="/etc/shadow"):

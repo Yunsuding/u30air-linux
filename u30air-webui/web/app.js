@@ -219,7 +219,7 @@ let isAuthed = false;
 let pollTimer = null;
 let netTimer = null;
 let currentActiveTab = 'overview';
-let _overviewInFlight = false;
+let _overviewInFlight = null;
 let _netInFlight = false;
 let _toastTimer = null;
 let _authPromptActive = false;
@@ -948,7 +948,11 @@ async function doLogin() {
 async function doLogout() {
   if (!confirm('确定退出当前登录状态？')) return;
   return withBusy(null, async () => {
-    await fetchJson('/api/logout', { method: 'POST' }, { skipAuthHandling: true, timeout: 10000 });
+    const res = await fetchJson('/api/logout', { method: 'POST' }, { skipAuthHandling: true, timeout: 10000 });
+    if (!res?.ok && res?.status !== 401) {
+      showToast('退出未确认：' + (res?.error || '未收到服务端确认'), false);
+      return;
+    }
     showToast('已安全退出登录');
     handleAuthRequired(false);
   }, '', 'auth.logout');
@@ -1203,14 +1207,17 @@ let _hasRealtimeSample = false;
 let _throughputSampleCount = 0;
 
 async function fetchOverview(manual = false) {
+  while (_overviewInFlight) {
+    if (!manual) return;
+    await _overviewInFlight;
+  }
   if (!isAuthed) return;
-  if (_overviewInFlight) return;
-  _overviewInFlight = true;
+  _overviewInFlight = apiCall('overview', manual ? { force: 1 } : {});
   let data = null;
   try {
-    data = await apiCall('overview');
+    data = await _overviewInFlight;
   } finally {
-    _overviewInFlight = false;
+    _overviewInFlight = null;
   }
   if (data && data.ok) {
     if (data.device) document.getElementById('top-dev-name').innerText = data.device.toUpperCase();
