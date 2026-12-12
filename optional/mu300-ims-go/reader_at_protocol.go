@@ -39,3 +39,18 @@ func checkATSlot(slot, active int, imeiOnly bool) error {
 	}
 	return nil
 }
+
+// Keep the original 64-byte read for modems that require it. A card with
+// shorter records may require automatic length (6700) or an exact Le (6Cxx).
+func readEFDirRecord(read func(int) ([]byte, int, int, error)) ([]byte, int, int, error) {
+	data, sw1, sw2, err := read(64)
+	if err == nil {
+		switch sw1 {
+		case 0x67:
+			return read(0)
+		case 0x6C:
+			return read(sw2)
+		}
+	}
+	return data, sw1, sw2, err
+}

@@ -440,7 +440,9 @@ func (r *atFifoReader) ListApplications(ctx context.Context) ([]simcard.Applicat
 		}
 		seen := map[string]struct{}{}
 		for rec := 1; rec <= 8; rec++ {
-			data, sw1, _, err := r.crsmLocked(ctx, 178, 12032, rec, 4, 64, "")
+			data, sw1, _, err := readEFDirRecord(func(size int) ([]byte, int, int, error) {
+				return r.crsmLocked(ctx, 178, 12032, rec, 4, size, "")
+			})
 			if err != nil || sw1 != 0x90 || len(data) == 0 {
 				break
 			}

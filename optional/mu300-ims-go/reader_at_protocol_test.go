@@ -45,3 +45,29 @@ func TestActiveSIMSlot(t *testing.T) {
 		}
 	}
 }
+
+func TestEFDirRecordLength(t *testing.T) {
+	for _, tc := range []struct {
+		sw1, sw2 int
+		err      error
+		want     string
+	}{
+		{0x90, 0, nil, "[64]"},
+		{0x67, 0, nil, "[64 0]"},
+		{0x6C, 36, nil, "[64 36]"},
+		{0x6A, 0x83, nil, "[64]"},
+		{0x67, 0, errors.New("transport"), "[64]"},
+	} {
+		var sizes []int
+		data, sw1, _, err := readEFDirRecord(func(size int) ([]byte, int, int, error) {
+			sizes = append(sizes, size)
+			if len(sizes) == 1 {
+				return nil, tc.sw1, tc.sw2, tc.err
+			}
+			return make([]byte, 36), 0x90, 0, nil
+		})
+		if fmt.Sprint(sizes) != tc.want || err != tc.err || (len(sizes) == 2 && (len(data) != 36 || sw1 != 0x90)) {
+			t.Errorf("EF_DIR %02x%02x: sizes %v, data %d, result %02x, error %v", tc.sw1, tc.sw2, sizes, len(data), sw1, err)
+		}
+	}
+}
