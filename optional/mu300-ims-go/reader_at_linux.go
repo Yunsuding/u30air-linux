@@ -41,20 +41,17 @@ type atFifoReader struct {
 	cmdFIFO   string
 	atLockDir string
 	seqMu     sync.Mutex
-	cmdSeq    int
 }
 
 var _ simcard.Reader = (*atFifoReader)(nil)
 
 func newATFIFOReader(slot int) *atFifoReader {
-	sNum := 2
 	atDir := "/run/mu300-at4"
 	if slot == 1 {
-		sNum = 1
 		atDir = "/run/mu300-at"
 	}
 	return &atFifoReader{
-		slot:      sNum,
+		slot:      slot,
 		atDir:     atDir,
 		cmdFIFO:   filepath.Join(atDir, "cmd"),
 		atLockDir: filepath.Join(atDir, "lock"),
@@ -149,7 +146,7 @@ func acquireEuiccFlock(ctx context.Context, wait time.Duration) (*os.File, error
 	}
 }
 
-func (r *atFifoReader) withLocks(ctx context.Context, fn func() error) error {
+func (r *atFifoReader) withLocks(ctx context.Context, imeiOnly bool, fn func() error) error {
 	r.seqMu.Lock()
 	defer r.seqMu.Unlock()
 
@@ -167,10 +164,16 @@ func (r *atFifoReader) withLocks(ctx context.Context, fn func() error) error {
 	}
 	defer forceRemoveLockDir(r.atLockDir)
 
+	if err := checkATSlot(r.slot, activeSimSlotNum(), imeiOnly); err != nil {
+		return err
+	}
 	return fn()
 }
 
 func (r *atFifoReader) sendATLocked(ctx context.Context, cmd string, timeoutSec int) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if strings.ContainsAny(cmd, "\r\n\x00") {
 		return "", errors.New("invalid control char in AT command")
 	}
@@ -179,8 +182,7 @@ func (r *atFifoReader) sendATLocked(ctx context.Context, cmd string, timeoutSec 
 	} else if timeoutSec > 90 {
 		timeoutSec = 90
 	}
-	r.cmdSeq++
-	ansPath := filepath.Join(r.atDir, fmt.Sprintf("ans-imsgo-%d-%d", os.Getpid(), r.cmdSeq))
+	ansPath := filepath.Join(r.atDir, nextATAnswerName())
 	_ = os.Remove(ansPath)
 	_ = os.Remove(ansPath + ".part")
 	defer func() {
@@ -215,14 +217,12 @@ func (r *atFifoReader) sendATLocked(ctx context.Context, cmd string, timeoutSec 
 }
 
 func activeSimSlotNum() int {
-	out, err := exec.Command("/opt/mu300/bin/mu300-sim", "active").Output()
-	if err != nil {
-		return 1
+	if _, err := os.Stat("/run/mu300/sim-switching"); !os.IsNotExist(err) {
+		return 0
 	}
-	if strings.Contains(string(out), "2") {
-		return 2
-	}
-	return 1
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	return parseActiveSIMSlot(exec.CommandContext(ctx, "/opt/mu300/bin/mu300-sim", "active").Output())
 }
 
 func (r *atFifoReader) ensureSimReadyLocked(ctx context.Context) error {
@@ -230,20 +230,21 @@ func (r *atFifoReader) ensureSimReadyLocked(ctx context.Context) error {
 	if err == nil && strings.Contains(out, "+CPIN: READY") {
 		return nil
 	}
-	if r.slot != activeSimSlotNum() {
-		_, _ = r.sendATLocked(ctx, "AT+SFUN=2", 10)
-		time.Sleep(1100 * time.Millisecond)
-		out, err = r.sendATLocked(ctx, "AT+CPIN?", 4)
-		if err == nil && strings.Contains(out, "+CPIN: READY") {
-			return nil
-		}
+	if err := checkATSlot(r.slot, activeSimSlotNum(), false); err != nil {
+		return err
+	}
+	_, _ = r.sendATLocked(ctx, "AT+SFUN=2", 10)
+	time.Sleep(1100 * time.Millisecond)
+	out, err = r.sendATLocked(ctx, "AT+CPIN?", 4)
+	if err == nil && strings.Contains(out, "+CPIN: READY") {
+		return nil
 	}
 	return fmt.Errorf("SIM %d 未就绪 (%s)", r.slot, strings.TrimSpace(out))
 }
 
 func (r *atFifoReader) ReadIMEI(ctx context.Context) (string, error) {
 	var imei string
-	err := r.withLocks(ctx, func() error {
+	err := r.withLocks(ctx, true, func() error {
 		out, err := r.sendATLocked(ctx, "AT+CGSN", 4)
 		if err != nil {
 			return err
@@ -433,7 +434,7 @@ func parseCCHO(out string) int {
 
 func (r *atFifoReader) ListApplications(ctx context.Context) ([]simcard.Application, error) {
 	var apps []simcard.Application
-	err := r.withLocks(ctx, func() error {
+	err := r.withLocks(ctx, false, func() error {
 		if err := r.ensureSimReadyLocked(ctx); err != nil {
 			return err
 		}
@@ -504,7 +505,7 @@ func parseEFDirRecord(raw []byte) []simcard.Application {
 
 func (r *atFifoReader) FileAttributes(ctx context.Context, file simcard.FileRef) (simcard.FileAttributes, error) {
 	var attrs simcard.FileAttributes
-	err := r.withLocks(ctx, func() error {
+	err := r.withLocks(ctx, false, func() error {
 		if len(file.AID) == 0 && len(file.Path) == 2 {
 			fid := int(file.Path[0])<<8 | int(file.Path[1])
 			fcp, sw1, _, err := r.crsmLocked(ctx, 192, fid, 0, 0, 0, "")
@@ -560,7 +561,7 @@ func (r *atFifoReader) FileAttributes(ctx context.Context, file simcard.FileRef)
 
 func (r *atFifoReader) ReadTransparent(ctx context.Context, req simcard.TransparentRead) ([]byte, error) {
 	var result []byte
-	err := r.withLocks(ctx, func() error {
+	err := r.withLocks(ctx, false, func() error {
 		if len(req.File.AID) == 0 && len(req.File.Path) == 2 {
 			fid := int(req.File.Path[0])<<8 | int(req.File.Path[1])
 			readLen := int(req.Length)
@@ -621,7 +622,7 @@ func (r *atFifoReader) ReadTransparent(ctx context.Context, req simcard.Transpar
 
 func (r *atFifoReader) ReadRecord(ctx context.Context, req simcard.RecordRead) ([]byte, error) {
 	var result []byte
-	err := r.withLocks(ctx, func() error {
+	err := r.withLocks(ctx, false, func() error {
 		ch, err := r.openChannelLocked(ctx, req.File.AID)
 		if err != nil {
 			return err
@@ -659,7 +660,7 @@ func (r *atFifoReader) Authenticate3G(ctx context.Context, req simcard.Authentic
 		return nil, errors.New("RAND and AUTN must each be 16 bytes")
 	}
 	var payload []byte
-	err := r.withLocks(ctx, func() error {
+	err := r.withLocks(ctx, false, func() error {
 		ch, err := r.openChannelLocked(ctx, req.AID)
 		if err != nil {
 			return err
