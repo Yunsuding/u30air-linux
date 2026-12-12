@@ -306,20 +306,29 @@ class PushReliabilityQueue:
             self._save(state)
             return is_dup
 
-    def enqueue(self, category: str, title: str, body: str, otp_code: str = "", meta: dict = None, error: str = "", now: float = None) -> str:
+    def enqueue(self, category: str, title: str, body: str, otp_code: str = "", meta: dict = None, error: str = "", now: float = None, target: str = "", channel: str = "", immediate: bool = False) -> str:
         ts = float(time.time() if now is None else now)
         with self._locked_queue():
             state = self._load()
-            item_id = f"rq-{int(ts * 1000)}-{len(state['items'])}"
+            event_id = self.make_fingerprint(category, title, body)
+            if target:
+                for item in state["items"]:
+                    if item.get("event_id") == event_id and item.get("target") == target:
+                        return item["id"]
+            item_id = "rq-" + os.urandom(10).hex()
             entry = {
                 "id": item_id,
+                "event_id": event_id,
+                "target": target,
+                "channel": channel,
                 "category": str(category or "sms"),
                 "title": str(title or ""),
                 "body": str(body or ""),
                 "otp_code": str(otp_code or ""),
                 "meta": dict(meta or {}),
                 "attempts": 0,
-                "next_try": ts + self.backoff_steps[0],
+                "next_try": ts if immediate else ts + self.backoff_steps[0],
+                "initial": bool(immediate),
                 "last_error": str(error or "")[:120],
                 "created_at": ts,
             }
@@ -377,6 +386,7 @@ class PushReliabilityQueue:
             last_err = state.get("last_error") or (items[-1].get("last_error") if items else self._last_error)
             return {
                 "pending": len(items),
+                "oldest_age_s": max([0] + [int(time.time() - float(i.get("created_at") or time.time())) for i in items]),
                 "max_items": self.max_items,
                 "last_error": str(last_err or ""),
             }

@@ -10,6 +10,7 @@ import contextlib
 import csv
 from datetime import date, datetime, timedelta
 import html
+import hashlib
 import io
 import json
 import os
@@ -186,7 +187,7 @@ def normalize_message_record(rec: dict, default_channel: str = "vowifi", card_la
     if not status:
         status = "delivered" if direction == "inbound" else ""
 
-    return {
+    out = {
         "id": str(r.get("id") or f"{ch}-{slot}-{hash((peer, text, r.get('time', ''))) & 0xFFFFFFFF:08x}"),
         "direction": direction,
         "kind": kind,
@@ -203,40 +204,104 @@ def normalize_message_record(rec: dict, default_channel: str = "vowifi", card_la
         "delivery_status": status,
         "error": str(r.get("error") or ""),
     }
+    if kind == "call" or any(k in r for k in ("audio_id", "transcript", "translation", "voice_status", "sdp_codecs")):
+        out["audio_id"] = str(r.get("audio_id") or "")
+        try:
+            out["duration_sec"] = round(float(r.get("duration_sec") or 0.0), 2)
+        except (TypeError, ValueError):
+            out["duration_sec"] = 0.0
+        out["codec"] = str(r.get("codec") or "")
+        out["transcript"] = str(r.get("transcript") or "")
+        out["translation"] = str(r.get("translation") or "")
+        out["target_lang"] = str(r.get("target_lang") or "")
+        out["voice_status"] = str(r.get("voice_status") or "")
+        out["sdp_codecs"] = str(r.get("sdp_codecs") or "")
+        out["end_reason"] = str(r.get("end_reason") or "")
+    return out
+
+
+def _message_store(path, *, writing=False):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            original = json.load(f)
+    except FileNotFoundError:
+        return {"version": 1, "items": []}
+    data = {"items": original} if isinstance(original, list) else original
+    if (not isinstance(data, dict) or not isinstance(data.get("items"), list)
+            or any(not isinstance(item, dict) for item in data["items"])
+            or data.get("version", 1) != 1):
+        raise ValueError("消息历史格式无法识别，已停止写入")
+    if writing and "version" not in data:
+        backup = str(path) + ".pre-v1"
+        if not os.path.exists(backup):
+            _atomic_write_json(backup, original, mode=0o600)
+        data["version"] = 1
+    return data
 
 
 def load_messages(path: str = None, limit: int = MAX_MESSAGES) -> list:
-    target = path or DEFAULT_MESSAGES_FILE
-    data = _load_json(target, {"items": []})
-    items = data.get("items") if isinstance(data, dict) else []
-    if not isinstance(items, list):
-        items = []
-    return items[: max(1, int(limit or MAX_MESSAGES))]
+    data = _message_store(path or DEFAULT_MESSAGES_FILE)
+    return data["items"][: max(1, int(limit or MAX_MESSAGES))]
 
 
 def append_message(record: dict, path: str = None, max_items: int = MAX_MESSAGES):
     target = path or DEFAULT_MESSAGES_FILE
     with _store_file_lock(target):
-        data = _load_json(target, {"items": []})
-        items = data.get("items") if isinstance(data, dict) else []
-        if not isinstance(items, list):
-            items = []
-        items.insert(0, dict(record or {}))
-        _atomic_write_json(target, {"items": items[: max(1, int(max_items or MAX_MESSAGES))]}, mode=0o600)
+        data = _message_store(target, writing=True)
+        data["items"].insert(0, dict(record or {}))
+        del data["items"][max(1, int(max_items or MAX_MESSAGES)):]
+        _atomic_write_json(target, data, mode=0o600)
 
 
-def clear_messages(path: str = None):
+def update_message(msg_id: str, patch: dict, path: str = None):
+    """Update an existing message record by id under file lock; returns updated dict or None."""
+    target_id = str(msg_id or "").strip()
+    if not target_id or not isinstance(patch, dict):
+        return None
     target = path or DEFAULT_MESSAGES_FILE
     with _store_file_lock(target):
-        _atomic_write_json(target, {"items": []}, mode=0o600)
+        data = _message_store(target, writing=True)
+        items = data["items"]
+        updated = None
+        new_items = []
+        for raw in items:
+            if not isinstance(raw, dict):
+                continue
+            item = dict(raw)
+            if str(item.get("id") or "") == target_id:
+                item.update(patch)
+                updated = dict(item)
+            new_items.append(item)
+        if updated is not None:
+            data["items"] = new_items
+            _atomic_write_json(target, data, mode=0o600)
+        return updated
+
+
+def clear_messages(path: str = None, delete_audio=False, voicemail_dir=None):
+    target = path or DEFAULT_MESSAGES_FILE
+    with _store_file_lock(target):
+        data = _message_store(target, writing=True)
+        ids = {str(item.get("audio_id") or "") for item in data["items"]} - {""}
+        if delete_audio:
+            from .voice_media import resolve_recording_path, VOICEMAIL_DIR
+            for audio_id in ids:
+                audio_path, _ = resolve_recording_path(audio_id, voicemail_dir=voicemail_dir or VOICEMAIL_DIR)
+                if audio_path:
+                    try:
+                        os.unlink(audio_path)
+                    except FileNotFoundError:
+                        pass
+        data["items"] = []
+        _atomic_write_json(target, data, mode=0o600)
 
 
 def mark_messages_read(path: str = None, peer: str = "", iccid_masked: str = "", ids=None, mark_all: bool = False) -> int:
     target = path or DEFAULT_MESSAGES_FILE
     with _store_file_lock(target):
-        data = _load_json(target, {"items": []})
-        items = data.get("items") if isinstance(data, dict) else []
-        if not isinstance(items, list) or not items:
+        data = _message_store(target, writing=True)
+        items = data["items"]
+        if not items:
             return 0
         id_set = set(str(x) for x in ids) if isinstance(ids, (list, tuple, set)) and ids else None
         peer_norm = str(peer or "").strip().lower()
@@ -263,7 +328,8 @@ def mark_messages_read(path: str = None, peer: str = "", iccid_masked: str = "",
                     changed += 1
             new_items.append(item)
         if changed:
-            _atomic_write_json(target, {"items": new_items}, mode=0o600)
+            data["items"] = new_items
+            _atomic_write_json(target, data, mode=0o600)
         return changed
 
 
@@ -424,6 +490,15 @@ def export_messages_payload(items: list, fmt: str = "html", title: str = "U30Air
         for r in rows:
             d_lbl = "呼入/来电" if r.get("kind") == "call" else ("发出" if r.get("direction") == "outbound" else "收到")
             otp_b = f"<span class='otp'>OTP: {html.escape(r['otp_code'], quote=True)}</span>" if r.get("otp_code") else ""
+            extra_parts = []
+            if r.get("translation"):
+                t_lbl = r.get("target_lang") or "译文"
+                extra_parts.append(f"[{t_lbl}] {r['translation']}")
+            if r.get("transcript"):
+                extra_parts.append(f"[原文] {r['transcript']}")
+            body_txt = r.get("text", "")
+            if extra_parts:
+                body_txt = (body_txt + "\n" if body_txt else "") + "\n".join(extra_parts)
             cards_html.append(
                 "<div class='msg'>"
                 f"<div class='meta'><span class='badge'>{html.escape(d_lbl, quote=True)}</span>"
@@ -431,7 +506,7 @@ def export_messages_payload(items: list, fmt: str = "html", title: str = "U30Air
                 f"<span class='card'>{html.escape(r.get('card_label', ''), quote=True)} · {html.escape(r.get('channel', ''), quote=True)}</span>"
                 f"{otp_b}"
                 f"<span class='time'>{html.escape(r.get('time', ''), quote=True)}</span></div>"
-                f"<div class='body'>{html.escape(r.get('text', ''), quote=True)}</div>"
+                f"<div class='body'>{html.escape(body_txt, quote=True)}</div>"
                 "</div>"
             )
         body_inner = "".join(cards_html) or "<p class='empty'>暂无消息记录</p>"
@@ -613,7 +688,35 @@ def list_keepalive(path: str = None, now_ts: float = None) -> list:
     return out
 
 
-def collect_due_keepalive_alerts(path: str = None, thresholds=KEEPALIVE_ALERT_THRESHOLDS, now_ts: float = None) -> list:
+def _keepalive_id(key, due, threshold):
+    return hashlib.sha256(f"{key}:{due}:{threshold}".encode()).hexdigest()[:24]
+
+
+def ack_keepalive_alert(alert, path=None, *, check_only=False):
+    """仅确认仍属同一张卡、同一周期的通知，忽略已续期或删除的号码。"""
+    target = path or DEFAULT_KEEPALIVE_FILE
+    tag = str(alert.get("threshold") or "")
+    with _store_file_lock(target):
+        data = _load_json(target, {"cards": {}})
+        for key, rec in data.get("cards", {}).items():
+            if not rec.get("enabled", True):
+                continue
+            days = max(7, min(730, int(rec.get("cycle_days") or 180)))
+            due = _parse_ymd(rec.get("last_activity") or "", date.today()) + timedelta(days=days)
+            if _keepalive_id(key, due, tag) != alert.get("alert_id"):
+                continue
+            left = (due - date.today()).days
+            if left != alert.get("days_left"):
+                return False
+            seen = list(rec.get("notified_thresholds") or [])
+            if not check_only and tag not in seen:
+                rec["notified_thresholds"] = (seen + [tag])[-12:]
+                _atomic_write_json(target, data, mode=0o600)
+            return True
+    return False
+
+
+def collect_due_keepalive_alerts(path: str = None, thresholds=KEEPALIVE_ALERT_THRESHOLDS, now_ts: float = None, mark=True) -> list:
     target = path or DEFAULT_KEEPALIVE_FILE
     with _store_file_lock(target):
         data = _load_json(target, {"cards": {}})
@@ -644,9 +747,10 @@ def collect_due_keepalive_alerts(path: str = None, thresholds=KEEPALIVE_ALERT_TH
             seen_tags = list(rec.get("notified_thresholds") or [])
             if tag in seen_tags:
                 continue
-            seen_tags.append(tag)
-            rec["notified_thresholds"] = seen_tags[-12:]
-            dirty = True
+            if mark:
+                seen_tags.append(tag)
+                rec["notified_thresholds"] = seen_tags[-12:]
+                dirty = True
 
             masked = mask_iccid(raw_k)
             label = str(rec.get("label") or masked)
@@ -658,6 +762,8 @@ def collect_due_keepalive_alerts(path: str = None, thresholds=KEEPALIVE_ALERT_TH
                 title = f"[保号临期提醒] {label} 剩余 {days_left} 天"
                 body = f"卡片 {label} ({masked}) 将于 {due_s} 到期（剩余 {days_left} 天），建议近期通过 VoWiFi 发送保号短信或打卡活跃。"
             alerts.append({
+                "threshold": tag,
+                "alert_id": _keepalive_id(raw_k, due_d, tag),
                 "iccid_masked": masked,
                 "label": label,
                 "days_left": days_left,

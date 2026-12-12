@@ -24,7 +24,12 @@ rm -f /etc/systemd/system/mu300-vpn-mihomo.service.d/affinity.conf
 rmdir /etc/systemd/system/mu300-vpn-mihomo.service.d 2>/dev/null || true
 systemctl daemon-reload
 
-echo "[3/3] Removing /opt/u30air-webui ..."
-rm -rf /opt/u30air-webui
+echo "[3/3] Removing program files, keeping user policies and the device blocklist ..."
+# Keep the list for the existing rules and for a subsequent reinstall. Do not
+# remove system rules that could also have been created outside this panel.
+cd /opt/u30air-webui || exit 0
+rm -rf -- modules web bin service __pycache__
+rm -f -- server.py .sessions.json
+echo "Settings, blocklist and notification destinations are retained. Review them before reinstalling."
 
 echo "[✓] Uninstall complete. To re-enable Cockpit (9090): sudo systemctl enable --now cockpit.socket"

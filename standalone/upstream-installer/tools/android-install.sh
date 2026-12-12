@@ -487,7 +487,7 @@ extra_keep_vpn() {  # extra_keep_vpn DISK OLDROOT: the system being replaced use
     grep -q '^ENABLE=1' "$2/etc/mu300/vpn.conf" 2>/dev/null || return 0
     [ ! -f "$1/extra/vpn/bin/mu300-vpn" ] || return 0
     say "WARNING: the VPN was on in the previous system, and the VPN module is not installed: the VPN stays off"
-    say "  until it is: on the device, sudo mu300-extra install vpn (github.com/dikeckaan/mu300-linux-vpn)"
+    say "  until it is: provision the local VPN bundle with standalone/provision_device.py"
 }
 # vpn_killswitch_wanted ROOT: the VPN on with its kill switch in the system at ROOT - a copy of the images'
 # lib/vpn-orphan.sh (tests/test_vpn_hooks.py holds the copies to one matrix): ENABLE from vpn.conf, KILL_SWITCH from

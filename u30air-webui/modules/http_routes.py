@@ -508,6 +508,7 @@ CSP_POLICY = (
     "script-src 'self'; "
     "style-src 'self' 'unsafe-inline'; "
     "img-src 'self' data: blob:; "
+    "media-src 'self'; "
     "connect-src 'self'; "
     "font-src 'self' data:; "
     "object-src 'none'; "
@@ -516,6 +517,13 @@ CSP_POLICY = (
     "frame-ancestors 'none'"
 )
 _WEB_MODULE_JS_RE = re.compile(r"/modules/[a-z0-9_]+\.js")
+VOWIFI_VOICEMAIL_DIR = os.environ.get("MU300_VOWIFI_VOICEMAIL_DIR", "/run/mu300/voicemail")
+_SAFE_RECORDING_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,80}\.(wav|amr|awb)$")
+_RECORDING_MIME_TYPES = {
+    ".wav": "audio/wav",
+    ".amr": "audio/amr",
+    ".awb": "audio/amr-wb",
+}
 
 
 def _build_lan_policies_payload():
@@ -636,6 +644,42 @@ def _get_vpn_exit_ip(h):
     h.send_json(probe_dual_exit_ips())
 
 
+def _get_vowifi_recording(h):
+    raw_path = getattr(h, "path", "")
+    query = raw_path.split("?", 1)[1] if "?" in raw_path else ""
+    qs = urllib.parse.parse_qs(query, keep_blank_values=False)
+    rec_id = str((qs.get("id") or [""])[0]).strip()
+    if not _SAFE_RECORDING_ID_RE.fullmatch(rec_id):
+        h.send_json({"ok": 0, "error": "invalid_recording_id"}, code=400)
+        return
+    base_dir = os.path.realpath(VOWIFI_VOICEMAIL_DIR)
+    cand = os.path.realpath(os.path.join(base_dir, rec_id))
+    if cand == base_dir or not cand.startswith(base_dir + os.sep):
+        h.send_json({"ok": 0, "error": "invalid_recording_id"}, code=400)
+        return
+    if not os.path.isfile(cand):
+        h.send_json({"ok": 0, "error": "recording_not_found"}, code=404)
+        return
+    ext = os.path.splitext(rec_id)[1].lower()
+    ctype = _RECORDING_MIME_TYPES.get(ext, "application/octet-stream")
+    fsize = os.path.getsize(cand)
+    h.send_response(200)
+    h._send_security_headers()
+    h.send_header("Content-Type", ctype)
+    h.send_header("Content-Disposition", f'inline; filename="{rec_id}"')
+    h.send_header("Cache-Control", "no-store")
+    h.send_header("Accept-Ranges", "none")
+    h.send_header("Content-Length", str(fsize))
+    h.end_headers()
+    if getattr(h, "command", "GET") != "HEAD":
+        with open(cand, "rb") as f:
+            while True:
+                chunk = f.read(65536)
+                if not chunk:
+                    break
+                h.wfile.write(chunk)
+
+
 GET_ROUTES = {
     "/api/ping": (_get_ping, False),
     "/api/auth/status": (_get_auth_status, False),
@@ -652,6 +696,7 @@ GET_ROUTES = {
     "/api/wifi/clients": (_get_wifi_clients, True),
     "/api/lan/policies": (_get_lan_policies, True),
     "/api/vpn/exit_ip": (_get_vpn_exit_ip, True),
+    "/api/vowifi/recording": (_get_vowifi_recording, True),
 }
 
 
@@ -697,26 +742,10 @@ RPC_HANDLERS = {
 
 def _forward_mu300_api_call(method, req_data):
     api_req_data = dict(req_data) if isinstance(req_data, dict) else {}
+    # 原生 hotspot_check 一次校验全部字段，失败时不得预写配置或降级丢弃 country。
     if method == "wifi.set" and isinstance(api_req_data.get("country"), str):
-        cc_val = api_req_data["country"].strip().upper()
-        if re.fullmatch(r"[A-Z0-9]{2}", cc_val) and os.path.exists(HOTSPOT_CONF_PATH):
-            try:
-                with open(HOTSPOT_CONF_PATH, "r", encoding="utf-8", errors="ignore") as hf:
-                    h_lines = [ln for ln in hf.read().splitlines() if not ln.startswith("COUNTRY=")]
-                h_lines.append(f"COUNTRY={cc_val}")
-                _atomic_write_text(HOTSPOT_CONF_PATH, "\n".join(h_lines) + "\n", mode=0o600)
-            except Exception:
-                pass
-        resp = run_mu300_api(method, api_req_data)
-        if isinstance(resp, dict) and not resp.get("ok") and resp.get("detail") == "country":
-            fallback_req = {k: v for k, v in api_req_data.items() if k != "country"}
-            if fallback_req:
-                resp = run_mu300_api(method, fallback_req)
-            else:
-                subprocess.run(["systemctl", "restart", "mu300-hotspot"], capture_output=True, timeout=20)
-                resp = {"ok": 1, "restart": True}
-    else:
-        resp = run_mu300_api(method, req_data)
+        api_req_data["country"] = api_req_data["country"].strip().upper()
+    resp = run_mu300_api(method, api_req_data)
 
     if method == "vpn.engines" and isinstance(resp, dict) and isinstance(resp.get("engines"), list):
         enrich_vpn_engines_list(resp["engines"])
@@ -789,11 +818,23 @@ def _post_logs_policy(h, req_json, _user=None):
         pol["max_logcat_kb"] = max(128, min(4096, int(req_json["max_logcat_kb"])))
     if "mihomo_log_level" in req_json and req_json["mihomo_log_level"] in ("silent", "error", "warning", "info"):
         pol["mihomo_log_level"] = req_json["mihomo_log_level"]
-    save_log_policy(pol)
-    apply_journald_policy(pol["max_journal_mb"], pol["retention_days"])
-    apply_mihomo_log_level(pol["mihomo_log_level"])
+    try:
+        if not save_log_policy(pol):
+            raise OSError("未写入日志策略")
+    except Exception as exc:
+        h.send_json({"ok": 0, "saved": False, "error": f"日志策略保存失败：{exc}"})
+        return
+    try:
+        journal_ok = apply_journald_policy(pol["max_journal_mb"], pol["retention_days"])
+        mihomo_ok = apply_mihomo_log_level(pol["mihomo_log_level"])
+        failed = [name for name, ok in (("journald", journal_ok), ("Mihomo", mihomo_ok)) if not ok]
+        if failed:
+            raise RuntimeError("、".join(failed))
+    except Exception as exc:
+        h.send_json({"ok": 0, "saved": True, "error": f"策略已保存，应用失败：{exc}，请重试"})
+        return
     run_log_cleanup(target="all", force_truncate=False)
-    h.send_json({"ok": 1, "msg": "日志保留与自动清理策略已生效", "status": get_storage_and_logs_status()})
+    h.send_json({"ok": 1, "msg": "日志策略已保存，Mihomo 将在下次加载配置时使用新等级", "status": get_storage_and_logs_status()})
 
 
 def _post_wifi_kick(h, req_json, _user=None):

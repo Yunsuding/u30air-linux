@@ -104,6 +104,11 @@ def verify_runtime_manifest():
     if not manifest_path.exists():
         return
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert len(manifest["entries"]) == manifest["entry_count"]
+    recorded = {row["repo_path"] for row in manifest["entries"] if row["type"] == "file"}
+    actual = {p.relative_to(rt_dir).as_posix() for p in rt_dir.rglob("*")
+              if p.is_file() and p != manifest_path and p.suffix != ".pyc" and "__pycache__" not in p.parts}
+    assert actual == recorded, f"Untracked or missing runtime files: {actual ^ recorded}"
     file_count = 0
     for entry in manifest.get("entries", []):
         if entry.get("type") != "file":

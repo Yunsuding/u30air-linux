@@ -242,10 +242,10 @@ function renderLanPolicies(policies) {
         </div>
         <div class="flex flex-wrap items-center gap-2 self-end sm:self-auto">
           ${policySwitchBtns}
-          <button type="button" data-action="prefillBindForm" ${dataArgs(item.mac || '', item.ip || '', item.name || '', grp)} class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition">
+          <button type="button" data-action="prefillBindForm" ${dataArgs(item.mac || '', item.ip || '', item.name || '', grp, item.policy_id || '')} class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition">
             编辑
           </button>
-          <button type="button" data-action="removeClientBind" ${dataArgs(item.mac || '', item.ip || '')} class="px-2.5 py-1 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/30 transition">
+          <button type="button" data-action="removeClientBind" ${dataArgs(item.mac || '', item.ip || '', item.policy_id || '')} class="px-2.5 py-1 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/30 transition">
             删除
           </button>
         </div>
@@ -259,13 +259,16 @@ function fillQuickStaticIp(suffix) {
   if (ipInput) ipInput.value = `${currentLanSubnet}${suffix}`;
 }
 
+let editingPolicyId = '';
 function clearBindForm() {
+  editingPolicyId = '';
   if (document.getElementById('bind-dev-name')) document.getElementById('bind-dev-name').value = '';
   if (document.getElementById('bind-dev-mac')) document.getElementById('bind-dev-mac').value = '';
   if (document.getElementById('bind-dev-ip')) document.getElementById('bind-dev-ip').value = '';
 }
 
-function prefillBindForm(mac, ip, name, group) {
+function prefillBindForm(mac, ip, name, group, policyId = '') {
+  editingPolicyId = policyId;
   if (document.getElementById('bind-dev-name')) document.getElementById('bind-dev-name').value = name || '';
   if (document.getElementById('bind-dev-mac')) document.getElementById('bind-dev-mac').value = mac || '';
   if (document.getElementById('bind-dev-ip')) document.getElementById('bind-dev-ip').value = ip || `${currentLanSubnet}10`;
@@ -301,7 +304,7 @@ async function quickSetClientGroup(mac, ip, name, group) {
         static_dhcp: !!mac,
         reconnect: false
       })
-    });
+    }, { timeout: 120000 });
     if (res && res.ok) {
       showToast(res.msg || '分流策略已生效');
       fetchWifiClients(false);
@@ -330,9 +333,10 @@ async function submitClientBind() {
         ip,
         group,
         static_dhcp: !!mac,
-        reconnect
+        reconnect,
+        policy_id: editingPolicyId
       })
-    });
+    }, { timeout: 120000 });
     if (res && res.ok) {
       showToast(res.msg || '固定 IP 与策略组分流已生效');
       clearBindForm();
@@ -343,16 +347,17 @@ async function submitClientBind() {
   }, '保存中...', 'lan.bind');
 }
 
-async function removeClientBind(mac, ip) {
+async function removeClientBind(mac, ip, policyId = '') {
   if (!confirm(`确定移除设备 (${mac || ip}) 的固定 IP 与策略组绑定吗？移除后将恢复默认策略组。`)) return;
   return withBusy(null, async () => {
     showToast('正在移除绑定并更新分流规则...');
     const res = await fetchJson('/api/lan/unbind', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mac, ip })
-    });
+      body: JSON.stringify({ mac, ip, policy_id: policyId })
+    }, { timeout: 120000 });
     if (res && res.ok) {
+      if (editingPolicyId && editingPolicyId === policyId) clearBindForm();
       showToast(res.msg || '已移除绑定');
       fetchWifiClients(false);
     } else {
@@ -505,12 +510,14 @@ async function loadWifiTab() {
     }
     const btn = document.getElementById('btn-wifi-toggle');
     if (btn) {
+      btn.dataset.enabled = res.enabled ? '1' : '0';
       btn.innerText = res.enabled ? '🟢 Wi-Fi 已开启 (点此关热点省电)' : '⚪ Wi-Fi 已关闭 (点此开启热点)';
       btn.className = res.enabled
         ? 'px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-black font-semibold text-xs transition shrink-0'
         : 'px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 font-semibold text-xs border border-slate-700 transition shrink-0';
     }
   }
+  return res;
 }
 
 async function saveWifiConfig() {
@@ -540,11 +547,22 @@ async function saveWifiConfig() {
 async function toggleWifiPower() {
   return withBusy('btn-wifi-toggle', async () => {
     const btn = document.getElementById('btn-wifi-toggle');
-    const isUp = btn && btn.innerText.includes('已开启');
-    showToast(isUp ? '正在关闭 Wi-Fi 射频省电（5G 蜂窝保持在线）...' : '正在唤醒开启 Wi-Fi 热点...');
-    await apiCall('wifi.power', { state: isUp ? 'off' : 'on' });
-    setTimeout(loadWifiTab, 2500);
-  }, '切换中...', 'wifi.power');
+    if (!btn || !['0', '1'].includes(btn.dataset.enabled)) {
+      await loadWifiTab();
+      return showToast('正在确认热点状态，确认后请再操作', false);
+    }
+    const isUp = btn.dataset.enabled === '1';
+    showToast(isUp ? '正在关闭 Wi-Fi 热点...' : '正在开启 Wi-Fi 热点...');
+    const res = await apiCall('wifi.power', { state: isUp ? 'off' : 'on' });
+    if (!res?.ok) return showToast('切换失败: ' + (res?.detail || res?.error || '未收到响应'), false);
+    // 原生接口异步启停服务，操作完成前保持互斥。不要让 withBusy 恢复旧按钮文案。
+    await new Promise(resolve => setTimeout(resolve, 2500));
+    const actual = await loadWifiTab();
+    if (!actual?.ok || !!actual.enabled === isUp) {
+      delete btn.dataset.enabled;
+      showToast('已提交，暂未确认热点状态，请重新连接后刷新', false);
+    }
+  }, '', 'wifi.power');
 }
 
 async function scanWifiNetworks() {
@@ -554,10 +572,13 @@ async function scanWifiNetworks() {
   const res = await apiCall('wificlient.scan');
   let networks = (res && res.networks) || [];
   if (!networks.length && res && res.text) {
-    const lines = res.text.trim().split('\n').slice(1);
+    const lines = res.text.split('\n');
     networks = lines.map(line => {
+      // wifi-client scan 输出「信号 dBm  加密方式  SSID」，部分底座返回原始 wpa_cli 表格。
+      const match = line.match(/^\s*(-?\d+)\s+dBm\s+(\S+)\s+(.+)$/);
+      if (match) return { signal: match[1], flags: match[2], ssid: match[3] };
       const parts = line.trim().split(/\t+/);
-      if (parts.length >= 5) {
+      if (parts.length >= 5 && !/^bssid/i.test(parts[0])) {
         return { bssid: parts[0], freq: parts[1], signal: parts[2], flags: parts[3], ssid: parts.slice(4).join(' ') };
       }
       return null;
@@ -594,29 +615,33 @@ async function submitManualJoinWifi() {
   const ssid = (document.getElementById('manual-join-ssid')?.value || '').trim();
   const psk = document.getElementById('manual-join-psk')?.value || '';
   if (!ssid) return showToast('请输入上级 Wi-Fi 名称 (SSID)', false);
-  showToast(`正在配置连接上级 Wi-Fi: ${ssid}...`);
-  const req = { ssid };
-  if (psk) req.psk = psk;
-  const res = await apiCall('wificlient.join', req);
-  if (res && res.ok) {
-    showToast(`已成功连接至 ${ssid}`);
-  } else {
-    showToast('连接失败: ' + ((res && (res.detail || res.error)) || ''), false);
-  }
+  return joinWifiNetwork(ssid, psk);
 }
 
 async function promptJoinWifi(ssid) {
   const psk = prompt(`请输入 Wi-Fi【${ssid}】的密码（开放网络留空）：`, '');
-  if (psk === null) return;
-  showToast(`正在连接上级 Wi-Fi: ${ssid}...`);
-  const req = { ssid };
-  if (psk) req.psk = psk;
-  const res = await apiCall('wificlient.join', req);
-  if (res && res.ok) {
-    showToast(`已成功连接至 ${ssid}`);
-  } else {
-    showToast('连接失败: ' + ((res && (res.detail || res.error)) || ''), false);
-  }
+  if (psk !== null) return joinWifiNetwork(ssid, psk);
+}
+
+async function joinWifiNetwork(ssid, password) {
+  return withBusy(null, async () => {
+    const req = password ? { ssid, password } : { ssid, open: true };
+    const res = await apiCall('wificlient.join', req);
+    if (!res?.ok) return showToast('连接失败: ' + (res?.detail || res?.error || '未收到响应'), false);
+    showToast(`正在连接上级 Wi-Fi: ${ssid}，热点可能暂时断开`);
+    let started;
+    for (let i = 0; i < 95; i++) {
+      await new Promise(resolve => setTimeout(resolve, 2000));
+      const status = await apiCall('job.status');
+      const job = status?.job;
+      if (!status?.ok || job?.kind !== 'wifi-join' || (started && job.started !== started)) break;
+      started = job.started;
+      if (job.state === 'running') continue;
+      if (job.state === 'done' && job.rc === 0) return showToast(`已成功连接至 ${ssid}`);
+      return showToast('连接失败: ' + (job.text?.trim().split('\n').pop() || '任务已中断'), false);
+    }
+    showToast('连接已提交，暂未确认结果，请重新连接后刷新', false);
+  }, '连接中...', 'wificlient.join');
 }
 
 window.registerActions({

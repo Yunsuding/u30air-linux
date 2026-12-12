@@ -63,15 +63,8 @@
 # MU300_SYNC_BOOTCHAIN=0 skips that.
 # An update never goes back to an older release by itself (the device refuses before it writes anything: the older
 # release's updater may not carry over everything of the user's): MU300_DOWNGRADE=yes allows it.
-# It first brings this copy of the project up to date with GitHub (MU300_NO_SELF_UPDATE=1 skips that), and asks for
-# the language (MU300_LANG=en|tr|zh skips that). Started by a person at a terminal for a plain installation, it then
-# offers the graphical installer of gui/, a window that drives this script (MU300_GUI=0: never ask, MU300_GUI=1:
-# start it without asking; it needs a Python 3.8 or newer with tkinter, which tools/gui-launch.sh looks for).
-#
-# Prebuilt: needs adb, python3, lz4, curl. Downloads the images of the newest release (or $MU300_RELEASE) and checks
-# their sha256. When GitHub has a prerelease newer than that release it asks whether to install the beta instead
-# (default: no; tools/releases.sh). The VPN, when wanted, is the module of github.com/dikeckaan/mu300-linux-vpn: its latest release
-# (MU300_VPN_URL: another place with its files and SHA256SUMS; MU300_VPN_MODULE=FILE: a copy on this computer).
+# U30Air Linux uses an unpacked, verified local package. It never self-updates.
+# Prebuilt: needs adb, python3 and lz4. Optional VPN via MU300_VPN_MODULE (local file).
 # Build:    needs adb, docker, python3, lz4 and the kernel outputs in $MU300_KERNEL_OUT (default: out/, kernel/build-all.sh).
 # The published images contain no proprietary files: Wi-Fi/Bluetooth firmware and the Android modem/GPU userspace are
 # pulled from *your* device into $MU300_WORK (default: work/), never leave the host except to your device.
@@ -110,7 +103,7 @@ done
 . "$TOP/tools/answers.sh"    # say, die, ask; the answers mode and the progress stream
 answers_setup                # (before anything reads a MU300_* variable: an answers file sets them)
 RELEASE=${MU300_RELEASE:-}
-REPO=${MU300_REPO:-dikeckaan/mu300-linux}
+REPO=${MU300_REPO:-Yunsuding/u30air-linux}
 . "$TOP/tools/i18n.sh"
 . "$TOP/tools/storage.sh"
 . "$TOP/tools/releases.sh"
@@ -141,16 +134,10 @@ if [ -n "$PKG" ]; then
     info package "$PKG"; info package.system "$PKG_SYSTEM"; info package.kernel "$PKG_KERNEL"; info package.release "$PKG_TAG"
     echo "$(t 'Package: {1} with kernel {2}, release {3} (unpacked Magisk zip at {4})' "$PKG_SYSTEM" "$PKG_KERNEL" "$PKG_TAG" "$PKG")"
 fi
-# first of all, make this the newest installer (it restarts itself when it changed) - not from a package, and not
-# while a prepared installation waits: its transaction is bound to the tools that prepared it (tools/resume.sh)
-. "$TOP/tools/self-update.sh"
-if [ -n "$PKG" ]; then
-    :
-elif resume_pending; then
-    echo "  $(t 'a prepared installation is waiting (tools/resume.sh): this installer does not update itself until it is done')"
-else
-    self_update "$0" "$@"
+if [ -z "$PKG" ] && [ "$CHECK_ONLY" = 0 ] && [ "$BACKUP_ONLY" = 0 ] && [ "$MODE" = prebuilt ]; then
+    die 'U30Air Linux: unpack the verified offline ZIP and pass --package DIR.'
 fi
+if [ -n "$PKG" ]; then export MU300_PACKAGE="$PKG"; fi
 # the graphical installer, offered once to a person who starts a plain installation
 . "$TOP/tools/gui-launch.sh"
 [ $CHECK_ONLY = 1 ] || [ $BACKUP_ONLY = 1 ] || [ $MODE != prebuilt ] || gui_offer
@@ -216,9 +203,7 @@ fetch_get() {  # fetch_get URL OUT LENGTH
 }
 # --- fetch end
 
-# fetch_vpn_module: the VPN module's latest release (or MU300_VPN_MODULE, a copy on this computer) into $WORK/vpn-module,
-# checked against that release's SHA256SUMS; sets EXTRA_VPN. SHA256SUMS is fetched every time: under releases/latest
-# the same name is a new file with every release of the module.
+# The maintained VPN bundle is installed in stage 2. A separate stage-1 module must be local.
 fetch_vpn_module() {
     _vd=$WORK/vpn-module
     mkdir -p "$_vd"
@@ -230,25 +215,11 @@ fetch_vpn_module() {
         EXTRA_VPN=$MU300_VPN_MODULE
         return
     fi
-    _vb=${MU300_VPN_URL:-https://github.com/dikeckaan/mu300-linux-vpn/releases/latest/download}
-    _f=mu300-linux-vpn.tar.gz
-    say "$(t 'Downloading the VPN module')"
-    curl -fsSL -o "$_vd/SHA256SUMS" "$_vb/SHA256SUMS" || die "$(t 'cannot download {1}' "$_vb/SHA256SUMS")"
-    _w=$(awk -v f="$_f" '$2 == f || $2 == "*" f {print $1; exit}' "$_vd/SHA256SUMS")
-    [ -n "$_w" ] || die "$(t '{1} is not part of release {2}' "$_f" "$_vb")"
-    _h=$( (shasum -a 256 "$_vd/$_f" 2>/dev/null || sha256sum "$_vd/$_f" 2>/dev/null) | cut -d' ' -f1)
-    if [ "$_h" != "$_w" ]; then
-        echo "  $_f"
-        fetch "$_vb/$_f" "$_vd/$_f.part" || die "$(t 'download of {1} failed' "$_f")"
-        _h=$( (shasum -a 256 "$_vd/$_f.part" 2>/dev/null || sha256sum "$_vd/$_f.part") | cut -d' ' -f1)
-        [ "$_h" = "$_w" ] || die "$(t 'checksum mismatch for {1}' "$_f")"
-        mv "$_vd/$_f.part" "$_vd/$_f"
-    fi
-    EXTRA_VPN=$_vd/$_f
+    die 'Use the stage-2 VPN bundle, or set MU300_VPN_MODULE to a local module.'
 }
 
 # adb shell/exec-out read stdin; never let them eat the answers typed (or piped) into this script
-su_do() { adb shell "su -c '$1'" </dev/null | tr -d '\r'; }
+su_do() { adb shell "$SU -c '$1'" </dev/null | tr -d '\r'; }
 
 # Never stream a binary through `adb exec-out "su -c ..."`. On some devices su gives the command a pty, and
 # the tty layer's ONLCR rewrites every LF as CRLF: the bytes arrive inflated by about one in 256 and nothing
@@ -297,10 +268,30 @@ backup_only() {
 
 # ---------------------------------------------------------------- preflight
 step preflight 2
+if [ "$BACKUP_ONLY" = 0 ]; then
+    for asset in \
+        android-vendor/extract_subset.py \
+        android-vendor/pull_closure.py \
+        android-vendor/gpu-files.txt \
+        android-vendor/subset-files.txt \
+        android-vendor/ueventd-perms.sh \
+        android/magisk/installer/module.prop.in \
+        android/magisk/mu300-linux-switch/module.prop \
+        android/magisk/mu300-linux-switch/action.sh \
+        android/magisk/mu300-linux-switch/bootchain.sh \
+        android/magisk/mu300-linux-switch/switch.sh \
+        android/magisk/mu300-linux-switch/system/bin/mu300-linux \
+        android-vendor/extract-subset.sh \
+        android-vendor/extract-gpu-subset.sh \
+        tools/install-magisk-module.sh \
+        rootfs/overlay/opt/mu300/lib/vpn-orphan.sh; do
+        [ -s "$TOP/$asset" ] || die "$(t '{1} not found' "$asset")"
+    done
+fi
 say "$(t 'Checking host tools and device')"
 need="adb"
 [ $CHECK_ONLY = 1 ] || [ $BACKUP_ONLY = 1 ] || { [ $MODE = build ] && need="adb docker python3 lz4" || need="adb python3 lz4 curl"; }
-# (a package downloads nothing: curl only for the VPN module, when it is wanted)
+# Packages and optional modules are local.
 [ -z "$PKG" ] || [ $CHECK_ONLY = 1 ] || [ $BACKUP_ONLY = 1 ] || need="adb python3 lz4"
 find_adb || true
 for c in $need; do command -v $c >/dev/null || die "$(t '{1} not found' "$c")"; done
@@ -309,6 +300,7 @@ if [ $CHECK_ONLY = 0 ] && [ $MODE = build ]; then
 fi
 . "$TOP/tools/linux-mode.sh"
 require_android
+find_su             # su is not always on adb shell's PATH (tools/linux-mode.sh)
 adb_prop() { adb shell getprop "$1" </dev/null 2>/dev/null | tr -d '\r' | head -n1; }
 # The bootloader's lock is a warning and never a refusal (the owner's decision of 2026-10-13, FINDINGS 71): Linux
 # needs a device that boots a modified boot image, and that is an unlocked bootloader or a locked one with a patched
@@ -329,12 +321,12 @@ if [ -n "$PROGRESS_FD" ]; then
     info bootloader.state "$BL_STATE"
     info bootloader.verified "$(adb_prop ro.boot.verifiedbootstate)"
     if [ "$(su_do 'id -u')" = 0 ]; then
-        info root yes; info root.su "$(adb shell su -v </dev/null 2>/dev/null | tr -d '\r' | head -n1)"
+        info root yes; info root.su "$(adb shell "$SU -v" </dev/null 2>/dev/null | tr -d '\r' | head -n1)"
     else
         info root no
     fi
 fi
-[ "$(su_do 'id -u')" = 0 ] || die "$(t 'su does not work on the device')"
+require_root
 model="$(su_do 'getprop ro.product.model') / $(su_do 'getprop ro.product.device')"
 echo "$(t 'device: {1}' "$model")"
 [ $BL_STATE != locked ] || echo "$(t 'WARNING: {1}' "$BL_WARN")"
@@ -792,8 +784,7 @@ IMPORT_HOTSPOT=0; [ "$hs" = yes ] && IMPORT_HOTSPOT=1
 ask gpu "$(t 'Include the Mali GPU (OpenCL) userspace (~90 MiB)? (yes/no)')" yes MU300_ANS_GPU
 # the VPN is not part of the systems: a module of its own repository, which goes onto the Linux partition (as the vpn
 # extra) only when wanted
-echo "  $(t 'The VPN (mu300-vpn, with Xray and sing-box) is a module of its own: {1}. It can also be added later on the device:' https://github.com/dikeckaan/mu300-linux-vpn)"
-echo "    sudo mu300-extra install vpn"
+echo "U30Air Linux: choose no for VPN, then run standalone/provision_device.py. Yes requires MU300_VPN_MODULE."
 # a system being replaced whose VPN is on keeps it only with the module: then it is the default
 vx_default=no
 vpn_on=$(vpn_on_systems "$OSES" | tr -d '\r' | tr '\n' ' ')
@@ -803,7 +794,8 @@ if [ -n "$vpn_on" ]; then
     echo "  $(t 'The VPN is on in the system being replaced ({1}): without the module it stays off after the installation.' "$vpn_on")"
     vx_default=yes
 fi
-ask vx "$(t 'Install the VPN module (about 40 MB more to download, 120 MB on the device)? (yes/no)')" $vx_default MU300_ANS_VPN
+ask vx "Install local VPN module (MU300_VPN_MODULE)? (yes/no)" $vx_default MU300_ANS_VPN
+[ "$vx" != yes ] || [ -s "${MU300_VPN_MODULE:-}" ] || die 'Set MU300_VPN_MODULE to a local file, or choose no and provision VPN in stage 2.'
 # its kill switch on too: without the module nothing would enforce it (android-install.sh refuses the same, later)
 [ "$vx" = yes ] || [ -z "$vpn_ks" ] || die "$(t 'The VPN is on with its kill switch in {1}: an update without the VPN module would leave it to nothing. Answer yes to install the module, or turn the VPN off there first (ENABLE=0 in /etc/mu300/vpn.conf).' "${vpn_ks% }")"
 # adb over USB to Linux is on in every system and lets every computer in, with a root shell and no password (the
@@ -1232,5 +1224,5 @@ progress done result ok boot_os "$BOOT_OS" systems "$OSES" ip "$IP" release "${R
 echo "  $(t 'USB network: {1}   SSH: {2}' $IP "$([ "$BOOT_OS" = ubuntu ] && echo ubuntu@$IP || echo root@$IP, LuCI http://$IP)")"
 echo "  $(t 'switch systems: mu300-os {1}   back to Android: mu300-next-boot android' "$(echo "$OSES" | tr ' ' '|')")"
 echo "  $(t 'back to Linux from Android (with Magisk): su -c mu300-linux')"
-echo "  $(t 'News and new releases are on the Telegram channel of the project, you can follow it: {1}' https://t.me/mu300project)"
+echo "  $(t 'News and new releases are on the Telegram channel of the project, you can follow it: {1}' https://github.com/Yunsuding/u30air-linux/releases)"
 adb reboot </dev/null

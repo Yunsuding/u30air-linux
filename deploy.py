@@ -127,39 +127,12 @@ def deploy(target_host: str = None, check_only: bool = False, with_runtime: bool
             print("[CHECK OK] Local syntax & remote read-only check passed.")
             return
 
-        runtime_sync_list = [
-            (RUNTIME_BASE / "opt-mu300/bin/mu300-sqc-charge", "/opt/mu300/bin/mu300-sqc-charge", "755"),
-            (RUNTIME_BASE / "opt-mu300/bin/mu300-nfc", "/opt/mu300/bin/mu300-nfc", "755"),
-            (RUNTIME_BASE / "opt-mu300/bin/mu300-power", "/opt/mu300/bin/mu300-power", "755"),
-            (RUNTIME_BASE / "opt-mu300/bin/mu300-api", "/opt/mu300/bin/mu300-api", "755"),
-            (RUNTIME_BASE / "opt-mu300/bin/lan-start", "/opt/mu300/bin/lan-start", "755"),
-            (RUNTIME_BASE / "opt-mu300/bin/u30air-wait-uplink", "/opt/mu300/bin/u30air-wait-uplink", "755"),
-            (RUNTIME_BASE / "opt-mu300/bin/mu300-update", "/opt/mu300/bin/mu300-update", "755"),
-            (RUNTIME_BASE / "opt-mu300/bin/mu300-extra", "/opt/mu300/bin/mu300-extra", "755"),
-            (RUNTIME_BASE / "opt-mu300/bin/mu300-at", "/opt/mu300/bin/mu300-at", "755"),
-            (RUNTIME_BASE / "opt-mu300/lib/sim-config.sh", "/opt/mu300/lib/sim-config.sh", "644"),
-            (RUNTIME_BASE / "opt-mu300/bin/mu300-sim", "/opt/mu300/bin/mu300-sim", "755"),
-            (RUNTIME_BASE / "opt-mu300/bin/mu300-sim-u30", "/opt/mu300/bin/mu300-sim-u30", "755"),
-            (RUNTIME_BASE / "opt-mu300/bin/mu300-sim2-start", "/opt/mu300/bin/mu300-sim2-start", "755"),
-            (RUNTIME_BASE / "opt-mu300/bin/mu300-sim2-warmup", "/opt/mu300/bin/mu300-sim2-warmup", "755"),
-            (RUNTIME_BASE / "opt-mu300/bin/mu300-sim-boot-prep", "/opt/mu300/bin/mu300-sim-boot-prep", "755"),
-            (RUNTIME_BASE / "opt-mu300/bin/mobile-data", "/opt/mu300/bin/mobile-data", "755"),
-            (RUNTIME_BASE / "opt-mu300/bin/sms", "/opt/mu300/bin/sms", "755"),
-            (RUNTIME_BASE / "opt-mu300/bin/mu300-sms-forward", "/opt/mu300/bin/mu300-sms-forward", "755"),
-            (RUNTIME_BASE / "opt-mu300/bin/mu300-ussd", "/opt/mu300/bin/mu300-ussd", "755"),
-            (RUNTIME_BASE / "opt-mu300/bin/mu300-vowifi", "/opt/mu300/bin/mu300-vowifi", "755"),
-            (RUNTIME_BASE / "systemd/mu300-atd4.service", "/etc/systemd/system/mu300-atd4.service", "644"),
-            (RUNTIME_BASE / "systemd/mu300-atd5.service", "/etc/systemd/system/mu300-atd5.service", "644"),
-            (RUNTIME_BASE / "systemd/mu300-sim-prepare.service", "/etc/systemd/system/mu300-sim-prepare.service", "644"),
-            (RUNTIME_BASE / "systemd/mu300-sim-warmup.service", "/etc/systemd/system/mu300-sim-warmup.service", "644"),
-            (RUNTIME_BASE / "systemd/mu300-vowifi.service", "/etc/systemd/system/mu300-vowifi.service", "644"),
-            (RUNTIME_BASE / "systemd/mu300-atd.service.d/u30air-slot0.conf", "/etc/systemd/system/mu300-atd.service.d/u30air-slot0.conf", "644"),
-            (RUNTIME_BASE / "systemd/mu300-atd2.service.d/u30air-slot0.conf", "/etc/systemd/system/mu300-atd2.service.d/u30air-slot0.conf", "644"),
-            (RUNTIME_BASE / "systemd/mu300-mobile-data.service.d/fast-redial.conf", "/etc/systemd/system/mu300-mobile-data.service.d/fast-redial.conf", "644"),
-            (RUNTIME_BASE / "system-tuning/sysctl.d/90-u30air-emmc.conf", "/etc/sysctl.d/90-u30air-emmc.conf", "644"),
-            (RUNTIME_BASE / "extra-vpn/bin/mu300-vpn", "/mnt/mu300-disk/extra/vpn/bin/mu300-vpn", "755"),
-            (RUNTIME_BASE / "extra-vpn/lib/vpn/mihomo.sh", "/mnt/mu300-disk/extra/vpn/lib/vpn/mihomo.sh", "755"),
-        ]
+        runtime_sync_list = []
+        if with_runtime:
+            if not RUNTIME_BASE.is_dir():
+                raise RuntimeError("The standalone runtime is missing from this checkout")
+            from standalone.runtime_files import runtime_files
+            runtime_sync_list = runtime_files(RUNTIME_BASE)
 
         stage_out = run_sudo(
             ssh,
@@ -222,6 +195,7 @@ def deploy(target_host: str = None, check_only: bool = False, with_runtime: bool
                             )
                 lines.append("rm -rf /etc/cockpit /mnt/mu300-disk/extra/panel /usr/local/bin/mu300-panel")
                 lines.append("systemctl daemon-reload")
+                lines.append("if systemctl is-active --quiet mu300-vpn-subscriptions.timer; then systemctl restart mu300-vpn-subscriptions.timer; fi")
                 lines.append("systemctl enable mu300-atd4.service mu300-atd5.service mu300-sim-prepare.service mu300-sim-warmup.service 2>/dev/null || true")
                 lines.append("if [ -x /opt/mu300/bin/mu300-sim-boot-prep ]; then /opt/mu300/bin/mu300-sim-boot-prep enable-live || true; fi")
                 rt_install_cmds = " && ".join(lines) + " && "

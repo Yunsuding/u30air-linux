@@ -324,7 +324,7 @@ def get_cellular_ip_info(refresh_public=True):
     primary_iface = "sipa_eth8" if slot_idx == 1 else "sipa_eth0"
     public_ip = update_public_ip_async(slot_idx, refresh_public)
     cache = CELLULAR_IP_CACHE
-    if cache.get("slot") == slot_idx and now - cache["time"] < 3 and cache["data"].get("ipv4"):
+    if cache.get("slot") == slot_idx and now - cache["time"] < 3 and (cache["data"].get("ipv4") or cache["data"].get("ipv6")):
         return dict(cache["data"], public_ipv4=public_ip)
 
     info = {
@@ -486,6 +486,8 @@ SIM_SWITCH_LOCK = threading.Lock()
 SIM_CARDS_DB_LOCK = threading.RLock()
 FLASH_CANCEL_EVENT = threading.Event()
 TRAFFIC_SWAP_LOCK = threading.RLock()
+TRAFFIC_BIN = "/opt/mu300/bin/mu300-traffic"
+TRAFFIC_RUN = "/run/mu300/traffic"
 TRAFFIC_API_CACHE = {"time": 0.0, "data": None}
 
 SIM_SWITCH_STATE = {
@@ -876,8 +878,7 @@ def probe_sim_slot(slot_num, power_sim=False, check_euicc=True):
     cache_obj[str(idx)] = slot_record
     save_sim_slot_cache(cache_obj)
 
-    if is_active and iccid:
-        sync_iccid_traffic_ledger(iccid, idx)
+    ledger_ok = sync_iccid_traffic_ledger(iccid, idx) if is_active and iccid else None
 
     contact_ok = bool((cpin_state == "READY" and iccid) or cpin_state == "LOCKED")
     return {
@@ -886,6 +887,7 @@ def probe_sim_slot(slot_num, power_sim=False, check_euicc=True):
         "active": is_active,
         "pin_ok": pin_ok,
         "contact_ok": contact_ok,
+        "ledger_ok": ledger_ok,
         "cpin": cpin_state,
         "cfun": cfun_val,
         "iccid": iccid,
@@ -950,45 +952,73 @@ def _safe_int_val(raw, default=0):
         return default
 
 
-def _parse_traffic_ledger_totals(ledger_path, start_ymd, today_ymd):
-    """逐行容错解析流量账本：单行损坏仅跳过该行，绝不将整月累计清零"""
-    cyc_total = 0
-    tdy_total = 0
-    if not os.path.exists(ledger_path):
-        return 0, 0
+def _parse_traffic_ledger_totals(ledger_path, start_ymd, today_ymd, count="total", issues=None):
+    """旧版归档或原生程序不可用时保留可读行，仅供显示。原生账本用 archive-json 归日。"""
+    cycle = today = adjustment = 0
+    issues = [] if issues is None else issues
     try:
-        with open(ledger_path, "r", encoding="utf-8", errors="ignore") as f:
+        with open(ledger_path, encoding="utf-8") as f:
+            header = f.readline().strip()
+            if header == "v 1":
+                issues.append("旧版账本尚未迁移")
+            elif header != "mu300-traffic 1":
+                issues.append("账本版本未知")
+                f.seek(0)
             for line in f:
-                parts = line.strip().split()
-                if len(parts) < 4:
+                p = line.split()
+                if not p or p[0] in ("since", "base", "cut", "dcut", "ycut", "alert", "dalert", "yalert"):
                     continue
-                kind = parts[0]
-                if kind in ("day", "d"):
-                    d_str = parts[1]
-                    try:
-                        rx_b, tx_b = int(parts[2]), int(parts[3])
-                    except (TypeError, ValueError):
+                try:
+                    if p[0] in ("adj", "yadj") and len(p) in (3, 4):
+                        mode = p[3] if len(p) == 4 else "total"
+                        amount = int(p[2])
+                        if p[0] == "adj":
+                            adjustment = amount if p[1] == start_ymd and mode == count else 0
                         continue
-                    if rx_b < 0 or tx_b < 0:
-                        continue
-                    if d_str >= start_ymd:
-                        cyc_total += (rx_b + tx_b)
-                    if d_str == today_ymd:
-                        tdy_total += (rx_b + tx_b)
-                elif kind == "pending":
-                    try:
-                        p_rx, p_tx = int(parts[2]), int(parts[3])
-                    except (TypeError, ValueError):
-                        continue
-                    if p_rx < 0 or p_tx < 0:
-                        continue
-                    cyc_total += (p_rx + p_tx)
-                    tdy_total += (p_rx + p_tx)
-    except OSError:
-        pass
-    return cyc_total, tdy_total
+                    if p[0] == "p" and len(p) == 5:
+                        int(p[2])
+                        date = today_ymd
+                    elif p[0] in ("day", "d", "pending") and len(p) == 4:
+                        if p[0] != "d" and header == "mu300-traffic 1":
+                            issues.append("账本存在旧版记录")
+                        date = today_ymd if p[0] == "pending" else p[1]
+                        time.strptime(date, "%Y-%m-%d")
+                    else:
+                        raise ValueError
+                    rx, tx = int(p[-2]), int(p[-1])
+                    if rx < 0 or tx < 0:
+                        raise ValueError
+                    used = rx if count == "rx" else tx if count == "tx" else rx + tx
+                    if start_ymd <= date <= today_ymd:
+                        cycle += used
+                    if date == today_ymd:
+                        today += used
+                except (ValueError, OverflowError):
+                    issues.append("存在无效流量记录")
+    except (OSError, UnicodeError):
+        issues.append("账本缺失或不可读")
+    return max(0, cycle + adjustment), today
+
+
+def _traffic_command(cmd, **kwargs):
+    p = subprocess.run(cmd, text=True, capture_output=True, timeout=16, **kwargs)
+    if p.returncode:
+        raise RuntimeError(f"{os.path.basename(cmd[0])} {cmd[1]} 失败 (rc={p.returncode})")
+    return p.stdout
+
+
+def _traffic_json(cmd, **kwargs):
+    data = json.loads(_traffic_command(cmd, **kwargs))
+    if not isinstance(data, dict) or not isinstance(data.get("cycle"), dict) or not isinstance(data.get("daily"), dict):
+        raise ValueError("流量摘要格式无效")
+    for key in ("cycle", "daily"):
+        if not isinstance(data[key].get("used"), int) or data[key]["used"] < 0:
+            raise ValueError("流量读数无效")
+    return data
+
+
 def read_iccid_traffic_summary(iccid, is_active=False, force=False):
-    """读取指定 ICCID 的流量账本摘要（当前活动卡直接调 mu300-traffic 实时统计，非活动卡从归档账本零进程秒读）"""
+    """使用原生实时统计与离线账本摘要，无法核验的读数仅供显示。"""
     if is_active:
         now = time.time()
         if not force and TRAFFIC_API_CACHE["data"] and (now - TRAFFIC_API_CACHE["time"] < 4.0):
@@ -1002,6 +1032,7 @@ def read_iccid_traffic_summary(iccid, is_active=False, force=False):
         cyc = t_obj.get("cycle") if isinstance(t_obj.get("cycle"), dict) else {}
         tdy = t_obj.get("today") if isinstance(t_obj.get("today"), dict) else {}
         cap_obj = t_obj.get("cap") if isinstance(t_obj.get("cap"), dict) else {}
+        year_obj = t_obj.get("yearly") if isinstance(t_obj.get("yearly"), dict) else {}
         dly_obj = t_obj.get("daily") if isinstance(t_obj.get("daily"), dict) else {}
         used_b = int(
             cyc.get(
@@ -1022,8 +1053,17 @@ def read_iccid_traffic_summary(iccid, is_active=False, force=False):
         )
         cap_b = int(cap_obj.get("bytes", 0) or 0)
         pct = round((used_b / cap_b) * 100.0, 1) if cap_b > 0 else 0.0
+        trusted = bool(isinstance(raw, dict) and raw.get("ok") and t_obj.get("clock") == 1
+                       and t_obj.get("available") == 1 and all(
+                           isinstance(section.get("used"), int) and section["used"] >= 0
+                           for section in (cyc, dly_obj)))
         return {
             "active": True,
+            "trusted": trusted,
+            "warning": "" if trusted else "实时流量或时钟尚未确认",
+            "yearly_bytes": int(year_obj.get("used") or 0),
+            "yearly_cap_bytes": int(year_obj.get("bytes") or 0),
+            "yearly_start": year_obj.get("start"),
             "today_bytes": today_b,
             "cycle_bytes": used_b,
             "cap_bytes": cap_b,
@@ -1034,7 +1074,7 @@ def read_iccid_traffic_summary(iccid, is_active=False, force=False):
             "reset_day": int(t_obj.get("reset_day", 1) or 1),
             "plan": str(t_obj.get("plan") or ""),
             "device": str(t_obj.get("device") or ""),
-            "cut_active": bool(cap_obj.get("cut_active") or dly_obj.get("cut_active")),
+            "cut_active": bool(cap_obj.get("cut_active") or dly_obj.get("cut_active") or year_obj.get("cut_active")),
         }
 
     clean_id = re.sub(r"[^0-9A-Fa-f]", "", str(iccid or "")).upper()
@@ -1050,10 +1090,38 @@ def read_iccid_traffic_summary(iccid, is_active=False, force=False):
     start_ymd = _cycle_start_ymd(reset_day)
     today_ymd = time.strftime("%Y-%m-%d")
     ledger_p = os.path.join(arc_dir, "ledger")
-    cyc_total, tdy_total = _parse_traffic_ledger_totals(ledger_p, start_ymd, today_ymd)
+    issues = []
+    yearly_b = _safe_int_val(conf.get("YEARLY"), 0)
+    yearly_used = None
+    count = conf.get("COUNT", "total")
+    cyc_total, tdy_total = _parse_traffic_ledger_totals(ledger_p, start_ymd, today_ymd, count, issues)
+    if (not conf or count not in ("total", "rx", "tx")
+            or not re.fullmatch(r"[1-9]|[12][0-9]|3[01]", conf.get("RESET_DAY", "1"))
+            or any(not re.fullmatch(r"0|[1-9][0-9]{0,15}", conf.get(k, "0")) for k in ("CAP", "DAILY", "YEARLY"))):
+        issues.append("套餐配置不可用")
+    if not issues:
+        try:
+            row = _traffic_json([TRAFFIC_BIN, "archive-json"],
+                                env=dict(os.environ, MU300_TRAFFIC_STORE=arc_dir))
+            year = row.get("yearly") or {}
+            if yearly_b and (year.get("bytes") != yearly_b or not isinstance(year.get("used"), int)):
+                issues.append("年度套餐未确认")
+            yearly_used = year.get("used")
+            if (row.get("count") != count or row.get("reset_day") != reset_day
+                    or row["daily"].get("bytes") != daily_b
+                    or (row.get("cap") or {}).get("bytes") != cap_b or not row.get("clock")):
+                issues.append("套餐口径或时间未确认")
+            else:
+                cyc_total, tdy_total = row["cycle"]["used"], row["daily"]["used"]
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            issues.append("未能核实原生账本")
     pct = round((cyc_total / cap_b) * 100.0, 1) if cap_b > 0 else 0.0
     return {
         "active": False,
+        "trusted": not issues,
+        "warning": issues[0] if issues else "",
+        "yearly_cap_bytes": yearly_b,
+        "yearly_bytes": yearly_used,
         "today_bytes": tdy_total,
         "cycle_bytes": cyc_total,
         "cap_bytes": cap_b,
@@ -1106,97 +1174,110 @@ def sync_iccid_traffic_ledger(active_iccid, slot_idx=None):
     store = get_traffic_store_dir()
     by_dir = os.path.join(store, "by-iccid")
     active_marker = os.path.join(store, "active-iccid")
-    tr_bin = "/opt/mu300/bin/mu300-traffic"
+    service = "mu300-traffic.service"
+    pending = os.path.join(store, "swap-pending")
+
+    def read(path, default=None):
+        try:
+            with open(path, encoding="utf-8") as f:
+                return f.read()
+        except FileNotFoundError:
+            return default
+
+    def clear_live():
+        for name in ("ledger", "summary"):
+            try:
+                os.unlink(os.path.join(TRAFFIC_RUN, name))
+            except FileNotFoundError:
+                pass
+
+    def restore(prev):
+        # 恢复必须在停服后执行。若再次失败保留 pending 和归档，下次重试不能把新卡记到旧卡。
+        _traffic_command(["systemctl", "stop", service])
+        for name in ("conf", "ledger"):
+            original = read(os.path.join(by_dir, prev, name))
+            if original is None:
+                raise RuntimeError("缺少流量回退副本")
+            _atomic_write_text(os.path.join(store, name), original, mode=0o644)
+        clear_live()
+        _traffic_command(["systemctl", "start", service])
+        os.unlink(pending)
 
     with TRAFFIC_SWAP_LOCK:
-        os.makedirs(by_dir, exist_ok=True)
-        prev_id = ""
-        if os.path.exists(active_marker):
-            try:
-                with open(active_marker, "r", encoding="utf-8", errors="ignore") as f:
-                    prev_id = re.sub(r"[^0-9A-Fa-f]", "", f.read()).upper()
-            except Exception:
-                prev_id = ""
-
-        conf_path = os.path.join(store, "conf")
-        ledger_path = os.path.join(store, "ledger")
-
-        if not prev_id:
-            # 首次接管当前主卡：零损保留当前账本，建立当前 ICCID 绑定并确保 DEVICE 对齐
-            cur_dir = os.path.join(by_dir, clean_id)
-            os.makedirs(cur_dir, exist_ok=True)
-            for fn in ("conf", "ledger"):
-                src_p = os.path.join(store, fn)
-                if os.path.exists(src_p):
-                    try:
-                        with open(src_p, "r", encoding="utf-8", errors="ignore") as sf:
-                            _atomic_write_text(os.path.join(cur_dir, fn), sf.read(), mode=0o644)
-                    except Exception:
-                        pass
-            _atomic_write_text(active_marker, clean_id + "\n", mode=0o644)
-            cur_conf = _parse_kv_file(conf_path)
-            if cur_conf.get("DEVICE", "sipa_eth0") != target_dev and os.path.exists(tr_bin):
-                subprocess.run([tr_bin, "set", "device", target_dev], capture_output=True, timeout=6)
-                TRAFFIC_API_CACHE["time"] = 0
-            return True
-
-        if prev_id == clean_id:
-            cur_conf = _parse_kv_file(conf_path)
-            if cur_conf.get("DEVICE", "sipa_eth0") != target_dev and os.path.exists(tr_bin):
-                subprocess.run([tr_bin, "set", "device", target_dev], capture_output=True, timeout=6)
-                TRAFFIC_API_CACHE["time"] = 0
-            return True
-
-        # ICCID 发生切换：落盘并归档旧卡 -> 装载新卡独立账本 -> 切换统计网卡
-        if os.path.exists(tr_bin):
-            subprocess.run([tr_bin, "save"], capture_output=True, timeout=8)
-        subprocess.run(["systemctl", "stop", "mu300-traffic.service"], capture_output=True, timeout=8)
+        if (idx not in (0, 1) or os.path.exists("/run/mu300/sim-active-unknown")
+                or os.path.exists("/run/mu300/sim-switching")):
+            return False
         try:
-            old_dir = os.path.join(by_dir, prev_id)
-            os.makedirs(old_dir, exist_ok=True)
-            for fn in ("conf", "ledger"):
-                src_p = os.path.join(store, fn)
-                if os.path.exists(src_p):
-                    with open(src_p, "r", encoding="utf-8", errors="ignore") as sf:
-                        _atomic_write_text(os.path.join(old_dir, fn), sf.read(), mode=0o644)
-
-            new_dir = os.path.join(by_dir, clean_id)
-            os.makedirs(new_dir, exist_ok=True)
-            new_conf_p = os.path.join(new_dir, "conf")
-            new_ledger_p = os.path.join(new_dir, "ledger")
-
-            cards_db = load_sim_cards_db().get("cards", {})
-            card_prof = cards_db.get(clean_id, {}) if isinstance(cards_db.get(clean_id), dict) else {}
-
-            if os.path.exists(new_conf_p):
-                with open(new_conf_p, "r", encoding="utf-8", errors="ignore") as nf:
-                    raw_c = nf.read()
-                if re.search(r"(?m)^DEVICE=", raw_c):
-                    raw_c = re.sub(r"(?m)^DEVICE=.*$", f"DEVICE={target_dev}", raw_c)
+            os.makedirs(by_dir, exist_ok=True)
+            prev_id = read(active_marker, "").strip().upper()
+            if prev_id and not re.fullmatch("[0-9A-F]{15,}", prev_id):
+                return False
+            if os.path.exists(pending):
+                if read(pending, "").strip() == prev_id and prev_id:
+                    restore(prev_id)
                 else:
-                    raw_c = raw_c.rstrip("\n") + f"\nDEVICE={target_dev}\n"
-                _atomic_write_text(conf_path, raw_c, mode=0o644)
+                    # 活动标记已原子提交，只有清理步骤未完成。
+                    os.unlink(pending)
+
+            conf_path = os.path.join(store, "conf")
+            ledger_path = os.path.join(store, "ledger")
+            if not prev_id or prev_id == clean_id:
+                if _parse_kv_file(conf_path).get("DEVICE", "auto") != target_dev:
+                    _traffic_command([TRAFFIC_BIN, "set", "device", target_dev])
+                    TRAFFIC_API_CACHE["time"] = 0
+                if not prev_id:
+                    for name in ("conf", "ledger"):
+                        content = read(os.path.join(store, name))
+                        if content is not None:
+                            _atomic_write_text(os.path.join(by_dir, clean_id, name), content, mode=0o644)
+                    _atomic_write_text(active_marker, clean_id + "\n", mode=0o644)
+                return True
+
+            archive = os.path.join(by_dir, clean_id)
+            profile = (load_sim_cards_db().get("cards") or {}).get(clean_id) or {}
+            new_conf = read(os.path.join(archive, "conf"))
+            if new_conf is None:
+                new_conf = _build_traffic_conf_from_card_profile(profile, target_dev)
+            elif re.search(r"(?m)^DEVICE=", new_conf):
+                new_conf = re.sub(r"(?m)^DEVICE=.*$", f"DEVICE={target_dev}", new_conf)
             else:
-                _atomic_write_text(conf_path, _build_traffic_conf_from_card_profile(card_prof, target_dev), mode=0o644)
+                new_conf = new_conf.rstrip("\n") + f"\nDEVICE={target_dev}\n"
+            new_ledger = read(os.path.join(archive, "ledger"), "mu300-traffic 1\n")
+            if not new_ledger.startswith(("mu300-traffic 1\n", "v 1\n")):
+                raise ValueError("归档账本格式无效")
+            _traffic_command([TRAFFIC_BIN, "save"])
+            try:
+                _traffic_command(["systemctl", "stop", service])
+                old_conf = read(conf_path, "")
+                old_ledger = read(os.path.join(TRAFFIC_RUN, "ledger")) or read(ledger_path)
+                if not old_ledger:
+                    raise RuntimeError("保存后未找到原卡账本")
+                for name, content in (("conf", old_conf), ("ledger", old_ledger)):
+                    _atomic_write_text(os.path.join(by_dir, prev_id, name), content, mode=0o644)
+                _atomic_write_text(pending, prev_id + "\n", mode=0o600)
+                _atomic_write_text(conf_path, new_conf, mode=0o644)
+                _atomic_write_text(ledger_path, new_ledger, mode=0o644)
+                clear_live()
+                _traffic_command(["systemctl", "start", service])
+                _traffic_command(["systemctl", "is-active", service])
+                snapshot = _traffic_json([TRAFFIC_BIN, "json", "1"])
+                if snapshot.get("device") != target_dev:
+                    raise RuntimeError("流量服务网卡不符")
+                _atomic_write_text(active_marker, clean_id + "\n", mode=0o644)
+            except Exception:
+                if os.path.exists(pending):
+                    restore(prev_id)
+                else:
+                    _traffic_command(["systemctl", "start", service])
+                raise
+            finally:
+                TRAFFIC_API_CACHE["time"] = 0
+            os.unlink(pending)
+            return True
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+            print(f"[Traffic] 账本未切换 ({type(exc).__name__})", file=sys.stderr)
+            return False
 
-            if os.path.exists(new_ledger_p):
-                with open(new_ledger_p, "r", encoding="utf-8", errors="ignore") as lf:
-                    _atomic_write_text(ledger_path, lf.read(), mode=0o644)
-            else:
-                _atomic_write_text(ledger_path, "v 1\n", mode=0o644)
-
-            for run_f in ("/run/mu300/traffic/ledger", "/run/mu300/traffic/summary"):
-                if os.path.exists(run_f):
-                    try:
-                        os.remove(run_f)
-                    except OSError:
-                        pass
-
-            _atomic_write_text(active_marker, clean_id + "\n", mode=0o644)
-        finally:
-            subprocess.run(["systemctl", "start", "mu300-traffic.service"], capture_output=True, timeout=8)
-            TRAFFIC_API_CACHE["time"] = 0
-        return True
 
 def _active_traffic_card():
     idx = get_active_sim_slot_idx()
@@ -1608,8 +1689,6 @@ def get_sim_overview(refresh_active=False):
     if (refresh_active or not active_cached.get("iccid")) and not os.path.exists("/run/mu300/sim-switching"):
         probe_sim_slot(active_idx + 1, power_sim=False, check_euicc=not bool(active_cached.get("probed_at")))
         slot_cache = load_sim_slot_cache()
-    elif active_cached.get("iccid"):
-        sync_iccid_traffic_ledger(active_cached["iccid"], active_idx)
 
     cards_db = load_sim_cards_db().get("cards", {})
     phones_map = _collect_card_phones()
@@ -1677,13 +1756,52 @@ def get_sim_overview(refresh_active=False):
         "flash": sw_status["flash"],
     }
 
+def _read_sim_switch_state():
+    """切换结果使用底层观测。未知时不能用概览默认值 SIM 1。"""
+    try:
+        p = subprocess.run(["/opt/mu300/bin/mu300-sim", "status", "--json"],
+                           capture_output=True, text=True, timeout=6)
+        state = json.loads(p.stdout)
+        if not p.returncode and state.get("ok") and not state.get("busy"):
+            if not (state.get("capabilities") or {}).get("temporary_switch"):
+                return None, None, "runtime_upgrade_required"
+            slot = state.get("active")
+            return (slot if slot in (1, 2) else None, state.get("wan_up"), state.get("result"))
+    except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+        pass
+    return None, None, "unknown"
+
+
+def _switch_sim(slot, wait, persist=False, radio_only=False):
+    return subprocess.run(
+        ["/opt/mu300/bin/mu300-sim", "switch", str(slot)],
+        capture_output=True, text=True, timeout=wait + 95,
+        env=dict(os.environ, MU300_SIM_WAN_WAIT=str(wait),
+                 MU300_SIM_PERSIST="1" if persist else "0",
+                 MU300_SIM_RADIO_ONLY="1" if radio_only else "0"),
+    )
+
+
+def _reconcile_switched_sim(slot):
+    _invalidate_cellular_caches()
+    if not slot:
+        return False
+    probe = probe_sim_slot(slot, power_sim=False, check_euicc=False) or {}
+    update_public_ip_async()
+    return bool(probe.get("iccid")) and probe.get("ledger_ok") is not False
+
+
 def start_live_sim_switch(target_slot, wan_wait=45, make_default=False, reason="manual"):
-    """异步执行 Ubuntu 双卡热切换 (SIM1 sipa_eth0 <-> SIM2 sipa_eth8)，目标卡拨号超时自动回滚原卡保底"""
+    """异步热切换，以实际卡槽和数据连接状态判定结果。"""
     t_slot = int(target_slot)
     if t_slot not in (1, 2):
         return {"ok": 0, "error": "无效的目标卡槽 (仅支持 1 或 2)"}
     w_wait = max(15, min(120, int(wan_wait or 45)))
-    orig_slot = get_active_sim_slot_idx() + 1
+    orig_slot, _, initial_result = _read_sim_switch_state()
+    if initial_result == "runtime_upgrade_required":
+        return {"ok": 0, "error": "请先更新双卡运行时，当前版本不支持临时切卡"}
+    if not orig_slot:
+        return {"ok": 0, "error": "当前卡槽状态未知或正在切换，请确认射频状态后重试"}
 
     with SIM_SWITCH_LOCK:
         if SIM_SWITCH_STATE["running"] or FLASH_SWITCH_STATE["running"]:
@@ -1692,6 +1810,7 @@ def start_live_sim_switch(target_slot, wan_wait=45, make_default=False, reason="
             "running": True,
             "phase": "preparing",
             "from_slot": orig_slot,
+            "actual_slot": None, "wan_up": None, "result": None,
             "target_slot": t_slot,
             "started_at": time.time(),
             "finished_at": 0.0,
@@ -1717,57 +1836,41 @@ def start_live_sim_switch(target_slot, wan_wait=45, make_default=False, reason="
                 return
 
             if os.path.exists("/opt/mu300/bin/mu300-traffic"):
-                subprocess.run(["/opt/mu300/bin/mu300-traffic", "save"], capture_output=True, timeout=8)
+                _traffic_command([TRAFFIC_BIN, "save"])
 
             with SIM_SWITCH_LOCK:
                 SIM_SWITCH_STATE["phase"] = "switching"
-                SIM_SWITCH_STATE["msg"] = f"正在切换基带射频与数据路由至 SIM {t_slot}（若 {w_wait}s 内无法上网将自动回退至 SIM {orig_slot}）..."
+                SIM_SWITCH_STATE["msg"] = f"正在切换至 SIM {t_slot}，等待基带确认..."
 
-            env = dict(os.environ, MU300_SIM_WAN_WAIT=str(w_wait))
-            proc = subprocess.run(
-                ["/opt/mu300/bin/mu300-sim", "switch", str(t_slot)],
-                capture_output=True,
-                text=True,
-                timeout=w_wait + 95,
-                env=env,
-            )
-            out_txt = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
-            _invalidate_cellular_caches()
-
-            if proc.returncode == 0:
-                if make_default:
-                    subprocess.run(["/opt/mu300/bin/mu300-sim", "default", str(t_slot)], capture_output=True, timeout=10)
-                probe_res = probe_sim_slot(t_slot, power_sim=False, check_euicc=False)
-                new_iccid = probe_res.get("iccid", "")
-                if new_iccid:
-                    sync_iccid_traffic_ledger(new_iccid, t_slot - 1)
-                update_public_ip_async()
-                with SIM_SWITCH_LOCK:
-                    SIM_SWITCH_STATE.update({
-                        "running": False,
-                        "phase": "done",
-                        "finished_at": time.time(),
-                        "ok": 1,
-                        "msg": f"已成功切换至 SIM {t_slot} ({'sipa_eth8' if t_slot == 2 else 'sipa_eth0'}) 提供蜂窝网络！",
-                        "error": "",
-                    })
+            held = os.path.exists("/run/mu300/wan-user-down") or os.path.exists("/run/mu300-mobile-data-down")
+            proc = _switch_sim(t_slot, w_wait, persist=make_default, radio_only=held)
+            cur_slot, wan, result = _read_sim_switch_state()
+            ok = proc.returncode == 0 and cur_slot == t_slot and (held or wan is True)
+            if cur_slot is None:
+                phase, msg = "unknown", "无线状态未知，请检查卡槽和数据连接"
+            elif ok:
+                phase, msg = "done", f"已切换至 SIM {cur_slot}"
+            elif cur_slot == t_slot and result == "no_data_kept":
+                phase, msg = "no_data_kept", f"两张卡均未连上数据，已保留 SIM {cur_slot}，开机默认卡未变"
+            elif cur_slot == orig_slot and result in ("rolled_back", "no_data") and orig_slot != t_slot:
+                phase, msg = "rolled_back", f"切换失败，已回退至 SIM {cur_slot}"
             else:
-                # 回退后重新对齐原卡账本与缓存
-                cur_slot = get_active_sim_slot_idx() + 1
-                probe_res = probe_sim_slot(cur_slot, power_sim=False, check_euicc=False)
-                if probe_res.get("iccid"):
-                    sync_iccid_traffic_ledger(probe_res["iccid"], cur_slot - 1)
-                update_public_ip_async()
-                last_err = out_txt.splitlines()[-1] if out_txt else "目标卡未就绪或未能获取数据承载 IP"
-                with SIM_SWITCH_LOCK:
-                    SIM_SWITCH_STATE.update({
-                        "running": False,
-                        "phase": "rolled_back",
-                        "finished_at": time.time(),
-                        "ok": 0,
-                        "msg": f"SIM {t_slot} 未能在 {w_wait}s 内建立数据连接，已安全自动回滚至 SIM {cur_slot}",
-                        "error": last_err,
-                    })
+                phase, msg = "failed", f"未能确认切换成功，当前为 SIM {cur_slot}"
+            if cur_slot:
+                msg += "，数据已连接" if wan else ("，数据未连接" if wan is False else "，数据状态未知")
+            try:
+                if cur_slot and not _reconcile_switched_sim(cur_slot):
+                    msg += "，流量账本未确认"
+                    ok = False
+            except Exception:
+                msg += "，流量账本同步失败"
+                ok = False
+            with SIM_SWITCH_LOCK:
+                SIM_SWITCH_STATE.update({
+                    "running": False, "phase": "partial" if phase == "done" and not ok else phase,
+                    "finished_at": time.time(), "ok": int(ok), "actual_slot": cur_slot,
+                    "result": result, "wan_up": wan, "msg": msg, "error": "" if ok else msg,
+                })
         except Exception as e:
             _invalidate_cellular_caches()
             with SIM_SWITCH_LOCK:
@@ -1784,16 +1887,51 @@ def start_live_sim_switch(target_slot, wan_wait=45, make_default=False, reason="
     return {"ok": 1, "started": True, "target_slot": t_slot, "wan_wait": w_wait, "msg": f"已启动切换至 SIM {t_slot}"}
 
 
+def _restore_flash_sim(orig_slot, held):
+    # 回切也只操作射频，避免原卡暂时无网时被底层反向回滚到接码卡。
+    slot, wan, result = _read_sim_switch_state()
+    for _ in range(2):
+        if slot == orig_slot or result in ("reboot_required", "restarting"):
+            break
+        try:
+            _switch_sim(orig_slot, 45, radio_only=True)
+        except (OSError, subprocess.SubprocessError):
+            pass
+        slot, wan, result = _read_sim_switch_state()
+    if slot != orig_slot:
+        return slot, wan, result, "未能确认原卡槽"
+    if held or os.path.exists("/run/mu300/wan-user-down"):
+        return slot, wan, result, "" if wan is False else "未能确认数据已保持关闭"
+    if not wan or os.path.exists("/run/mu300-mobile-data-down"):
+        # mobile-data up 自行清理 down，绝不移除用户的停网标记。
+        p = subprocess.run(["systemctl", "restart", "--no-block", "mu300-mobile-data.service"],
+                           capture_output=True, timeout=10)
+        if p.returncode:
+            return slot, wan, result, "恢复拨号请求失败"
+        for _ in range(23):
+            time.sleep(2)
+            slot, wan, result = _read_sim_switch_state()
+            if slot == orig_slot and wan and not os.path.exists("/run/mu300-mobile-data-down"):
+                break
+        else:
+            return slot, wan, result, "未确认原卡数据连接已恢复"
+    return slot, wan, result, ""
+
+
 def start_flash_switch(target_slot=2, duration_sec=120, return_on_sms=True, radio_only=True):
     """
     「⏱️ 闪切接码防失联模式」：
     临时切换至副卡驻网等待验证码短信（最长 duration_sec 秒，收到新短信可提前秒切回），
-    无论超时、异常还是手动取消，finally 块 100% 强制切回主流量卡并推送刚收到的短信。
+    在 finally 中尝试恢复原卡及数据连接意图，并分别报告监听和恢复结果。
     """
     t_slot = int(target_slot or 2)
     if t_slot not in (1, 2):
         return {"ok": 0, "error": "无效的目标卡槽"}
-    orig_slot = get_active_sim_slot_idx() + 1
+    orig_slot, _, initial_result = _read_sim_switch_state()
+    if initial_result == "runtime_upgrade_required":
+        return {"ok": 0, "error": "请先更新双卡运行时，当前版本不支持临时切卡"}
+    if not orig_slot:
+        return {"ok": 0, "error": "当前卡槽状态未知或正在切换，请确认射频状态后重试"}
     if orig_slot == t_slot:
         return {"ok": 0, "error": f"当前已经在 SIM {t_slot} 上，无需闪切"}
     dur = max(30, min(300, int(duration_sec or 120)))
@@ -1806,6 +1944,7 @@ def start_flash_switch(target_slot=2, duration_sec=120, return_on_sms=True, radi
             "running": True,
             "phase": "switching_out",
             "orig_slot": orig_slot,
+            "actual_slot": None, "wan_up": None, "result": None, "ok": None,
             "target_slot": t_slot,
             "duration_sec": dur,
             "started_at": time.time(),
@@ -1819,7 +1958,8 @@ def start_flash_switch(target_slot=2, duration_sec=120, return_on_sms=True, radi
         })
 
     def _flash_worker():
-        had_wan_down = os.path.exists("/run/mu300/wan-user-down")
+        had_wan_down = os.path.exists("/run/mu300/wan-user-down") or os.path.exists("/run/mu300-mobile-data-down")
+        attempted = False
         captured = []
         try:
             ok_prep, prep_msg = ensure_dual_sim_brokers_ready(save_hot=True)
@@ -1829,17 +1969,8 @@ def start_flash_switch(target_slot=2, duration_sec=120, return_on_sms=True, radi
             base_sms = list_slot_sms(t_slot).get("messages") or []
             seen_ids = {str(m.get("id")) + ":" + str(m.get("time")) for m in base_sms if isinstance(m, dict)}
 
-            if radio_only and not had_wan_down:
-                os.makedirs("/run/mu300", exist_ok=True)
-                _atomic_write_text("/run/mu300/wan-user-down", "1\n", mode=0o644)
-
-            proc = subprocess.run(
-                ["/opt/mu300/bin/mu300-sim", "switch", str(t_slot)],
-                capture_output=True,
-                text=True,
-                timeout=95,
-                env=dict(os.environ, MU300_SIM_WAN_WAIT="25"),
-            )
+            attempted = True
+            proc = _switch_sim(t_slot, 25, radio_only=radio_only or had_wan_down)
             if proc.returncode != 0:
                 err_s = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
                 raise RuntimeError(err_s.splitlines()[-1] if err_s else f"切往 SIM {t_slot} 失败")
@@ -1871,69 +2002,24 @@ def start_flash_switch(target_slot=2, duration_sec=120, return_on_sms=True, radi
             with SIM_SWITCH_LOCK:
                 FLASH_SWITCH_STATE["phase"] = "returning"
                 FLASH_SWITCH_STATE["msg"] = f"正在自动切回主流量卡 SIM {orig_slot} 并恢复数据连接..."
-            if not had_wan_down and os.path.exists("/run/mu300/wan-user-down"):
-                try:
-                    os.remove("/run/mu300/wan-user-down")
-                except OSError:
-                    pass
-            return_err = ""
+            slot, wan, result, return_err = None, None, "unknown", ""
             try:
-                try:
-                    cur_active = get_active_sim_slot_idx() + 1
-                except Exception:
-                    cur_active = 0
-                if cur_active != orig_slot:
-                    for _attempt in range(2):
-                        try:
-                            r_back = subprocess.run(
-                                ["/opt/mu300/bin/mu300-sim", "switch", str(orig_slot)],
-                                capture_output=True,
-                                text=True,
-                                timeout=120,
-                                env=dict(os.environ, MU300_SIM_WAN_WAIT="45"),
-                            )
-                            if r_back.returncode == 0:
-                                return_err = ""
-                                break
-                            out_lines = ((r_back.stdout or "") + "\n" + (r_back.stderr or "")).strip().splitlines()
-                            return_err = (out_lines[-1].strip() if out_lines else "") or f"切回 SIM {orig_slot} 失败 (rc={r_back.returncode})"
-                        except Exception as e_back:
-                            return_err = f"切回 SIM {orig_slot} 异常: {e_back}"
-                        try:
-                            if (get_active_sim_slot_idx() + 1) == orig_slot:
-                                return_err = ""
-                                break
-                        except Exception:
-                            pass
-                        time.sleep(2)
-                for _step in (
-                    _invalidate_cellular_caches,
-                    lambda: (lambda p: sync_iccid_traffic_ledger(p["iccid"], orig_slot - 1) if p.get("iccid") else None)(
-                        probe_sim_slot(orig_slot, power_sim=False, check_euicc=False) or {}
-                    ),
-                    update_public_ip_async,
-                ):
-                    try:
-                        _step()
-                    except Exception as e_step:
-                        print(f"[FlashSwitch] 切回后收尾步骤异常: {e_step}", file=sys.stderr)
+                if attempted:
+                    slot, wan, result, return_err = _restore_flash_sim(orig_slot, had_wan_down)
+                    if slot and not _reconcile_switched_sim(slot):
+                        return_err += " 流量账本未确认"
+            except Exception as exc:
+                return_err += f" 恢复检查失败：{exc}"
             finally:
-                # 无论切回过程是否抛异常，都必须释放 running 标志，避免永久阻塞换卡与通信守护
                 with SIM_SWITCH_LOCK:
-                    if return_err:
-                        prev_err = FLASH_SWITCH_STATE.get("error") or ""
-                        FLASH_SWITCH_STATE["error"] = (prev_err + "; " if prev_err else "") + return_err
-                        done_msg = f"⚠️ 自动切回 SIM {orig_slot} 未确认成功：{return_err}，请在双卡页手动检查"
-                    elif captured:
-                        done_msg = f"闪切完成！已捕获 {len(captured)} 条新短信并安全切回 SIM {orig_slot}"
-                    else:
-                        done_msg = f"闪切结束，已安全切回 SIM {orig_slot} 恢复上网"
+                    error = "；".join(filter(None, (FLASH_SWITCH_STATE.get("error"), return_err.strip())))
+                    detail = f"当前 SIM {slot}" if slot else "当前卡槽未确认"
+                    detail += "，数据已连接" if wan else ("，数据未连接" if wan is False else "，数据状态未知")
+                    done_msg = f"闪切异常：{error}。{detail}" if error else f"闪切结束，收到 {len(captured)} 条新短信。{detail}"
                     FLASH_SWITCH_STATE.update({
-                        "running": False,
-                        "phase": "done",
-                        "finished_at": time.time(),
-                        "captured_sms": list(captured),
-                        "msg": done_msg,
+                        "running": False, "phase": "failed" if error else "done", "ok": int(not error),
+                        "actual_slot": slot, "wan_up": wan, "result": result, "error": error,
+                        "finished_at": time.time(), "captured_sms": list(captured), "msg": done_msg,
                     })
 
             # 待主卡网络恢复后，立即将捕获到的副卡验证码短信推送出去
@@ -2001,7 +2087,7 @@ def get_cellular_health():
         "title": "3. 数据承载与双栈",
         "status": "ok" if s3_ok else ("warn" if user_down else "error"),
         "summary": (
-            f"{iface}: {v4 or '无v4'}" + (" + IPv6 双栈" if v6 else " (单栈 IPv4)")
+            f"{iface}: {v4 or v6}" + (" + IPv6 双栈" if v4 and v6 else (" (单栈 IPv4)" if v4 else " (单栈 IPv6)"))
             if s3_ok else ("已手动关闭移动数据" if user_down else f"{iface} 未获取到运营商 IP")
         ),
     }
@@ -2118,20 +2204,28 @@ def _check_and_trigger_quota_failover(slot_idx, failover_ctx, now=None):
     if not cur_iccid:
         return False
 
-    sync_iccid_traffic_ledger(cur_iccid, slot_idx)
+    if sync_iccid_traffic_ledger(cur_iccid, slot_idx) is False:
+        failover_ctx["blocked"] = "活动卡账本同步失败"
+        return False
     cards_map = load_sim_cards_db().get("cards") or {}
     prof = cards_map.get(cur_iccid) or {}
     if prof.get("over_limit_action") != "switch_sim":
         return False
 
     tr = read_iccid_traffic_summary(cur_iccid, is_active=True, force=True)
+    if not tr.get("trusted", True):
+        failover_ctx["blocked"] = "活动卡账本或时钟不可用"
+        return False
     over_month = tr.get("cap_bytes", 0) > 0 and tr.get("cycle_bytes", 0) >= tr.get("cap_bytes", 0)
     over_day = tr.get("daily_cap_bytes", 0) > 0 and tr.get("today_bytes", 0) >= tr.get("daily_cap_bytes", 0)
-    if not (over_month or over_day):
+    over_year = tr.get("yearly_cap_bytes", 0) > 0 and tr.get("yearly_bytes", 0) >= tr["yearly_cap_bytes"]
+    if not (over_month or over_day or over_year):
         return False
 
     reset_day = max(1, min(31, _safe_int_val(prof.get("reset_day", tr.get("reset_day", 1)), 1) or 1))
     cycle_key = f"month:{_cycle_start_ymd(reset_day)}" if over_month else f"day:{time.strftime('%Y-%m-%d', time.localtime(cur_now))}"
+    if over_year:
+        cycle_key = "year:" + str(tr.get("yearly_start"))
     sw_key = (cur_iccid, cycle_key)
     if sw_key in auto_switched:
         return False
@@ -2147,9 +2241,19 @@ def _check_and_trigger_quota_failover(slot_idx, failover_ctx, now=None):
         return False
 
     standby_tr = read_iccid_traffic_summary(standby_iccid, is_active=False)
+    if standby_iccid == cur_iccid or not standby_tr.get("trusted", True):
+        failover_ctx["blocked"] = standby_tr.get("warning") or "备用卡身份或流量未确认"
+        cooldown_map[sw_key] = cur_now + QUOTA_FAILOVER_COOLDOWN_SEC
+        return False
+    failover_ctx.pop("blocked", None)
     standby_prof = cards_map.get(standby_iccid) or {}
     st_cap_b = int(standby_tr.get("cap_bytes", 0) or 0) or int(round(float(standby_prof.get("cap_gb", 0) or 0) * 1073741824))
     st_daily_b = int(standby_tr.get("daily_cap_bytes", 0) or 0) or int(round(float(standby_prof.get("daily_gb", 0) or 0) * 1073741824))
+    yearly_cap = standby_tr.get("yearly_cap_bytes") or 0
+    if yearly_cap and (standby_tr.get("yearly_bytes") is None or standby_tr["yearly_bytes"] >= yearly_cap):
+        failover_ctx["blocked"] = "备用卡年度额度已用完或无法确认"
+        cooldown_map[sw_key] = cur_now + QUOTA_FAILOVER_COOLDOWN_SEC
+        return False
     if (st_cap_b > 0 and standby_tr.get("cycle_bytes", 0) >= st_cap_b) or (
         st_daily_b > 0 and standby_tr.get("today_bytes", 0) >= st_daily_b
     ):
@@ -2161,7 +2265,7 @@ def _check_and_trigger_quota_failover(slot_idx, failover_ctx, now=None):
         cooldown_map[sw_key] = cur_now + QUOTA_FAILOVER_COOLDOWN_SEC
         return False
 
-    if SIM_SWITCH_STATE.get("running"):
+    if SIM_SWITCH_STATE.get("running") or sw_r.get("started"):
         failover_ctx["pending"] = {"key": sw_key, "target_slot": backup_slot}
     else:
         auto_switched.add(sw_key)
@@ -2200,16 +2304,37 @@ def _ensure_i2c_dev_ready():
             except Exception:
                 continue
 
-def _read_current_hotspot_ssid():
+_NFC_SYNC_GENERATION = None
+
+
+def _hotspot_snapshot():
+    # 不保存密码或其摘要。原子替换与原地写入都会改变该配置的文件代次。
     try:
-        if os.path.exists(HOTSPOT_CONF_PATH):
-            with open(HOTSPOT_CONF_PATH, "r", encoding="utf-8", errors="ignore") as f:
-                for line in f:
-                    if line.startswith("SSID="):
-                        return line.split("=", 1)[1].rstrip("\r\n")
-    except Exception:
-        pass
-    return ""
+        with open(HOTSPOT_CONF_PATH, encoding="utf-8") as f:
+            stat = os.fstat(f.fileno())
+            ssid, encrypted = "", False
+            for line in f:
+                if line.startswith("SSID="):
+                    ssid = line[5:].rstrip("\r\n")
+                elif line.startswith("PSK="):
+                    encrypted = bool(line[4:].rstrip("\r\n"))
+            return ssid, encrypted, (stat.st_ino, stat.st_mtime_ns, stat.st_size)
+    except (OSError, UnicodeError):
+        return "", None, None
+
+
+def _read_current_hotspot_ssid():
+    return _hotspot_snapshot()[0]
+
+
+def _nfc_sync_status(status):
+    ssid, encrypted, generation = _hotspot_snapshot()
+    same = bool(status.get("mode") == "wifi" and ssid and status.get("wifi_ssid") == ssid)
+    status.update(hotspot_ssid=ssid, ssid_matches=same,
+                  in_sync=bool(same and status.get("wifi_encrypted") == encrypted and generation
+                               and generation == _NFC_SYNC_GENERATION))
+    return status
+
 
 def _parse_nfc_status_output(stdout_text, hotspot_ssid=""):
     lines = [ln.strip() for ln in (stdout_text or "").splitlines() if ln.strip()]
@@ -2262,7 +2387,8 @@ def _parse_nfc_status_output(stdout_text, hotspot_ssid=""):
         "wifi_ssid": wifi_ssid,
         "wifi_encrypted": wifi_encrypted,
         "hotspot_ssid": hotspot_ssid,
-        "in_sync": in_sync,
+        "ssid_matches": in_sync,
+        "in_sync": False,
         "value": value,
     }
 
@@ -2283,11 +2409,7 @@ def _is_nfc_supported():
 def get_nfc_status(force=False):
     now = time.time()
     if not force and NFC_STATUS_CACHE["data"] and (now - NFC_STATUS_CACHE["time"] < 120):
-        cached = dict(NFC_STATUS_CACHE["data"])
-        cur_ssid = _read_current_hotspot_ssid()
-        cached["hotspot_ssid"] = cur_ssid
-        cached["in_sync"] = bool(cached.get("mode") == "wifi" and cur_ssid and cached.get("wifi_ssid") == cur_ssid)
-        return cached
+        return _nfc_sync_status(dict(NFC_STATUS_CACHE["data"]))
 
     if not _is_nfc_supported():
         return {
@@ -2303,7 +2425,7 @@ def get_nfc_status(force=False):
 
     if not NFC_LOCK.acquire(timeout=6.0):
         if NFC_STATUS_CACHE["data"]:
-            return dict(NFC_STATUS_CACHE["data"])
+            return _nfc_sync_status(dict(NFC_STATUS_CACHE["data"]))
         return {"ok": 0, "error": "NFC 芯片正在读写中，请稍后重试"}
 
     try:
@@ -2315,7 +2437,7 @@ def get_nfc_status(force=False):
         parsed = _parse_nfc_status_output(proc.stdout, _read_current_hotspot_ssid())
         NFC_STATUS_CACHE["data"] = dict(parsed)
         NFC_STATUS_CACHE["time"] = time.time()
-        return parsed
+        return _nfc_sync_status(parsed)
     except Exception as e:
         return {"ok": 0, "supported": True, "error": f"读取 NFC 异常: {e}"}
     finally:
@@ -2347,9 +2469,10 @@ def set_nfc_rf_power(enable):
         NFC_LOCK.release()
 
     msg = "NFC 射频已开启（手机贴近机身即可感应）" if target == "on" else "NFC 射频已关闭（防他人贴近蹭网）"
-    return {"ok": 1, "msg": msg, "status": parsed or get_nfc_status(force=True)}
+    return {"ok": 1, "msg": msg, "status": _nfc_sync_status(parsed) if parsed else get_nfc_status(force=True)}
 
 def write_nfc_payload(mode, value=""):
+    global _NFC_SYNC_GENERATION
     if not _is_nfc_supported():
         return {"ok": 0, "error": "当前设备不支持可编程 NFC"}
     mode = str(mode or "").strip().lower()
@@ -2382,6 +2505,9 @@ def write_nfc_payload(mode, value=""):
         return {"ok": 0, "error": "NFC 芯片忙，请稍后重试"}
     parsed = None
     try:
+        _NFC_SYNC_GENERATION = None
+        NFC_STATUS_CACHE["time"] = 0
+        before = _hotspot_snapshot()[2]
         _ensure_i2c_dev_ready()
         proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=12)
         if proc.returncode != 0:
@@ -2394,6 +2520,15 @@ def write_nfc_payload(mode, value=""):
             NFC_STATUS_CACHE["time"] = time.time()
         else:
             NFC_STATUS_CACHE["time"] = 0
+        if mode in ("wifi", "sync"):
+            if parsed and mode == "sync" and parsed["mode"] != "wifi" and "left as it is" in (proc.stdout or ""):
+                return {"ok": 1, "msg": "已保留原有自定义标签", "status": parsed}
+            if parsed and parsed.get("ssid_matches") and before == _hotspot_snapshot()[2]:
+                _NFC_SYNC_GENERATION = before
+                _nfc_sync_status(parsed)
+            if not parsed or not parsed.get("in_sync"):
+                _NFC_SYNC_GENERATION = None
+                return {"ok": 0, "error": "写入后未确认当前热点配置，请重新同步", "status": parsed}
     except Exception as e:
         return {"ok": 0, "error": f"NFC 写入异常: {e}"}
     finally:
@@ -2403,24 +2538,13 @@ def write_nfc_payload(mode, value=""):
 
 def trigger_nfc_wifi_sync_async(delay_sec=3.0):
     """热点配置更新后延迟兜底同步 NFC 标签，与 hotspot-start 形成双保险且用 NFC_LOCK 防并发竞争"""
+    global _NFC_SYNC_GENERATION
+    _NFC_SYNC_GENERATION = None
     NFC_STATUS_CACHE["time"] = 0
     def _worker():
         time.sleep(max(0.5, float(delay_sec)))
-        if not _is_nfc_supported():
-            return
-        if not NFC_LOCK.acquire(timeout=8.0):
-            return
-        try:
-            _ensure_i2c_dev_ready()
-            subprocess.run([NFC_BIN, "sync"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=12)
-            proc_st = subprocess.run([NFC_BIN, "status"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=8)
-            if proc_st.returncode == 0:
-                NFC_STATUS_CACHE["data"] = _parse_nfc_status_output(proc_st.stdout, _read_current_hotspot_ssid())
-                NFC_STATUS_CACHE["time"] = time.time()
-        except Exception as e:
-            print(f"[NFC Sync] {e}")
-        finally:
-            NFC_LOCK.release()
+        if _is_nfc_supported() and not write_nfc_payload("sync").get("ok"):
+            print("[NFC Sync] 未确认热点同步")
     threading.Thread(target=_worker, daemon=True).start()
 
 def handle_nfc_api(method, req_data):

@@ -632,7 +632,7 @@ menu_wifi() {
 }
 
 vpn_enabled() { [ -r "$VPN_CONF" ] && grep -q '^ENABLE=1' "$VPN_CONF"; }
-# the VPN is a module of its own (github.com/dikeckaan/mu300-linux-vpn): its hooks link mu300-vpn here
+# the VPN is a local module: its hooks link mu300-vpn here
 VPN=${MU300_VPN_CMD:-/opt/mu300/bin/mu300-vpn}
 vpn_present() { [ -x "$VPN" ]; }
 # the VPN on with its kill switch and no module: mobile data and the Wi-Fi client stay down (lib/vpn-orphan.sh)
@@ -646,33 +646,18 @@ vpn_installed() { [ -x "${MU300_DISK:-/mnt/mu300-disk}/extra/vpn/bin/mu300-vpn" 
 # gone keeps mobile data down, and the user must learn why); without it they say nothing of a VPN - the module is
 # installed with mu300-extra install vpn
 vpn_shown() { vpn_installed || vpn_orphaned; }
-# without the module: what it is and how to get it (mu300-extra downloads it, or takes a copy from a USB stick)
+# Local maintenance: the module can be installed from a verified directory.
 menu_vpn_missing() {
     title "VPN"
     printf '  The VPN (mu300-vpn: VLESS, VMess, Trojan, Shadowsocks, WireGuard, OpenVPN, Clash/mihomo profiles,
 '
-    printf '  with a kill switch) is a module of its own: https://github.com/dikeckaan/mu300-linux-vpn
-
-'
+    printf '  with a kill switch) is maintained offline.\n\n'
     if vpn_orphaned; then
         printf '  %sThe VPN is on with its kill switch, and the module is missing: mobile data and the Wi-Fi client\n' "$B"
         printf '  stay down until it is installed (or the VPN is turned off: ENABLE=0 in /etc/mu300/vpn.conf).%s\n\n' "$N"
     fi
-    printf '  It is not installed. To install it (about 40 MB to download):
-
-'
-    printf '    sudo mu300-extra install vpn
-'
-    printf '    sudo mu300-extra install vpn --from /path/to/mu300-linux-vpn.tar.gz   (offline, a copied file)
-
-'
-    printf '  %s1%s  Install it now (downloads the latest release)
-  %s0%s  Back
-
-  > ' "$C" "$N" "$C" "$N"
-    read -r c || return 0
-    [ "$c" = 1 ] || return 0
-    "${MU300_EXTRA_CMD:-/opt/mu300/bin/mu300-extra}" install vpn
+    printf '  Copy the local module packages and SHA256SUMS to the device, then run:\n\n'
+    printf '    sudo mu300-extra install vpn --from /path/to/directory\n\n'
     pause
 }
 # vpn_ask_id PROMPT: the profile list, then one id typed by the user into $id (empty: the user changed their mind).
@@ -883,17 +868,15 @@ menu_services() {
 menu_update() {
     while :; do
         title "Software update"
-        # offline, check cannot reach GitHub: then at least what is installed
+        # Local maintenance: show the installed version when no online source is selected.
         { /opt/mu300/bin/mu300-update check 2>&1 || /opt/mu300/bin/mu300-update version 2>&1; } | sed 's/^/  /'
-        printf '\n  %s1%s  Update the installed systems (settings, users and vendor files are kept)\n' "$C" "$N"
+        printf '\n  %s1%s  Show offline update instructions\n' "$C" "$N"
         printf '  %s2%s  Roll back to the previous version\n' "$C" "$N"
         printf '  %s3%s  Delete the kept previous version (frees space)\n' "$C" "$N"
-        printf '\n  %sUpdating takes the systems, the kernel and the boot image to the newest release (the boot image\n' "$D"
-        printf '  keeps this device'"'"'s own Android parts); the previous version stays for a rollback.%s\n' "$N"
         printf '\n  %s0%s  Back\n\n  > ' "$C" "$N"
         read -r c || return
         case $c in
-            1) title "Software update"; /opt/mu300/bin/mu300-update apply 2>&1 | sed 's/^/  /'; pause ;;
+            1) title "Software update"; /opt/mu300/bin/mu300-update help; pause ;;
             2) title "Rollback"; /opt/mu300/bin/mu300-update rollback 2>&1 | sed 's/^/  /'; pause ;;
             3) title "Clean up"; /opt/mu300/bin/mu300-update clean 2>&1 | sed 's/^/  /'; pause ;;
             *) return ;;

@@ -1,0 +1,15 @@
+module github.com/damonto/ims-go
+
+go 1.26.3
+
+require (
+	github.com/damonto/ts43-go v0.1.6
+	github.com/damonto/wwan-go v0.0.1
+	golang.org/x/sys v0.50.0
+	golang.org/x/text v0.44.0
+)
+
+require (
+	github.com/ElMostafaIdrassi/goscard v1.0.0 // indirect
+	github.com/ebitengine/purego v0.11.3 // indirect
+)

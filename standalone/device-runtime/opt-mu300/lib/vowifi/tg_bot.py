@@ -317,7 +317,11 @@ class TelegramBotWorker:
         self._thread = None
         self._pending = {}  # tok -> {"kind": str, "expires_at": float, ...}
         self._offset = 0
+        self._offset_token_fp = ""
+        self._activation_fp = ""
+        self._activation_time = 0
         self._offset_initialized = False
+        self._wanted = False
         self._started_ts = time.time()
         self._last_poll_at = ""
         self._last_error = ""
@@ -373,8 +377,9 @@ class TelegramBotWorker:
             if not isinstance(data, dict) or "offset" not in data:
                 return None
             saved_fp = str(data.get("token_fp") or "")
-            if token and saved_fp and saved_fp != self._token_fingerprint(token):
-                return None
+            if token and saved_fp != self._token_fingerprint(token):
+                value = (data.get("offsets") or {}).get(self._token_fingerprint(token))
+                return max(0, int(value)) if value is not None else None
             val = int(data.get("offset") or 0)
             return val if val >= 0 else None
         except Exception:
@@ -385,9 +390,22 @@ class TelegramBotWorker:
         if not path:
             return
         try:
+            offsets = {}
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    old = json.load(f)
+                offsets = dict(old.get("offsets") or {})
+                if old.get("token_fp"):
+                    offsets[old["token_fp"]] = int(old.get("offset") or 0)
+            except (OSError, ValueError, TypeError, AttributeError):
+                pass
+            fp = self._token_fingerprint(token)
+            offsets.pop(fp, None)
+            offsets[fp] = int(offset)
             _atomic_write_json(
                 path,
                 {
+                    "offsets": dict(list(offsets.items())[-16:]),
                     "offset": int(offset),
                     "token_fp": self._token_fingerprint(token) if token else "",
                     "updated_at": int(time.time()),
@@ -398,11 +416,22 @@ class TelegramBotWorker:
             pass
 
     def _init_offset_if_needed(self, token: str, api_base: str, cfg: dict = None):
-        if self._offset_initialized:
+        fp = self._token_fingerprint(token)
+        if self._offset_initialized and self._offset_token_fp == fp:
             return
+        hot_switch = bool(self._offset_token_fp and fp != self._offset_token_fp)
+        if fp != self._offset_token_fp:
+            self._offset = 0
+            self._offset_initialized = False
+            self._offset_token_fp = fp
+            self._pending.clear()
         saved = self._load_saved_offset(token, cfg)
         if saved is not None:
             self._offset = saved
+            self._offset_initialized = True
+            return
+        if hot_switch:
+            # 换机器人时长轮询可能仍在旧连接上，不得丢弃切换后已排队的新消息。
             self._offset_initialized = True
             return
         # Cold start without saved offset: drain tail via offset=-1 so stale queued commands aren't replayed
@@ -432,19 +461,37 @@ class TelegramBotWorker:
         cfg = self.get_config_cb() or {}
         want = self._should_run(cfg)
         with self._lock:
-            alive = bool(self._thread and self._thread.is_alive())
-            if want and not alive:
-                self._stop_evt.clear()
-                self._started_ts = time.time()
-                self._offset_initialized = False
-                self._thread = threading.Thread(target=self._poll_loop, name="u30air-tg-bot", daemon=True)
-                self._thread.start()
-            elif not want and alive:
+            self._wanted = want
+            fp = self._token_fingerprint(str(cfg.get("tg_bot_token") or "").strip())
+            if fp != self._activation_fp:
+                self._activation_time = int(time.time()) if self._activation_fp else 0
+                self._activation_fp = fp
+            if not want:
                 self._stop_evt.set()
+            elif not self._thread or not self._thread.is_alive():
+                self._start_locked()
+
+    def _start_locked(self):
+        self._stop_evt.clear()
+        self._started_ts = time.time()
+        self._offset_initialized = False
+        self._thread = threading.Thread(target=self._run, name="u30air-tg-bot", daemon=True)
+        self._thread.start()
+
+    def _run(self):
+        try:
+            self._poll_loop()
+        finally:
+            with self._lock:
+                self._thread = None
+                if self._wanted and self._should_run(self.get_config_cb() or {}):
+                    self._start_locked()
 
     def stop(self):
-        self._stop_evt.set()
-        thr = self._thread
+        with self._lock:
+            self._wanted = False
+            self._stop_evt.set()
+            thr = self._thread
         if thr and thr.is_alive() and thr is not threading.current_thread():
             thr.join(timeout=2.0)
 
@@ -967,6 +1014,8 @@ class TelegramBotWorker:
                 self._commands_synced_token = token
             try:
                 self._init_offset_if_needed(token, api_base, cfg)
+                if self._stop_evt.is_set():
+                    break
                 res = self._api_call(
                     token,
                     "getUpdates",
@@ -977,11 +1026,20 @@ class TelegramBotWorker:
                 self._last_poll_at = time.strftime("%Y-%m-%d %H:%M:%S")
                 self._last_error = ""
                 for upd in (res.get("result") or []):
+                    latest = self.get_config_cb() or {}
+                    if (self._stop_evt.is_set() or not self._should_run(latest)
+                            or str(latest.get("tg_bot_token") or "").strip() != token):
+                        break
                     uid = int(upd.get("update_id") or 0)
-                    if uid >= self._offset:
-                        self._offset = uid + 1
-                        self._save_offset(self._offset, token, cfg)
-                    self.handle_update(upd, cfg=cfg, dispatch=True)
+                    if uid < self._offset:
+                        continue
+                    self._offset = uid + 1
+                    self._save_offset(self._offset, token, cfg)
+                    if self._activation_time:
+                        message = upd.get("message") or (upd.get("callback_query") or {}).get("message") or {}
+                        if int(message.get("date") or 0) < self._activation_time:
+                            continue
+                    self.handle_update(upd, cfg=latest, dispatch=True)
             except Exception as exc:
                 err_s = str(exc).replace(token, "<TOKEN>") if token else str(exc)
                 self._last_error = err_s[:120]

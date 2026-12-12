@@ -16,9 +16,9 @@ import os
 
 TOP = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-WIKI = 'https://github.com/dikeckaan/mu300-linux/wiki'
-RELEASES = 'https://github.com/dikeckaan/mu300-linux/releases'
-ISSUES = 'https://github.com/dikeckaan/mu300-linux/issues'
-TELEGRAM = 'https://t.me/mu300project'
-SITE = 'https://kaandikec.com/mu300-linux/'
-REPO = 'dikeckaan/mu300-linux'
+WIKI = 'https://github.com/Yunsuding/u30air-linux/wiki'
+RELEASES = 'https://github.com/Yunsuding/u30air-linux/releases'
+ISSUES = 'https://github.com/Yunsuding/u30air-linux/issues'
+TELEGRAM = RELEASES
+SITE = 'https://github.com/Yunsuding/u30air-linux/'
+REPO = 'Yunsuding/u30air-linux'

@@ -11,6 +11,9 @@ sim_cfg_default() {
         fi
     else
         slot=$(cat "$sim_config_root/etc/mu300/sim-slot" 2>/dev/null || true)
+        if [ -z "$slot" ] && [ "${SIM_CONFIG_U30:-0}" = 1 ]; then
+            slot=$(cat "$sim_config_root/etc/mu300-sim-slot" 2>/dev/null || true)
+        fi
     fi
     slot=${slot:-0}
     sim_cfg_valid "$slot" || return 1
@@ -183,7 +186,7 @@ sim_cfg_auto_restart() {
 }
 # sim_wan_up BEARER: netifd (OpenWrt) or systemd mobile-data (Ubuntu) has the bearer up with a global address.
 sim_wan_up() {
-    local st
+    local st lan6
     if command -v ubus >/dev/null 2>&1 && [ -e "$sim_config_root/etc/openwrt_release" ]; then
         st=$(ubus call network.interface.wan status 2>/dev/null | tr -d ' \n\t') || return 1
         case $st in *'"up":true'*) ;; *) return 1 ;; esac
@@ -193,7 +196,12 @@ sim_wan_up() {
     fi
     ip -4 -o addr show dev "$1" scope global 2>/dev/null | grep -q 'inet ' && return 0
     ip -6 -o addr show dev "$1" scope global 2>/dev/null | grep -q 'inet6 ' && return 0
-    return 1
+    # Ubuntu mobile-data:v6_up moves the carrier's global address to br-lan.
+    # A LAN address alone (or the other SIM's route) does not prove this bearer is up.
+    lan6=$(cat "$sim_config_root/run/mu300-mobile-data-lan6" 2>/dev/null) || return 1
+    case $lan6 in *:*/64) ;; *) return 1 ;; esac
+    ip -6 route show default dev "$1" 2>/dev/null | grep -q '^default ' || return 1
+    ip -6 -o addr show dev br-lan to "${lan6%/*}/128" scope global 2>/dev/null | grep -q 'inet6 '
 }
 # sim_wan_held_down: somebody took the wan down on purpose (OpenWrt: autostart=false; Ubuntu: /run/mu300/wan-user-down).
 sim_wan_held_down() {

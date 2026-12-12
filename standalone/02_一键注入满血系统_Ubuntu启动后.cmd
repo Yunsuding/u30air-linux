@@ -7,9 +7,8 @@ echo   ZTE U30 Air 二阶段全离线满血系统注入工具 (改版 VPN+Mihomo
 echo   请确认新设备已完成第一段 Ubuntu 24.04 (k5.4) 离线刷机，并通过 USB 连上电脑 (192.168.78.1)
 echo ============================================================================
 echo.
-set /p TARGET_IP="请输入设备 IP 地址 (直接回车默认 192.168.78.1): "
-if "%TARGET_IP%"=="" set TARGET_IP=192.168.78.1
-echo.
-python standalone\provision_device.py --host %TARGET_IP% --mode clean
+python standalone\provision_device.py --wizard
+set "RESULT=%ERRORLEVEL%"
 echo.
 pause
+exit /b %RESULT%

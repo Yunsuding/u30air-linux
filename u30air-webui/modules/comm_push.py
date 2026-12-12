@@ -52,14 +52,18 @@ def list_slot_sms(slot_num=None):
     if not os.path.exists(sms_bin):
         return {"ok": 0, "error": "sms 工具未安装", "messages": []}
     if os.path.exists("/run/mu300/sim-switching"):
-        return {"ok": 1, "slot": s_idx + 1, "busy": True, "messages": []}
-    at_dir = "/run/mu300-at4" if (s_idx == 1 and os.path.exists("/run/mu300-at4/cmd")) else "/run/mu300-at"
+        return {"ok": 0, "slot": s_idx + 1, "busy": True, "error": "正在切换 SIM 卡，短信暂不可用", "messages": []}
+    at_dir = "/run/mu300-at4" if s_idx == 1 else "/run/mu300-at"
+    if s_idx == 1 and not os.path.exists(at_dir + "/cmd"):
+        return {"ok": 0, "slot": 2, "busy": True, "error": "SIM 2 短信通道暂未就绪", "messages": []}
     env = dict(os.environ, MU300_SIM_SLOT=str(s_idx), MU300_AT_DIR=at_dir)
     try:
         proc = subprocess.run([sms_bin, "json"], capture_output=True, text=True, timeout=25, env=env)
         if proc.returncode != 0:
             err = (proc.stderr or proc.stdout or "读取短信失败").strip()
             return {"ok": 0, "slot": s_idx + 1, "error": err, "messages": []}
+        if os.path.exists("/run/mu300/sim-switching") or (s_idx == 1 and not os.path.exists(at_dir + "/cmd")):
+            return {"ok": 0, "slot": s_idx + 1, "busy": True, "error": "卡槽状态已变化，请刷新重试", "messages": []}
         parsed = json.loads(proc.stdout or "{}")
         msgs = parsed.get("messages", []) if isinstance(parsed, dict) else (parsed if isinstance(parsed, list) else [])
         if not isinstance(msgs, list):
@@ -70,11 +74,9 @@ def list_slot_sms(slot_num=None):
                 continue
             item = dict(m)
             idx_val = item.get("index")
-            if "id" not in item:
-                if isinstance(idx_val, list) and idx_val:
-                    item["id"] = idx_val[0]
-                elif idx_val is not None:
-                    item["id"] = idx_val
+            if "id" not in item and idx_val is not None:
+                # 保持旧去重指纹稳定，删除时另传完整 index 数组。
+                item["id"] = idx_val[0] if isinstance(idx_val, list) and idx_val else idx_val
             item["slot"] = s_idx + 1
             item["otp_code"] = extract_sms_otp(item.get("text", ""))
             enriched.append(item)
@@ -82,6 +84,85 @@ def list_slot_sms(slot_num=None):
         return {"ok": 1, "slot": s_idx + 1, "messages": enriched}
     except Exception as e:
         return {"ok": 0, "slot": s_idx + 1, "error": str(e), "messages": []}
+
+_SMS_SEND_LOCK = threading.Lock()
+_SMS_SEND_OPS = {}
+
+
+def _send_sms_once(req, slot):
+    # 不缓存号码和正文；相同编号的重试只查询原结果。
+    op = str(req.get("operation_id") or "")
+    payload = {"slot": slot, "number": req.get("number"), "text": req.get("text")}
+    if not op:
+        if req.get("query_only"):
+            return {"ok": 0, "error": "缺少短信操作编号"}
+        return run_mu300_api("sms.send", payload)
+    if not re.fullmatch(r"[\w-]{8,80}", op):
+        return {"ok": 0, "error": "无效的短信操作编号"}
+    fp = hashlib.sha256(json.dumps([req.get("slot"), payload["number"], payload["text"]]).encode()).hexdigest()
+    now = time.monotonic()
+    with _SMS_SEND_LOCK:
+        for key, entry in list(_SMS_SEND_OPS.items()):
+            if entry["expires"] < now:
+                del _SMS_SEND_OPS[key]
+        old = _SMS_SEND_OPS.get(op)
+        if old:
+            if old["fp"] != fp:
+                return {"ok": 0, "error": "短信操作编号与内容不匹配"}
+            return old["result"]
+        if req.get("query_only"):
+            return {"ok": 0, "pending": True, "error": "原操作记录已失效，请核对收件方后再发起新短信"}
+        if len(_SMS_SEND_OPS) >= 256:
+            return {"ok": 0, "error": "发送操作过多，请稍后重试"}
+        entry = {"fp": fp, "expires": now + 600, "result": {"ok": 0, "pending": True, "error": "短信发送结果待确认"}}
+        _SMS_SEND_OPS[op] = entry
+    try:
+        result = run_mu300_api("sms.send", payload)
+    except Exception:
+        return entry["result"]
+    if not result.get("ok") and re.search(r"time.?out|timed out|no confirmation|超时", str(result), re.I):
+        return entry["result"]
+    with _SMS_SEND_LOCK:
+        entry["result"] = result
+    return result
+
+
+def _delete_slot_sms(req, slot):
+    raw = req.get("id")
+    if raw == "all":
+        result = run_mu300_api("sms.delete", {"id": "all", "slot": slot})
+        if result.get("ok"):
+            after = list_slot_sms(slot)
+            if not after.get("ok") or after.get("busy") or after.get("messages"):
+                return {"ok": 0, "error": "未确认收件箱已清空，请刷新核对"}
+        return result
+    indices = [str(i) for i in (raw if isinstance(raw, list) else [raw])]
+    if not indices or len(indices) > 255 or any(not re.fullmatch(r"[0-9]{1,6}", i) for i in indices):
+        return {"ok": 0, "error": "无效的短信分片编号"}
+    indices = list(dict.fromkeys(indices))
+
+    def parts(item):
+        val = item.get("index", item.get("id"))
+        return {str(i) for i in (val if isinstance(val, list) else [val])}
+
+    before = list_slot_sms(slot)
+    if not before.get("ok") or before.get("busy") or not any(parts(m) == set(indices) for m in before["messages"]):
+        return {"ok": 0, "error": "短信列表已变化或卡槽不可用，请刷新核对"}
+    results = []
+    for i in indices:
+        r = run_mu300_api("sms.delete", {"id": i, "slot": slot})
+        results.append({"id": i, "ok": int(bool(r.get("ok"))), "error": r.get("error", "")})
+    after = list_slot_sms(slot)
+    if not after.get("ok") or after.get("busy"):
+        return {"ok": 0, "parts": results, "error": "删除结果待确认，请刷新短信列表"}
+    remaining = set().union(*(parts(m) for m in after["messages"]))
+    for item in results:
+        if item["id"] in remaining:
+            item.update(ok=0, error="分片仍存在")
+    count = sum(item["ok"] for item in results)
+    return {"ok": int(count == len(indices)), "parts": results,
+            "error": "" if count == len(indices) else f"仅确认删除 {count}/{len(indices)} 个分片，请刷新核对"}
+
 
 def load_comm_push_conf():
     default_cfg = {
@@ -178,6 +259,7 @@ def get_comm_push_public_view():
             "auto_hangup_calls": bool(cfg.get("auto_hangup_calls", False)),
         },
         "retry_queue": q_obj.stats() if q_obj else {"pending": 0, "max_items": 40, "last_error": ""},
+        "watcher": dict(_COMM_METRICS),
         "tg_bot": _get_tg_bot_worker_state(),
         "events": events[:20] if isinstance(events, list) else [],
     }
@@ -338,11 +420,26 @@ def test_telegram_bot_conn(req_data=None):
         return {"ok": 0, "error": f"Telegram Bot 连接失败: {err_s[:100]}"}
 
 
-def dispatch_comm_push(title, body, category="sms", otp_code="", meta=None, force=False, _from_retry=False, only_channel=None):
-    """向已配置的 Bark / Telegram / PushPlus / 邮件 / Webhook 并发投递通知（含关键词过滤、去重与重试入队）"""
+_COMM_METRICS = {"last_round_ms": 0, "last_dispatch_ms": 0, "timeouts": 0}
+_PUSH_RETRY_LOCK = threading.Lock()
+
+
+def _push_allowed(cfg, category, meta):
+    flag = {"sms": "push_sms", "call": "push_calls"}.get(category)
+    if not cfg.get("enabled") or (flag and not cfg.get(flag, True)):
+        return False
+    if flag and (meta or {}).get("source") == "vowifi":
+        mod = _get_vowifi_module()
+        return bool(mod and mod.load_config().get(flag, True))
+    return True
+
+
+def dispatch_comm_push(title, body, category="sms", otp_code="", meta=None, force=False, _from_retry=False, only_channel=None, _target="", _background=False):
+    """按接收目标投递，失败时仅为该目标创建重试项。"""
+    started = time.monotonic()
     cfg = load_comm_push_conf()
-    if not force and not cfg.get("enabled"):
-        return {"ok": 0, "skipped": True, "error": "推送总开关未启用"}
+    if not force and not _push_allowed(cfg, category, meta):
+        return {"ok": 0, "skipped": True, "error": "总开关或该类通知未启用"}
 
     ch_aliases = {"tg": "telegram", "mail": "email", "smtp": "email", "wh": "webhook"}
     raw_ch = str(only_channel or "").strip().lower()
@@ -360,10 +457,27 @@ def dispatch_comm_push(title, body, category="sms", otp_code="", meta=None, forc
         fp = retry_q.make_fingerprint(category, title, body)
         if retry_q.is_duplicate(fp):
             return {"ok": 0, "skipped": True, "dedup": True}
+        if _background:
+            retry_q.enqueue(category, title, body, otp_code=otp_code, meta=meta, immediate=True)
+            return {"ok": 1, "queued": True}
 
     results = []
+    targets = []
+
+    def target_id(name, *parts):
+        return hashlib.sha256(json.dumps([name, *parts]).encode()).hexdigest()[:24]
+
+    def selected(key):
+        return not _target or _target == key
+
+    def record(name, key, ok, detail):
+        targets.append({"channel": name.lower(), "target": key, "ok": bool(ok), "detail": detail})
+        if not ok and re.search(r"time.?out|timed out|超时", detail, re.I):
+            _COMM_METRICS["timeouts"] += 1
+
     bark_url = str(cfg.get("bark_url") or "").strip().rstrip("/")
-    if target_ch in (None, "bark") and bark_url:
+    bark_id = target_id("bark", bark_url)
+    if target_ch in (None, "bark") and bark_url and selected(bark_id):
         try:
             # 兼容 https://api.day.app/<device_key> 与直接传入 /push 端点
             p = urllib.parse.urlsplit(bark_url)
@@ -385,7 +499,8 @@ def dispatch_comm_push(title, body, category="sms", otp_code="", meta=None, forc
             code, _ = _post_json_url(target_u, b_payload, timeout=8)
             results.append(("Bark", 200 <= code < 300, f"HTTP {code}"))
         except Exception as e:
-            results.append(("Bark", False, str(e)[:80]))
+            results.append(("Bark", False, str(e).replace(bark_url, "<Bark>")[:80]))
+        record("Bark", bark_id, *results[-1][1:])
 
     tg_tok = str(cfg.get("tg_bot_token") or "").strip()
     tg_chat = str(cfg.get("tg_chat_id") or "").strip()
@@ -404,47 +519,51 @@ def dispatch_comm_push(title, body, category="sms", otp_code="", meta=None, forc
             bot_mod = _get_vowifi_helper("vowifi.tg_bot")
             use_html = bool(bot_mod and hasattr(bot_mod, "format_push_message_html"))
             tg_text = bot_mod.format_push_message_html(title, body, category=category, otp_code=otp_code, meta=meta) if use_html else plain_text
-            ok_cnt = 0
-            last_det = ""
+            group = []
             for cid in chats:
+                tg_id = target_id("telegram", tg_base, tg_tok, cid)
+                if not selected(tg_id):
+                    continue
                 payload = {"chat_id": cid, "text": tg_text}
                 if use_html:
-                    payload["parse_mode"] = "HTML"
-                    payload["disable_web_page_preview"] = True
+                    payload.update(parse_mode="HTML", disable_web_page_preview=True)
                 try:
-                    code, _ = _post_json_url(tg_u, payload, timeout=8)
-                    if 200 <= code < 300:
-                        ok_cnt += 1
-                    last_det = f"HTTP {code}"
-                except Exception as e:
-                    err_txt = str(e)
-                    if use_html and ("400" in err_txt or "parse entities" in err_txt.lower()):
-                        try:
-                            code2, _ = _post_json_url(tg_u, {"chat_id": cid, "text": plain_text}, timeout=8)
-                            if 200 <= code2 < 300:
-                                ok_cnt += 1
-                            last_det = f"HTTP {code2}"
-                            continue
-                        except Exception as e2:
-                            err_txt = str(e2)
-                    last_det = err_txt.replace(tg_tok, "<TOKEN>")[:80]
-            if len(chats) == 1:
-                results.append(("Telegram", ok_cnt == 1, last_det))
-            else:
-                det_msg = f"{ok_cnt}/{len(chats)} 会话成功" if ok_cnt == len(chats) else f"{ok_cnt}/{len(chats)} 成功 ({last_det})"
-                results.append(("Telegram", ok_cnt > 0, det_msg))
+                    try:
+                        code, _ = _post_json_url(tg_u, payload, timeout=8)
+                    except Exception as exc:
+                        if not use_html or ("400" not in str(exc) and "parse entities" not in str(exc).lower()):
+                            raise
+                        code, _ = _post_json_url(tg_u, {"chat_id": cid, "text": plain_text}, timeout=8)
+                    ok, detail = 200 <= code < 300, f"HTTP {code}"
+                except Exception as exc:
+                    ok, detail = False, str(exc).replace(tg_tok, "<TOKEN>")[:80]
+                group.append(ok)
+                record("Telegram", tg_id, ok, detail)
+            if group:
+                results.append(("Telegram", all(group), f"{sum(group)}/{len(group)} 会话成功"))
 
     pp_tok = str(cfg.get("pushplus_token") or "").strip()
-    if target_ch in (None, "pushplus") and pp_tok and extra_mod:
+    pp_id = target_id("pushplus", pp_tok)
+    if target_ch in (None, "pushplus") and pp_tok and extra_mod and selected(pp_id):
         ok_pp, det_pp = extra_mod.send_pushplus(pp_tok, title, body, otp_code=otp_code, timeout=8.0)
         results.append(("PushPlus", ok_pp, det_pp))
+        record("PushPlus", pp_id, ok_pp, det_pp)
 
     if target_ch in (None, "email") and cfg.get("smtp_host") and cfg.get("smtp_to") and extra_mod:
-        ok_mail, det_mail = extra_mod.send_smtp_email(cfg, title, body, otp_code=otp_code, timeout=10.0)
-        results.append(("Email", ok_mail, det_mail))
+        group = []
+        for recipient in dict.fromkeys(re.split(r"[,;\s]+", str(cfg["smtp_to"]).strip())):
+            mail_id = target_id("email", cfg["smtp_host"], recipient)
+            if not recipient or not selected(mail_id):
+                continue
+            ok, detail = extra_mod.send_smtp_email(dict(cfg, smtp_to=recipient), title, body, otp_code=otp_code, timeout=10.0)
+            record("Email", mail_id, ok, detail)
+            group.append(ok)
+        if group:
+            results.append(("Email", all(group), f"{sum(group)}/{len(group)} 收件人成功"))
 
     wh_url = str(cfg.get("webhook_url") or "").strip()
-    if target_ch in (None, "webhook") and wh_url:
+    wh_id = target_id("webhook", wh_url)
+    if target_ch in (None, "webhook") and wh_url and selected(wh_id):
         try:
             wh_payload = {
                 "event": category,
@@ -464,19 +583,30 @@ def dispatch_comm_push(title, body, category="sms", otp_code="", meta=None, forc
             code, _ = _post_bytes_url(wh_url, raw_bytes, headers=wh_hdrs, timeout=8)
             results.append(("Webhook", 200 <= code < 300, f"HTTP {code}"))
         except Exception as e:
-            results.append(("Webhook", False, str(e)[:80]))
+            results.append(("Webhook", False, str(e).replace(wh_url, "<Webhook>")[:80]))
+        record("Webhook", wh_id, *results[-1][1:])
 
     if not results:
         if target_ch:
             return {"ok": 0, "error": f"尚未配置 {target_ch} 推送通道，请先填写并保存"}
         return {"ok": 0, "error": "尚未配置任何推送通道（Bark / Telegram / PushPlus / Email / Webhook）"}
 
-    any_ok = any(r[1] for r in results)
+    all_ok = all(t["ok"] for t in targets)
+    any_ok = any(t["ok"] for t in targets)
     summary = "；".join(f"{name}: {'成功' if ok_f else ('失败 ' + det)}" for name, ok_f, det in results)
-    record_comm_event(category, title, summary, ok=any_ok)
-    if not any_ok and not force and not _from_retry and retry_q:
-        retry_q.enqueue(category, title, body, otp_code=otp_code, meta=meta or {}, error=summary)
-    return {"ok": 1 if any_ok else 0, "summary": summary, "channels": [{"name": n, "ok": o, "detail": d} for n, o, d in results]}
+    record_comm_event(category, title, summary, ok=all_ok)
+    if not force and retry_q and (not _from_retry or not _target):
+        for target in targets:
+            if not target["ok"]:
+                retry_q.enqueue(category, title, body, otp_code=otp_code, meta=meta or {},
+                                error=target["detail"], target=target["target"], channel=target["channel"])
+    if any_ok and category == "keepalive" and meta:
+        store = _get_vowifi_helper("vowifi.sms_store")
+        if store:
+            store.ack_keepalive_alert(meta)
+    _COMM_METRICS["last_dispatch_ms"] = int((time.monotonic() - started) * 1000)
+    return {"ok": int(all_ok), "partial": any_ok and not all_ok, "summary": summary, "targets": targets,
+            "channels": [{"name": n, "ok": o, "detail": d} for n, o, d in results]}
 
 
 def get_call_status(slot_num=None):
@@ -484,18 +614,22 @@ def get_call_status(slot_num=None):
     ok_at, out = _slot_at(idx, "AT+CLCC", timeout=4)
     state_map = {"0": "通话中", "1": "保持中", "2": "拨号呼叫中", "3": "对方振铃中", "4": "来电振铃中", "5": "等待接听"}
     calls = []
-    if ok_at:
-        for line in out.splitlines():
-            m = re.match(r'\+CLCC:\s*(\d+),(\d+),(\d+),(\d+),(\d+)(?:,"([^"]*)")?', line.strip())
-            if m:
-                calls.append({
-                    "id": int(m.group(1)),
-                    "direction": "incoming" if m.group(2) == "1" else "outgoing",
-                    "state_code": int(m.group(3)),
-                    "state_text": state_map.get(m.group(3), "未知"),
-                    "mode": "voice" if m.group(4) == "0" else "other",
-                    "number": m.group(6) or "未知号码",
-                })
+    if not ok_at or "OK" not in out.splitlines():
+        return {"ok": 0, "slot": idx + 1, "error": "当前通话状态未知，请稍后刷新", "calls": []}
+    for line in out.splitlines():
+        if not line.strip().startswith("+CLCC:"):
+            continue
+        m = re.match(r'\+CLCC:\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*"([^"]*)")?', line.strip())
+        if not m:
+            return {"ok": 0, "slot": idx + 1, "error": "通话状态无法解析，请再次确认", "calls": []}
+        calls.append({
+            "id": int(m.group(1)),
+            "direction": "incoming" if m.group(2) == "1" else "outgoing",
+            "state_code": int(m.group(3)),
+            "state_text": state_map.get(m.group(3), "未知"),
+            "mode": "voice" if m.group(4) == "0" else "other",
+            "number": m.group(6) or "未知号码",
+        })
     events = [
         e for e in (_load_json_dict(COMM_EVENTS_FILE, {"items": []}).get("items") or [])
         if isinstance(e, dict) and e.get("kind") in ("call", "dial")
@@ -527,10 +661,14 @@ def send_call_dtmf(digits, slot_num=None):
 
 def hangup_voice_call(slot_num=None):
     idx = get_active_sim_slot_idx() if slot_num is None else (1 if int(slot_num) == 2 else 0)
-    ok_at, out = _slot_at(idx, "AT+CHUP", timeout=5)
-    if not ok_at:
-        ok_at, out = _slot_at(idx, "ATH", timeout=5)
-    return {"ok": 1 if ok_at else 0, "msg": "已挂断当前通话", "detail": out[:80]}
+    for command in ("AT+CHUP", "ATH"):
+        ok_at, out = _slot_at(idx, command, timeout=5)
+        if ok_at and any(s.strip() in ("OK", "NO CARRIER") for s in out.splitlines()):
+            status = get_call_status(idx + 1)
+            if status.get("ok") and not status.get("calls"):
+                return {"ok": 1, "msg": "已挂断当前通话"}
+            break
+    return {"ok": 0, "error": "未确认通话已结束，请立即刷新状态并检查是否需要再次挂断"}
 
 def handle_sim_comm_api(method, req_data):
     """统一路由 Phase 1 新增的 SIM 双卡、蜂窝健康、短信 OTP 推送与语音信令 API"""
@@ -576,8 +714,24 @@ def handle_sim_comm_api(method, req_data):
     if method == "cellular.redial":
         return fast_cellular_redial()
 
-    if method == "sms.list":
-        return list_slot_sms(req_data.get("slot"))
+    if method in ("sms.list", "sms.send", "sms.delete", "ussd.send", "ussd.cancel"):
+        raw = req_data.get("slot")
+        if raw is not None and str(raw) not in ("1", "2"):
+            return {"ok": 0, "error": "无效的 SIM 卡槽"}
+        slot = get_active_sim_slot_idx() + 1 if raw is None else int(raw)
+        if method == "sms.send" and req_data.get("query_only"):
+            return _send_sms_once(req_data, slot)
+        if os.path.exists("/run/mu300/sim-switching") or (slot == 2 and not os.path.exists("/run/mu300-at4/cmd")):
+            return {"ok": 0, "busy": True, "slot": slot, "error": f"SIM {slot} 通道暂未就绪"}
+        if method == "sms.list":
+            return list_slot_sms(slot)
+        if method == "sms.send":
+            return _send_sms_once(req_data, slot)
+        if method == "sms.delete":
+            result = _delete_slot_sms(req_data, slot)
+            _CELLULAR_SMS_CACHE["time"] = 0.0
+            return result
+        return run_mu300_api(method, dict(req_data, slot=slot))
     if method in ("comm.push_get", "sms.push_get"):
         return get_comm_push_public_view()
     if method in ("comm.push_set", "sms.push_set"):
@@ -658,6 +812,21 @@ def _should_emit_ring_alert(ring_cache, slot_num, disp_num, now=None, window_sec
     return True
 
 
+_DELIVERY_WORKER = None
+
+
+def _schedule_push_delivery():
+    """单个按需工作线程复用持久化有界队列，不延误来电、切卡和配额检查。"""
+    global _DELIVERY_WORKER
+    if _DELIVERY_WORKER is not None and _DELIVERY_WORKER.is_alive():
+        return
+    q = _get_push_retry_queue()
+    if not q or not load_comm_push_conf().get("enabled") or not q.due_items():
+        return
+    _DELIVERY_WORKER = threading.Thread(target=_drain_push_retry_queue, name="u30air-push", daemon=True)
+    _DELIVERY_WORKER.start()
+
+
 def start_comm_and_quota_watcher():
     """
     极轻量后台通信与配额守护线程 (零额外常驻进程):
@@ -688,6 +857,7 @@ def start_comm_and_quota_watcher():
 
         while True:
             time.sleep(10)
+            round_start = time.time()
             try:
                 if os.path.exists("/run/mu300/sim-switching") or FLASH_SWITCH_STATE.get("running"):
                     continue
@@ -735,16 +905,15 @@ def start_comm_and_quota_watcher():
                         disp_num = caller_num or "未知来电号码"
                         hung = False
                         if p_cfg.get("auto_hangup_calls"):
-                            _slot_at(s_i, "AT+CHUP", timeout=4)
-                            hung = True
+                            hung = bool(hangup_voice_call(s_i + 1).get("ok"))
                         if _should_emit_ring_alert(ring_debounce_cache, s_i + 1, disp_num, now=now_scan):
-                            act_str = "已自动挂断防打扰" if hung else "正在振铃"
+                            act_str = "已自动挂断防打扰" if hung else ("挂断未确认" if p_cfg.get("auto_hangup_calls") else "正在振铃")
                             record_comm_event("call", f"SIM {s_i + 1} 来电: {disp_num}", act_str, ok=True)
                             if p_cfg.get("enabled") and p_cfg.get("push_calls", True):
                                 dispatch_comm_push(
                                     f"[SIM {s_i + 1} 来电提醒] {disp_num}",
                                     f"来电号码: {disp_num}\n处理状态: {act_str}\n时间: {time.strftime('%Y-%m-%d %H:%M:%S')}",
-                                    category="call",
+                                    category="call", _background=True,
                                     meta={"slot": s_i + 1, "caller": disp_num, "auto_hung_up": hung},
                                 )
 
@@ -774,7 +943,7 @@ def start_comm_and_quota_watcher():
                                 sender = m.get("sender") or "未知号码"
                                 title = f"[SIM {target_slot} 新短信] {('验证码 ' + otp) if otp else ('来自 ' + sender)}"
                                 body = f"发件人: {sender}\n时间: {m.get('time', '')}\n内容: {m.get('text', '')}"
-                                dispatch_comm_push(title, body, category="sms", otp_code=otp, meta={"slot": target_slot, "sender": sender})
+                                dispatch_comm_push(title, body, category="sms", otp_code=otp, _background=True, meta={"slot": target_slot, "sender": sender})
                     if dirty_seen:
                         _atomic_write_text(COMM_PUSH_SEEN_FILE, json.dumps({"sms": list(seen_sms.keys())}), mode=0o600)
 
@@ -788,16 +957,18 @@ def start_comm_and_quota_watcher():
                 _drain_vowifi_push_events()
 
                 # 5. 推送失败退避重试与 6 小时保号周期到期巡检
-                _drain_push_retry_queue()
-                if now - last_keepalive_poll >= 21600:
+                if not p_cfg.get("enabled"):
+                    last_keepalive_poll = 0.0
+                elif now - last_keepalive_poll >= 21600:
                     last_keepalive_poll = now
                     store_mod = _get_vowifi_helper("vowifi.sms_store")
                     if store_mod:
-                        for al in store_mod.collect_due_keepalive_alerts():
-                            record_comm_event("keepalive", al["title"], al["body"], ok=True)
-                            if p_cfg.get("enabled"):
-                                dispatch_comm_push(al["title"], al["body"], category="keepalive", meta=al)
+                        for al in store_mod.collect_due_keepalive_alerts(mark=False):
+                            dispatch_comm_push(al["title"], al["body"], category="keepalive", meta=al, _background=True)
+                _schedule_push_delivery()
             except Exception as e:
                 print(f"[CommWatcher] {e}")
+            finally:
+                _COMM_METRICS["last_round_ms"] = int((time.time() - round_start) * 1000)
 
     threading.Thread(target=_watcher_loop, daemon=True).start()

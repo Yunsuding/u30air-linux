@@ -13,13 +13,23 @@ It integrates [`github.com/damonto/ims-go`](https://github.com/damonto/ims-go) (
 - The core `u30air-linux` WebUI and system utilities remain **MIT licensed** and interact with `mu300-ims-go` **solely as an external OS child process** via `/run/mu300/vowifi-ctl.sock` and JSON state files.
 - Modular separation between SIM reader, underlay transport, lifecycle manager, and USSI/TS.43/call control follows clean-room engineering design inspired by standard open modem controllers.
 
-## Cross-Compilation (`linux/arm64`)
+## Offline tests and cross-compilation (`linux/arm64`)
+
+Install Python 3 and Go 1.26.3 or newer on the build host. Keep the repository's
+`standalone/offline-deps/go/` directory alongside `optional/`. Run these commands
+from `optional/mu300-ims-go/`.
 
 ```bash
+python build.py --test
 python build.py
-# Or manually:
-CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o dist/mu300-ims-go-linux-arm64 .
 ```
+
+The first command runs host tests. The second writes `dist/mu300-ims-go-linux-arm64`
+and checks the ELF architecture. Both use only the local toolchain and bundled
+`file://` module proxy, with the checksums in `go.sum`. Go may print
+`downloading` while copying files into its module cache. A missing dependency
+stops the script. Restore the matching `standalone/offline-deps/go/` tree from the
+same release and retry. Its `README.md` lists upstream sources and licenses.
 
 ## Carrier Profiles & TS.43 Config (Optional)
 

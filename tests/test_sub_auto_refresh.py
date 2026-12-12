@@ -188,7 +188,7 @@ class OpenSourceSubAutoRefreshTests(unittest.TestCase):
 
             with mock.patch.object(SERVER, "VPN_BASE_DIR", str(vpn_root)), \
                  mock.patch.object(SERVER, "SUB_AUTO_REFRESH_STATE_FILE", str(vpn_root / "sub-auto-refresh.json")), \
-                 mock.patch.object(SERVER, "build_merged_vpn_config", return_value={"ok": 1}) as m_merge, \
+                 mock.patch.object(SERVER, "build_merged_vpn_config", wraps=SERVER.build_merged_vpn_config) as m_merge, \
                  mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
                 r1 = SERVER.refresh_vpn_subscription("all", only_if_changed=False, source="manual")
                 self.assertEqual(r1["ok"], 1)
@@ -203,7 +203,7 @@ class OpenSourceSubAutoRefreshTests(unittest.TestCase):
 
                 # Dynamic prefix rotation -> unchanged, skips file write, meta update, and merge
                 payloads["https://fixture.invalid/sub2"] = make_wildcard_yaml(prefix1="ff22ccdd-zzzzzz")
-                r2 = SERVER.refresh_vpn_subscription("all", only_if_changed=True, source="auto")
+                r2 = SERVER.refresh_vpn_subscription("all", only_if_changed=True, source="manual")
                 self.assertEqual(r2["ok"], 1)
                 self.assertFalse(r2["changed"])
                 self.assertEqual(sorted(r2["unchanged_ids"]), ["sub1", "sub2"])
@@ -221,7 +221,7 @@ class OpenSourceSubAutoRefreshTests(unittest.TestCase):
 
                 # Real SNI change -> updates & triggers merge
                 payloads["https://fixture.invalid/sub1"] = SAMPLE_VLESS_YAML.replace("www.example.org", "new-sni.example.org")
-                r4 = SERVER.refresh_vpn_subscription("all", only_if_changed=True, source="auto")
+                r4 = SERVER.refresh_vpn_subscription("all", only_if_changed=True, source="manual")
                 self.assertEqual(r4["ok"], 1)
                 self.assertTrue(r4["changed"])
                 self.assertEqual(r4["changed_ids"], ["sub1"])
@@ -256,14 +256,16 @@ class OpenSourceSubAutoRefreshTests(unittest.TestCase):
                 json.dumps({"enabled": True, "interval_hours": 24, "last_check_ts": 1000000}),
                 encoding="utf-8",
             )
-            with mock.patch.object(SERVER, "SUB_AUTO_REFRESH_STATE_FILE", str(state_path)), \
-                 mock.patch.object(SERVER, "refresh_vpn_subscription", return_value={"ok": 1, "changed": False}) as m_ref:
+            sub = Path(tmp) / "subscriptions" / "daily"
+            sub.mkdir(parents=True)
+            (sub / "url").write_text("https://fixture.invalid/daily", encoding="utf-8")
+            with mock.patch.object(SERVER, "VPN_BASE_DIR", str(tmp)), \
+                 mock.patch.object(SERVER, "_download_subscription", return_value=("proxies:\n  - {name: node, type: vless, server: example.invalid, port: 443}\n", 1)) as download, \
+                 mock.patch.object(SERVER, "build_merged_vpn_config", return_value={"ok": 1}):
                 self.assertIsNone(SERVER.maybe_auto_refresh_subscriptions(now_ts=1000000 + 23 * 3600))
-                m_ref.assert_not_called()
-                res_due = SERVER.maybe_auto_refresh_subscriptions(now_ts=1000000 + 24 * 3600)
-                self.assertEqual(res_due["ok"], 1)
-                m_ref.assert_called_once_with("all", only_if_changed=True, force=False, source="auto")
-
+                download.assert_not_called()
+                self.assertTrue(SERVER.maybe_auto_refresh_subscriptions(now_ts=1000000 + 24 * 3600)["ok"])
+                download.assert_called_once()
 
 if __name__ == "__main__":
     unittest.main()

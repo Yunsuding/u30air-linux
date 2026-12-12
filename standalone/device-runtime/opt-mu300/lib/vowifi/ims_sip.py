@@ -31,6 +31,13 @@ from .sms_pdu import (
     decode_rp_status,
     encode_rp_data_submit,
 )
+from .voice_media import (
+    VOICEMAIL_DIR,
+    RtpCallRecorder,
+    build_sdp_answer,
+    parse_sdp_audio,
+    select_audio_codec,
+)
 
 SO_BINDTODEVICE = 25
 
@@ -316,11 +323,14 @@ class ImsSipClient:
         auth_cb=None,
         on_sms=None,
         on_call=None,
+        call_policy_cb=None,
+        on_voice_recorded=None,
         on_gm_ipsec=None,
         on_log=None,
         imei: str = "",
         local_port_s: int = 0,
         smsc_psi: str = "",
+        on_voice_active=None,
     ):
         self.local_ip = str(local_ip)
         self.pcscf_ip = str(pcscf_ip)
@@ -342,6 +352,10 @@ class ImsSipClient:
         self.auth_cb = auth_cb
         self.on_sms = on_sms
         self.on_call = on_call
+        self.call_policy_cb = call_policy_cb
+        self.on_voice_recorded = on_voice_recorded
+        self.on_voice_active = on_voice_active
+        self._invite_responses = {}
         self.on_gm_ipsec = on_gm_ipsec
         self.on_log = on_log
 
@@ -378,6 +392,8 @@ class ImsSipClient:
         self._sec_client_hdr = ""
         self.local_spi_c = 0
         self.local_spi_s = 0
+        self._active_calls = {}
+        self._rseq = 1
 
     def _log(self, msg: str):
         if self.on_log:
@@ -519,13 +535,13 @@ class ImsSipClient:
             ("Call-ID", cid),
             ("CSeq", f"{cseq_n} {method}"),
             ("User-Agent", "IM-client/OMA1.0 U30Air-VoWiFi/1.0"),
-            ("Allow", "INVITE, ACK, BYE, CANCEL, OPTIONS, MESSAGE, NOTIFY, UPDATE"),
+            ("Allow", "INVITE, ACK, BYE, CANCEL, OPTIONS, MESSAGE, NOTIFY, UPDATE, PRACK"),
         ]
         all_hdrs = base_hdrs + list(headers) + [("Content-Length", str(len(body)))]
         head = f"{method} {ruri} SIP/2.0\r\n" + "\r\n".join(f"{k}: {v}" for k, v in all_hdrs) + "\r\n\r\n"
         return (br, cseq_n), head.encode("utf-8") + body
 
-    def _build_response(self, req: dict, code: int, reason: str, extra_hdrs: list = None, body: bytes = b"") -> bytes:
+    def _build_response(self, req: dict, code: int, reason: str, extra_hdrs: list = None, body: bytes = b"", to_tag: str = "") -> bytes:
         hdrs = []
         for v in (req["headers"].get("via") or []):
             hdrs.append(("Via", v))
@@ -533,7 +549,7 @@ class ImsSipClient:
             val = _first_hdr(req, k)
             if val:
                 if k == "to" and "tag=" not in val.lower():
-                    val += f";tag={secrets.token_hex(5)}"
+                    val += f";tag={to_tag or secrets.token_hex(5)}"
                 hdrs.append((k.title(), val))
         if extra_hdrs:
             hdrs.extend(extra_hdrs)
@@ -902,6 +918,12 @@ class ImsSipClient:
     def close(self):
         self._stop_evt.set()
         with self._lock:
+            for call_st in self._active_calls.values():
+                if isinstance(call_st, dict):
+                    if "end_reason" in call_st and not call_st["end_reason"]:
+                        call_st["end_reason"] = "shutdown"
+                    if call_st.get("stop_evt"):
+                        call_st["stop_evt"].set()
             for attr in ("sock", "srv_sock", "srv_udp_sock"):
                 s = getattr(self, attr, None)
                 if s:
@@ -1070,9 +1092,36 @@ class ImsSipClient:
             self._handle_inbound_message(msg, reply_fn=send_reply)
         elif method == "INVITE":
             self._handle_inbound_invite(msg, reply_fn=send_reply)
-        elif method in ("OPTIONS", "NOTIFY"):
-            send_reply(self._build_response(msg, 200, "OK"))
+        elif method == "PRACK":
+            cid = _first_hdr(msg, "call-id")
+            with self._lock:
+                call_st = self._active_calls.get(cid)
+            to_tag = call_st.get("to_tag", "") if call_st else ""
+            send_reply(self._build_response(msg, 200, "OK", to_tag=to_tag))
+            if call_st and call_st.get("prack_evt"):
+                call_st["prack_evt"].set()
+        elif method == "ACK":
+            cid = _first_hdr(msg, "call-id")
+            with self._lock:
+                call_st = self._active_calls.get(cid)
+            if call_st and call_st.get("ack_evt"):
+                call_st["ack_evt"].set()
         elif method in ("BYE", "CANCEL"):
+            cid = _first_hdr(msg, "call-id")
+            with self._lock:
+                call_st = self._active_calls.get(cid)
+            to_tag = call_st.get("to_tag", "") if call_st else ""
+            send_reply(self._build_response(msg, 200, "OK", to_tag=to_tag))
+            if call_st:
+                if method == "BYE":
+                    call_st["end_reason"] = "remote_bye"
+                    if call_st.get("stop_evt"):
+                        call_st["stop_evt"].set()
+                elif method == "CANCEL" and not call_st.get("answered"):
+                    call_st["end_reason"] = "remote_cancel"
+                    if call_st.get("stop_evt"):
+                        call_st["stop_evt"].set()
+        elif method in ("OPTIONS", "NOTIFY"):
             send_reply(self._build_response(msg, 200, "OK"))
         else:
             send_reply(self._build_response(msg, 200, "OK"))
@@ -1158,17 +1207,273 @@ class ImsSipClient:
                 "text": txt,
             })
 
+    def _send_bye_for_call(self, inv_req: dict, to_tag: str):
+        try:
+            ruri = (
+                _extract_sip_uri(_first_hdr(inv_req, "contact"))
+                or _extract_sip_uri(_first_hdr(inv_req, "from"))
+                or f"sip:{self.ims_domain}"
+            )
+            inv_to = _first_hdr(inv_req, "to")
+            if inv_to and "tag=" not in inv_to.lower():
+                inv_to = f"{inv_to};tag={to_tag}"
+            inv_from = _first_hdr(inv_req, "from")
+            cid = _first_hdr(inv_req, "call-id")
+            hdrs = [
+                ("From", inv_to or f"<{self.impu}>;tag={to_tag}"),
+                ("To", inv_from or f"<{ruri}>"),
+            ]
+            rec_routes = list((inv_req.get("headers") or {}).get("record-route") or ())
+            for rr in reversed(rec_routes):
+                hdrs.append(("Route", rr))
+            if not rec_routes:
+                for sr in self.service_route:
+                    hdrs.append(("Route", sr))
+            if self._sec_verify_hdr:
+                hdrs.append(("Security-Verify", self._sec_verify_hdr))
+            _key, pkt = self._build_request("BYE", ruri, hdrs, call_id=cid)
+            self._send_raw(pkt)
+        except Exception as exc:
+            self._log(f"发送VoWiFi挂断 BYE 异常: {type(exc).__name__}")
+
+    def _run_inbound_voice_call(
+        self,
+        req: dict,
+        send_reply,
+        offer: dict,
+        chosen: dict,
+        tel_pt,
+        decision: dict,
+        caller: str,
+        call_id: str,
+        to_tag: str,
+        call_st: dict,
+    ):
+        recorder = None
+        answered = False
+        try:
+            use_srv = bool(self._sec_verify_hdr and self.local_port_s)
+            contact_uri = self._contact_uri(use_server_port=use_srv)
+            rr_hdrs = [("Record-Route", rr) for rr in ((req.get("headers") or {}).get("record-route") or ())]
+
+            send_reply(self._build_response(req, 100, "Trying"))
+
+            recorder = RtpCallRecorder(self.local_ip, ifname=self.ifname)
+            sdp_ans = build_sdp_answer(self.local_ip, recorder.local_port, chosen, tel_event_pt=tel_pt)
+
+            req_hdr = ",".join((req.get("headers") or {}).get("require") or ()).lower()
+            need_100rel = "100rel" in req_hdr
+            ring_hdrs = [("Contact", contact_uri)] + rr_hdrs
+            if need_100rel:
+                with self._lock:
+                    rseq = self._rseq
+                    self._rseq += 1
+                ring_hdrs.extend([("Require", "100rel"), ("RSeq", str(rseq))])
+            send_reply(self._build_response(req, 180, "Ringing", extra_hdrs=ring_hdrs, to_tag=to_tag))
+
+            if need_100rel:
+                deadline = time.time() + 3.0
+                while time.time() < deadline and not call_st["stop_evt"].is_set():
+                    if call_st["prack_evt"].wait(0.1):
+                        break
+            else:
+                call_st["stop_evt"].wait(0.25)
+
+            if call_st["stop_evt"].is_set() or self._stop_evt.is_set():
+                send_reply(self._build_response(req, 487, "Request Terminated", to_tag=to_tag))
+                if self.on_call:
+                    self.on_call({
+                        "caller": caller,
+                        "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+                        "code": 487,
+                        "sdp_codecs": offer.get("summary") or "",
+                        "reason": call_st.get("end_reason") or "remote_cancel",
+                    })
+                return
+
+            max_dur = float(decision.get("max_duration") or 35.0)
+            silence_s = float(decision.get("silence_hangup") or 0.0)
+            auto_dtmf = str(decision.get("auto_dtmf") or "")
+            auto_dtmf_delay = float(decision.get("auto_dtmf_delay") or 3.0)
+            voicemail_dir = str(decision.get("voicemail_dir") or VOICEMAIL_DIR)
+
+            def _on_auto_stop(why: str):
+                if not call_st["end_reason"]:
+                    call_st["end_reason"] = why
+                call_st["stop_evt"].set()
+
+            remote_ip = offer.get("remote_ip") or self.pcscf_ip
+            remote_port = int(offer.get("remote_port") or 0)
+            recorder.start(
+                remote_ip,
+                remote_port,
+                chosen,
+                tel_event_pt=tel_pt,
+                max_duration=max_dur,
+                silence_hangup=silence_s,
+                auto_dtmf=auto_dtmf,
+                auto_dtmf_delay=auto_dtmf_delay,
+                on_auto_stop=_on_auto_stop,
+            )
+
+            if call_st["stop_evt"].is_set() or self._stop_evt.is_set():
+                send_reply(self._build_response(req, 487, "Request Terminated", to_tag=to_tag))
+                return
+            ok_hdrs = [
+                ("Contact", contact_uri),
+                ("Allow", "INVITE, ACK, BYE, CANCEL, OPTIONS, MESSAGE, NOTIFY, UPDATE, PRACK"),
+                ("Content-Type", "application/sdp"),
+            ] + rr_hdrs
+            ok_pkt = self._build_response(req, 200, "OK", extra_hdrs=ok_hdrs, body=sdp_ans, to_tag=to_tag)
+            send_reply(ok_pkt)
+            call_st["answered"] = True
+            answered = True
+            if self.on_voice_active:
+                self.on_voice_active(call_id, True)
+            # Retransmit 200 OK briefly if peer hasn't ACKed yet (important over UDP)
+            for delay in (0.5, 1.0):
+                if call_st["ack_evt"].wait(delay) or call_st["stop_evt"].is_set():
+                    break
+                try:
+                    send_reply(ok_pkt)
+                except Exception:
+                    break
+
+            call_st["stop_evt"].wait(max_dur + 2.0)
+            if call_st["end_reason"] not in ("remote_bye", "remote_cancel"):
+                self._send_bye_for_call(req, to_tag)
+
+            rec_res = recorder.stop_and_save(prefix=f"vm-{int(time.time() * 1000)}", voicemail_dir=voicemail_dir)
+            if self.on_voice_recorded:
+                self.on_voice_recorded({
+                    "caller": caller,
+                    "call_id": call_id,
+                    "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    "end_reason": call_st["end_reason"] or "completed",
+                    "sdp_codecs": offer.get("summary") or "",
+                    "srtp_detected": bool(offer.get("srtp_detected")),
+                    **rec_res,
+                })
+        except Exception as exc:
+            self._log(f"处理 VoWiFi 语音来电异常: {type(exc).__name__}: {exc}")
+            if not answered:
+                try:
+                    send_reply(self._build_response(req, 500, "Server Internal Error", to_tag=to_tag))
+                except Exception:
+                    pass
+        finally:
+            try:
+                if recorder:
+                    recorder.close()
+            finally:
+                with self._lock:
+                    self._active_calls.pop(call_id, None)
+                if answered and self.on_voice_active:
+                    self.on_voice_active(call_id, False)
+
     def _handle_inbound_invite(self, req: dict, reply_fn=None):
-        send_reply = reply_fn or self._send_raw
+        reply = reply_fn or self._send_raw
+        call_id = _first_hdr(req, "call-id") or f"call-{secrets.token_hex(6)}"
+        tx = (call_id, _first_hdr(req, "cseq"), _first_hdr(req, "via"))
+        now = time.monotonic()
+        with self._lock:
+            self._invite_responses = {k: v for k, v in self._invite_responses.items()
+                                      if v[0] > now or k[0] in self._active_calls}
+            cached = self._invite_responses.get(tx)
+            if not cached:
+                if len(self._invite_responses) >= 128:
+                    self._invite_responses.pop(next(iter(self._invite_responses)))
+                self._invite_responses[tx] = (now + 90, None)
+        if cached:
+            reply(cached[1] or self._build_response(req, 100, "Trying"))
+            return
+
+        def send_reply(packet):
+            with self._lock:
+                self._invite_responses[tx] = (time.monotonic() + 90, packet)
+            reply(packet)
+
+        pai = _first_hdr(req, "p-asserted-identity")
         frm = _first_hdr(req, "from")
-        m_num = re.search(r"(?:tel:|sips?:)(\+?[0-9A-Za-z._-]+)", frm, re.I)
+        m_num = re.search(r"(?:tel:|sips?:)(\+?[0-9A-Za-z._-]+)", pai or frm, re.I)
+        if not m_num and pai:
+            m_num = re.search(r"(?:tel:|sips?:)(\+?[0-9A-Za-z._-]+)", frm, re.I)
         caller = m_num.group(1) if m_num else (frm or "未知来电")
-        code = self.reject_code if self.reject_calls else 486
-        reason_map = {486: "Busy Here", 603: "Decline", 480: "Temporarily Unavailable"}
-        send_reply(self._build_response(req, code, reason_map.get(code, "Busy Here")))
-        if self.on_call:
-            self.on_call({
-                "caller": caller,
-                "time": time.strftime("%Y-%m-%d %H:%M:%S"),
-                "code": code,
-            })
+
+        offer = parse_sdp_audio(req.get("body") or b"")
+        chosen, tel_pt = select_audio_codec(offer)
+        sdp_summary = offer.get("summary") or "none"
+        self._log(f"收到入站语音 INVITE (codecs={sdp_summary}, srtp={'yes' if offer.get('srtp_detected') else 'no'})")
+
+        decision = {"action": "reject", "reject_code": self.reject_code if self.reject_calls else 486}
+        if self.call_policy_cb:
+            try:
+                pol = self.call_policy_cb({
+                    "caller": caller,
+                    "call_id": call_id,
+                    "codecs": offer.get("codecs") or [],
+                    "sdp_summary": sdp_summary,
+                    "srtp_detected": bool(offer.get("srtp_detected")),
+                    "remote_port": int(offer.get("remote_port") or 0),
+                })
+                if isinstance(pol, dict):
+                    decision = pol
+            except Exception as exc:
+                self._log(f"来电策略判定异常: {type(exc).__name__}")
+
+        if decision.get("action") != "answer":
+            code = int(decision.get("reject_code") or self.reject_code or 486)
+            reason_map = {486: "Busy Here", 603: "Decline", 480: "Temporarily Unavailable"}
+            send_reply(self._build_response(req, code, reason_map.get(code, "Busy Here")))
+            if self.on_call:
+                self.on_call({
+                    "caller": caller,
+                    "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    "code": code,
+                    "sdp_codecs": sdp_summary,
+                    "reason": str(decision.get("reason") or "rejected"),
+                })
+            return
+
+        # 录音器仅处理 RTP/AVP，不能把只支持 SRTP 的呼叫降级为明文应答。
+        if (not offer.get("media_supported") or chosen is None
+                or not 0 < int(offer.get("remote_port") or 0) <= 65535):
+            code = 488
+            send_reply(self._build_response(req, code, "Not Acceptable Here"))
+            if self.on_call:
+                self.on_call({
+                    "caller": caller,
+                    "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    "code": code,
+                    "sdp_codecs": sdp_summary,
+                    "reason": "unsupported_sdp",
+                })
+            return
+
+        to_tag = secrets.token_hex(5)
+        call_st = {
+            "to_tag": to_tag,
+            "answered": False,
+            "end_reason": "",
+            "stop_evt": threading.Event(),
+            "ack_evt": threading.Event(),
+            "prack_evt": threading.Event(),
+        }
+        with self._lock:
+            busy = call_id in self._active_calls or len(self._active_calls) >= 2
+            if not busy:
+                self._active_calls[call_id] = call_st
+        if busy:
+            send_reply(self._build_response(req, 486, "Busy Here"))
+            return
+        try:
+            threading.Thread(
+                target=self._run_inbound_voice_call,
+                args=(req, send_reply, offer, chosen, tel_pt, decision, caller, call_id, to_tag, call_st),
+                name="vowifi-voice-call",
+                daemon=True,
+            ).start()
+        except Exception:
+            with self._lock:
+                self._active_calls.pop(call_id, None)
+            send_reply(self._build_response(req, 500, "Server Internal Error", to_tag=to_tag))

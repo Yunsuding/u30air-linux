@@ -5,7 +5,7 @@
 .DESCRIPTION
     Run with the device booted in rooted Android and connected over USB (adb).
       .\install.ps1 -Check     only inspect the device; writes nothing
-      .\install.ps1            install Ubuntu, OpenWrt or both from the prebuilt release images
+      .\install.ps1 -Package DIR    install from an unpacked, verified U30Air Linux offline release
       .\install.ps1 -Answers f.txt   take one answer per question from that file (run without a console; the file
                                holds the password in plain text, delete it afterwards)
       .\install.ps1 -Backup    only copy what an installation reads first to this computer: Android's boot image
@@ -24,8 +24,7 @@
                                its files and without a download ($env:MU300_PACKAGE; the zip's own computer\install.ps1,
                                which its start.cmd runs, finds them by itself: START-HERE.md in the zip)
 
-    Needs: adb. Python 3 and its lz4 module are installed for this user when missing (winget or python.org, then
-    pip); Windows 10/11 provide tar and curl.
+    Needs adb, Python and lz4 already installed. This installer does not self-update.
     The published images contain no proprietary files: the Wi-Fi/Bluetooth firmware and the Android modem/GPU
     userspace are pulled from *your* device into work\ and added during installation. A Windows file system
     cannot hold every name the Android subset contains (the property area is a set of files called
@@ -43,15 +42,14 @@
     set up again with USB debugging and root (a transaction in ~\mu300-backups; -Resume, -NoResume, -Transaction FILE;
     tools\resume.py). With an SD card in the slot it asks where the Linux filesystem goes ($env:MU300_STORAGE =
     'internal' or 'sd' answers without asking).
-    The VPN, when wanted, is the module of github.com/dikeckaan/mu300-linux-vpn: its latest release
-    ($env:MU300_VPN_URL: another place with its files and SHA256SUMS; $env:MU300_VPN_MODULE: a copy on this computer).
+    The optional first-stage VPN module must be a local file ($env:MU300_VPN_MODULE).
 #>
 [CmdletBinding()]
 param(
     [switch]$Check,
     [string]$Release = '',   # empty: the newest published release
     [string]$ReleaseUrl,
-    [string]$Repo = 'dikeckaan/mu300-linux',
+    [string]$Repo = 'Yunsuding/u30air-linux',
     [string]$Work = '',      # empty: .\work next to this script
     [string]$Lang = '',      # en, tr or zh; empty: ask (English is the default)
     [string]$Answers = '',   # file with one answer per line: run without a console (see Ask; the password too)
@@ -178,81 +176,6 @@ function FindAdb {
     }
 }
 
-# Bring this copy of the project up to date with GitHub before doing anything (tools/self-update.sh does the same
-# for install.sh): a git clone is fast-forwarded to GitHub's main, a downloaded zip gets the files that differ,
-# with the commit checked kept in .mu300-source. Without GitHub the local copy runs; nothing here stops an install.
-function SelfUpdate {
-    if ($NoSelfUpdate -or $env:MU300_NO_SELF_UPDATE -or $env:MU300_SELF_UPDATED) { return $false }
-    $ProgressPreference = 'SilentlyContinue'   # Windows PowerShell 5.1 downloads many times slower with the bar
-    try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
-    try { $remote = (Invoke-RestMethod "https://api.github.com/repos/$Repo/commits/main" -UseBasicParsing -TimeoutSec 15).sha } catch { $remote = $null }
-    if ($remote -notmatch '^[0-9a-f]{40}$') {
-        Write-Host ('  ' + (T 'could not check GitHub for a newer installer; continuing with this copy'))
-        return $false
-    }
-    $git = Get-Command git -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ((Test-Path (Join-Path $Top '.git')) -and $git) {
-        $ErrorActionPreference = 'Continue'
-        $head = [string](& $git.Source -C $Top rev-parse HEAD 2>$null)
-        if ($head.Trim() -eq $remote) { return $false }
-        # a copy that already has GitHub's commit is ahead of it (someone working on the project): leave it alone
-        & $git.Source -C $Top merge-base --is-ancestor $remote HEAD 2>$null | Out-Null
-        if ($LASTEXITCODE -eq 0) { return $false }
-        if ([string](& $git.Source -C $Top status --porcelain --untracked-files=no 2>$null)) {
-            Write-Host ('  ' + (T 'a newer installer is on GitHub, but this copy has local changes; not updating it'))
-            return $false
-        }
-        Say (T 'Updating the installer to the newest version from GitHub')
-        $env:GIT_TERMINAL_PROMPT = '0'; $env:GIT_HTTP_LOW_SPEED_LIMIT = '1000'; $env:GIT_HTTP_LOW_SPEED_TIME = '20'
-        & $git.Source -C $Top fetch -q "https://github.com/$Repo.git" main 2>$null | Out-Null
-        if ($LASTEXITCODE -eq 0) { & $git.Source -C $Top merge -q --ff-only FETCH_HEAD 2>$null | Out-Null }
-        if ($LASTEXITCODE -ne 0) {
-            Write-Host ('  ' + (T 'could not update this copy (it has commits of its own?); continuing with it'))
-            return $false
-        }
-    } else {
-        $stamp = Join-Path $Top '.mu300-source'
-        if ((Test-Path $stamp) -and ((Get-Content $stamp -Raw).Trim() -eq $remote)) { return $false }
-        Say (T 'Checking the installer against the newest version on GitHub')
-        $tmp = Join-Path ([IO.Path]::GetTempPath()) ("mu300-src-" + [Guid]::NewGuid().ToString('N'))
-        try {
-            New-Item -ItemType Directory -Force -Path $tmp | Out-Null
-            Invoke-WebRequest "https://codeload.github.com/$Repo/zip/$remote" -OutFile "$tmp\src.zip" -UseBasicParsing -TimeoutSec 600
-            Expand-Archive -Path "$tmp\src.zip" -DestinationPath "$tmp\x" -Force
-        } catch {
-            Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
-            Write-Host ('  ' + (T 'could not download it; continuing with this copy'))
-            return $false
-        }
-        $src = (Get-ChildItem "$tmp\x" -Directory | Select-Object -First 1).FullName
-        # Files listed in .mu300-keep stay as they are: without this the published copy would replace the
-        # fixed scripts of this copy on the very next run, and the install would fail in the same place
-        # again. The git branch above does the same by refusing to touch a copy with local changes.
-        $keep = @()
-        $keepFile = Join-Path $Top '.mu300-keep'
-        if (Test-Path $keepFile) {
-            $keep = @([IO.File]::ReadAllLines($keepFile, [Text.Encoding]::UTF8) |
-                ForEach-Object { $_.Trim().Replace('\', '/') } | Where-Object { $_ -and -not $_.StartsWith('#') })
-        }
-        $n = 0; $kept = 0
-        foreach ($f in Get-ChildItem $src -Recurse -File) {
-            $rel = $f.FullName.Substring($src.Length + 1)
-            if ($keep -contains $rel.Replace('\', '/')) { $kept++; continue }
-            $dst = Join-Path $Top $rel
-            if ((Test-Path $dst) -and (Get-FileHash $dst).Hash -eq (Get-FileHash $f.FullName).Hash) { continue }
-            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dst) | Out-Null
-            Copy-Item -Force $f.FullName $dst
-            $n++
-        }
-        Set-Content -Path $stamp -Value $remote -Encoding Ascii
-        Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
-        if ($kept -gt 0) { Write-Host ('  ' + (T 'this copy has changes of its own, so {1} files were left as they are' $kept)) }
-        if ($n -eq 0) { return $false }
-        Write-Host ('  ' + (T '{1} files updated' $n))
-    }
-    Write-Host ('  ' + (T 'restarting the updated installer'))
-    return $true
-}
 function Say($m) { ProgressSay $m; Write-Host "`n==> $m" -ForegroundColor Cyan }
 function Die($m) { Progress 'error' 'message' $m; Write-Host ("`n" + (T 'ERROR:') + " $m") -ForegroundColor Red; exit 1 }
 # Windows PowerShell 5.1 turns every stderr line of a native command into an ErrorRecord once stderr is
@@ -318,9 +241,19 @@ function Ask($question, $default, $Id) {
     else { Progress 'question' 'id' $Id 'text' $question 'default' $default 'answer' $r }
     return $r
 }
+# Which su adb's shell can run: normally plain `su`. On Android 13 with Magisk it may live only at /debug_ramdisk/su,
+# which adb shell's PATH does not reach (Tangweirui2021's fork found this). The usual places are tried only when `su`
+# is not on that PATH: one that is there but refused stays refused under any path. (tools/linux-mode.sh's find_su.)
+$script:Su = 'su'
+$SuProbe = 'command -v su >/dev/null 2>&1 && echo su || for p in /debug_ramdisk/su /sbin/su /system/xbin/su /system/bin/su; do [ -x $p ] && { echo $p; break; }; done'
+function FindSu {
+    $o = (@(Quiet { adb shell $SuProbe }) | Select-Object -First 1)
+    $o = ([string]$o).Trim()
+    $script:Su = if ($o -match '^(su|/.*/su)$') { $o } else { 'su' }
+}
 # adb shell with root; stdin is never forwarded so prompts of this script are not eaten
 function SuDo($cmd) {
-    (Quiet { adb shell "su -c '$cmd'" }) -join "`n" -replace "`r", ''
+    (Quiet { adb shell "$($script:Su) -c '$cmd'" }) -join "`n" -replace "`r", ''
 }
 # a property of the device that needs no root (the first line of adb shell getprop)
 function AdbProp($name) {
@@ -333,9 +266,9 @@ function AdbProp($name) {
 # LF as CRLF, so the bytes are already corrupt before they reach the host (issue #2).
 function SuDoToFile($cmd, $path) {
     $dev = '/data/local/tmp/mu300-pull.bin'
-    & adb shell "su -c '$cmd > $dev'" | Out-Null
+    & adb shell "$($script:Su) -c '$cmd > $dev'" | Out-Null
     Quiet { adb pull $dev "$path" } | Out-Null
-    & adb shell "su -c 'rm -f $dev'" | Out-Null
+    & adb shell "$($script:Su) -c 'rm -f $dev'" | Out-Null
 }
 $script:PyExe = $null
 # A Python that really runs, 3.8 or newer. Being on PATH says little on Windows: without Python installed, python.exe
@@ -350,7 +283,6 @@ function FindPython {
             $cands += $(if ($c.Source) { $c.Source } else { $c.Path })
         }
     }
-    # installed a moment ago by InstallPython: not on this process's PATH yet
     $cands += @(Get-ChildItem "$env:LOCALAPPDATA\Programs\Python\Python3*\python.exe" -ErrorAction SilentlyContinue |
         Sort-Object FullName -Descending | ForEach-Object { $_.FullName })
     foreach ($exe in $cands) {
@@ -359,32 +291,14 @@ function FindPython {
     }
     return $null
 }
-# Python 3.12 for this user only (no administrator rights needed): winget where there is one, else the installer
-# from python.org
-function InstallPython {
-    Say (T 'Python 3 is not installed; installing it for this user')
-    if (Get-Command winget -CommandType Application -ErrorAction SilentlyContinue) {
-        Quiet { winget install -e --id Python.Python.3.12 --scope user --silent --accept-package-agreements --accept-source-agreements --disable-interactivity } | Out-Null
-        if (FindPython) { return }
-    }
-    $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'amd64' }
-    $exe = Join-Path $env:TEMP "python-3.12.10-$arch.exe"
-    try {
-        Invoke-WebRequest "https://www.python.org/ftp/python/3.12.10/python-3.12.10-$arch.exe" -OutFile $exe -UseBasicParsing
-    } catch { return }
-    Start-Process -Wait -FilePath $exe -ArgumentList '/quiet', 'InstallAllUsers=0', 'PrependPath=1', 'Include_test=0', 'Include_launcher=0'
-    Remove-Item $exe -ErrorAction SilentlyContinue
-}
 function Python { param([Parameter(ValueFromRemainingArguments = $true)][string[]]$PyArgs)
     if (-not $script:PyExe) {
         $script:PyExe = FindPython
-        if (-not $script:PyExe) { InstallPython; $script:PyExe = FindPython }
         if (-not $script:PyExe) { Die (T 'Python 3 not found (install it from python.org or the Microsoft Store)') }
     }
     & $script:PyExe @PyArgs
 }
-# the VPN module's latest release (or $env:MU300_VPN_MODULE, a copy on this computer), checked against that release's
-# SHA256SUMS (fetched every time: under releases/latest the same name is a new file with every release), as $EXTRA_VPN
+# Only an explicitly supplied local first-stage VPN module is accepted.
 function FetchVpnModule {
     $vd = Join-Path $Work 'vpn-module'
     New-Item -ItemType Directory -Force -Path $vd | Out-Null
@@ -404,24 +318,7 @@ function FetchVpnModule {
         $script:EXTRA_VPN = $env:MU300_VPN_MODULE
         return
     }
-    $vb = if ($env:MU300_VPN_URL) { $env:MU300_VPN_URL } else { 'https://github.com/dikeckaan/mu300-linux-vpn/releases/latest/download' }
-    $f = 'mu300-linux-vpn.tar.gz'
-    Say (T 'Downloading the VPN module')
-    try { Invoke-WebRequest "$vb/SHA256SUMS" -OutFile "$vd\SHA256SUMS" -UseBasicParsing } catch { Die (T 'cannot download {1}' "$vb/SHA256SUMS") }
-    $want = $null
-    foreach ($line in Get-Content "$vd\SHA256SUMS") {
-        $p = $line -split '\s+', 2
-        if ($p.Count -eq 2 -and $p[1].TrimStart('*') -eq $f) { $want = $p[0] }
-    }
-    if (-not $want) { Die (T '{1} is not part of release {2}' $f $vb) }
-    $have = if (Test-Path "$vd\$f") { (Get-FileHash "$vd\$f" -Algorithm SHA256).Hash.ToLower() } else { '' }
-    if ($have -ne $want) {
-        Write-Host "  $f"
-        Fetch "$vb/$f" "$vd\$f.part"
-        if ((Get-FileHash "$vd\$f.part" -Algorithm SHA256).Hash.ToLower() -ne $want) { Die (T 'checksum mismatch for {1}' $f) }
-        Move-Item -Force "$vd\$f.part" "$vd\$f"
-    }
-    $script:EXTRA_VPN = "$vd\$f"
+    Die 'Use the stage-2 VPN bundle, or set MU300_VPN_MODULE to a local module.'
 }
 # GitHub's release CDN throttles single connections hard in some regions: pull large files as parallel ranges
 function Fetch($url, $out) {
@@ -593,36 +490,42 @@ function ResumePending([string]$Dir) {
 $resumeWaits = $ResumeWanted -ne '0' -and ($Transaction -or (ResumePending $BackupDir))
 if ($resumeWaits) { Write-Host ('  ' + (T 'a prepared installation is waiting (tools/resume.sh): this installer does not update itself until it is done')) }
 
-# first of all, make this the newest installer (it runs the updated one and ends when it changed) - not from a
-# package, and not while a prepared installation waits: its transaction is bound to the tools that prepared it
-if (-not $PKG -and -not $resumeWaits -and (SelfUpdate)) {
-    $env:MU300_SELF_UPDATED = '1'
-    AnswersReexport
-    $PSBoundParameters['Lang'] = $Lang
-    & $PSCommandPath @PSBoundParameters
-    exit $LASTEXITCODE
+# Keep this maintained checkout and use only a verified local package.
+if (-not $PKG -and -not $Check -and -not $Backup) {
+    Die 'U30Air Linux: unpack the verified offline ZIP and pass -Package DIR.'
 }
-
+if ($PKG) { $env:MU300_PACKAGE = $PKG }
 # the graphical installer, offered once to a person who starts a plain installation
 . (Join-Path (Join-Path $Top 'tools') 'gui-launch.ps1')
 GuiOffer ([bool]($script:MuAnswersMode -or ($null -ne $script:AnswerQueue) -or $Check -or $Backup))
 
 Step 'preflight' 2
 Say (T 'Checking host tools and device')
+if (-not $Backup) {
+    foreach ($asset in @(
+        'rootfs/overlay/opt/mu300/lib/vpn-orphan.sh',
+        'android-vendor/extract_subset.py',
+        'android-vendor/pull_closure.py',
+        'android-vendor/gpu-files.txt',
+        'android-vendor/subset-files.txt',
+        'android-vendor/ueventd-perms.sh',
+        'android/magisk/installer/module.prop.in',
+        'android/magisk/mu300-linux-switch/module.prop',
+        'android/magisk/mu300-linux-switch/action.sh',
+        'android/magisk/mu300-linux-switch/bootchain.sh',
+        'android/magisk/mu300-linux-switch/switch.sh',
+        'android/magisk/mu300-linux-switch/system/bin/mu300-linux'
+    )) {
+        if (-not (Test-Path -LiteralPath (Join-Path $Top $asset) -PathType Leaf)) { Die (T '{1} not found' $asset) }
+    }
+}
 FindAdb
 foreach ($c in 'adb', 'tar') { if (-not (Get-Command $c -ErrorAction SilentlyContinue)) { Die (T '{1} not found' $c) } }
 Python -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)' | Out-Null
 if ($LASTEXITCODE -ne 0) { Die (T 'Python 3.8 or newer is required') }
-if (-not $Check) {
+if (-not $Check -and -not $Backup) {
     Quiet { Python -c 'import lz4.block' } | Out-Null
-    if ($LASTEXITCODE -ne 0) {
-        # a fresh Python has no lz4, and "pip install lz4" often went to another Python than the one found here
-        # (the Store alias, py.exe): install it into this very interpreter, for this user only
-        Write-Host ('  ' + (T 'installing the lz4 Python module (pip install --user lz4)'))
-        Quiet { Python -m pip install --user --disable-pip-version-check -q lz4 } | Out-Null
-        Quiet { Python -c 'import lz4.block' } | Out-Null
-    }
-    if ($LASTEXITCODE -ne 0) { Die (T 'the lz4 Python module is required to build the boot image: pip install lz4') }
+    if ($LASTEXITCODE -ne 0) { Die 'Missing lz4. Install the Python wheel set under standalone/offline-deps first.' }
 }
 Quiet { adb start-server } | Out-Null
 # The device in Linux, and only a phone or tablet in Android: that is not the one to install to - offer to send the
@@ -711,6 +614,7 @@ for ($i = 0; $i -lt 60 -and (AdbProp 'sys.boot_completed') -ne '1'; $i++) {
     if ($i -eq 0) { Write-Host ('  ' + (T 'waiting for Android to finish starting')) }
     Start-Sleep 2
 }
+FindSu              # su is not always on adb shell's PATH
 # The bootloader's lock is a warning and never a refusal (the owner's decision of 2026-10-13, FINDINGS 71): Linux
 # needs a device that boots a modified boot image, and that is an unlocked bootloader or a locked one with a patched
 # TrustOS - which no property tells. Without either the device goes back to Android by itself after the install.
@@ -735,10 +639,22 @@ if ($script:MuProgress) {
     Info 'bootloader.verified' (AdbProp 'ro.boot.verifiedbootstate')
     if ((SuDo 'id -u') -eq '0') {
         Info 'root' 'yes'
-        Info 'root.su' (@(([string]((Quiet { adb shell su -v }) -join "`n")) -split "`n")[0]).Trim()
+        Info 'root.su' (@(([string]((Quiet { adb shell "$($script:Su) -v" }) -join "`n")) -split "`n")[0]).Trim()
     } else { Info 'root' 'no' }
 }
-if ((SuDo 'id -u') -ne '0') { Die (T 'su does not work on the device') }
+# Everything the installer does to the device goes through su, and a device without root (never rooted, or Magisk
+# has not allowed adb's shell) used to end in the one line "su does not work on the device". Say what to do
+# (Snrat's fork). tools/linux-mode.sh's require_root is the same text: keep them together.
+function RequireRoot {
+    Write-Host ('  ' + (T 'checking root (su): if Magisk asks for Superuser rights on the device screen, tap Grant'))
+    if ((SuDo 'id -u') -eq '0') { return }
+    Die ((T 'no root access: su does not work over adb on this device') + "`n  " +
+        (T 'The installer writes to partitions of the device, which only root can do. Fix this on the device, then run the installer again:') + "`n  1. " +
+        (T 'Not rooted yet: in the Magisk app choose Install > Select and Patch a File, patch the boot image of this device, flash the result and reboot (rooting itself is not part of this project)') + "`n  2. " +
+        (T 'Already rooted: open Magisk > Superuser and allow Shell, and in Settings set Superuser access to Apps and ADB') + "`n  " +
+        (T 'Keep the screen on and unlocked: tap Grant when Magisk asks for Superuser rights (a request nobody answers is refused after about 10 seconds)'))
+}
+RequireRoot
 $model = "$(SuDo 'getprop ro.product.model') / $(SuDo 'getprop ro.product.device')"
 Write-Host (T 'device: {1}' $model)
 if ($BL_STATE -eq 'locked') { Write-Host (T 'WARNING: {1}' $BL_WARN) }
@@ -1115,6 +1031,9 @@ function AdbPubKey($path) {
     if (-not (Test-Path -LiteralPath $path)) { return $null }
     $line = @(Get-Content -LiteralPath $path -TotalCount 1)[0]
     if (-not $line) { return $null }
+    # a NUL in the file (seen after the key of a 2023 adbkey.pub: adb itself never reads this file, so nothing else
+    # notices) is dropped, as bash's read in install.sh's adb_pubkey drops it; Trim() would keep it in the key (#563)
+    $line = $line -replace "`0", ''
     $parts = @($line.Trim() -split ' ', 2)
     if ($parts[0] -cnotmatch '^QAAAA[A-Za-z0-9+/]{694}=$') { return $null }
     $name = if ($parts.Count -gt 1) { $parts[1] -replace '[^A-Za-z0-9@._:-]', '' } else { '' }
@@ -1743,16 +1662,16 @@ $IMPORT_HOTSPOT = if ((Ask (T "Copy Android's hotspot name and password to Linux
 $gpu = Ask (T 'Include the Mali GPU (OpenCL) userspace (~90 MiB)? (yes/no)') 'yes' 'MU300_ANS_GPU'
 # the VPN is not part of the systems: a module of its own repository, which goes onto the Linux partition (as the vpn
 # extra) only when wanted
-Write-Host ('  ' + (T 'The VPN (mu300-vpn, with Xray and sing-box) is a module of its own: {1}. It can also be added later on the device:' 'https://github.com/dikeckaan/mu300-linux-vpn'))
-Write-Host '    sudo mu300-extra install vpn'
+Write-Host 'U30Air Linux: choose no for VPN, then run standalone/provision_device.py. Yes requires MU300_VPN_MODULE.'
 # a system being replaced whose VPN is on keeps it only with the module: then it is the default
 $vpnOn = @(VpnOnSystems $OSES $existing $SD_MODE $SD_DEV $OFF $SIZE)
 $vpnKs = @($vpnOn | Where-Object { $_ -match ':ks$' } | ForEach-Object { $_ -replace ':ks$', '' })
 if ($vpnOn.Count -gt 0) {
     Write-Host ('  ' + (T 'The VPN is on in the system being replaced ({1}): without the module it stays off after the installation.' (($vpnOn | ForEach-Object { $_ -replace ':ks$', '' }) -join ' ')))
 }
-$vx = Ask (T 'Install the VPN module (about 40 MB more to download, 120 MB on the device)? (yes/no)') (VpnDefault $vpnOn) 'MU300_ANS_VPN'
+$vx = Ask 'Install local VPN module (MU300_VPN_MODULE)? (yes/no)' (VpnDefault $vpnOn) 'MU300_ANS_VPN'
 # its kill switch on too: without the module nothing would enforce it (android-install.sh refuses the same, later)
+if ($vx -eq 'yes' -and -not $env:MU300_VPN_MODULE) { Die 'Set MU300_VPN_MODULE to a local file, or choose no and provision VPN in stage 2.' }
 if ($vx -ne 'yes' -and $vpnKs.Count -gt 0) {
     Die (T 'The VPN is on with its kill switch in {1}: an update without the VPN module would leave it to nothing. Answer yes to install the module, or turn the VPN off there first (ENABLE=0 in /etc/mu300/vpn.conf).' ($vpnKs -join ' '))
 }
@@ -2226,5 +2145,5 @@ Progress 'done' 'result' 'ok' 'boot_os' $BOOT_OS 'systems' ($OSES -join ' ') 'ip
 Write-Host ('  ' + (T 'USB network: {1}   SSH: {2}' $ip $(if ($BOOT_OS -eq 'ubuntu') { "ubuntu@$ip" } else { "root@$ip, LuCI http://$ip" })))
 Write-Host ('  ' + (T 'switch systems: mu300-os {1}   back to Android: mu300-next-boot android' ($OSES -join '|')))
 Write-Host ('  ' + (T 'back to Linux from Android (with Magisk): su -c mu300-linux'))
-Write-Host ('  ' + (T 'News and new releases are on the Telegram channel of the project, you can follow it: {1}' 'https://t.me/mu300project'))
+Write-Host ('  ' + (T 'News and new releases are on the Telegram channel of the project, you can follow it: {1}' 'https://github.com/Yunsuding/u30air-linux/releases'))
 & adb reboot | Out-Null

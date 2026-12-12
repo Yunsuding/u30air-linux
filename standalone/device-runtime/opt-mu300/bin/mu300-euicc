@@ -315,14 +315,14 @@ def _check_sim_switch_busy():
         raise RuntimeError("当前正在执行双卡网络切换 (sim-sequence)，请等待切卡完成后再操作 eSIM")
 
 
-def get_active_sim_slot_num():
+def get_active_sim_slot_num(unknown=1):
     try:
         proc = subprocess.run(["/opt/mu300/bin/mu300-sim", "active"], capture_output=True, text=True, timeout=3)
         if proc.returncode == 0 and proc.stdout.strip() in ("0", "1"):
             return int(proc.stdout.strip()) + 1
     except Exception:
         pass
-    return 1
+    return unknown
 
 
 class Mu300AtFifoBridge:
@@ -902,18 +902,25 @@ def run_lpac_command(args, slot=2, progress_cb=None, timeout_sec=180, mss=120, s
 def refresh_slot_usim_after_switch(slot=2):
     """切卡启用/禁用新 eSIM Profile 后，无损刷新该卡槽 USIM 视图，使新 ICCID 立即生效而不中断主卡流量"""
     s_num = 2 if int(slot) == 2 else 1
-    active_num = get_active_sim_slot_num()
-    if s_num == active_num:
-        subprocess.run(["systemctl", "restart", "mu300-mobile-data.service"], capture_output=True, timeout=35)
-        return
+    active_num = get_active_sim_slot_num(unknown=None)
+    if active_num is None or s_num == active_num:
+        raise RuntimeError("当前数据卡无法排除，未复位卡槽，请核对注册状态")
     at_dir = "/run/mu300-at4" if s_num == 2 else "/run/mu300-at"
     at_bin = "/opt/mu300/bin/mu300-at"
-    if os.path.exists(at_bin) and os.path.exists(os.path.join(at_dir, "cmd")):
-        env = dict(os.environ, MU300_AT_DIR=at_dir, MU300_SIM_SLOT=str(s_num - 1))
-        subprocess.run([at_bin, "-t", "6", "AT+CFUN=0"], capture_output=True, timeout=10, env=env)
-        time.sleep(0.5)
-        subprocess.run([at_bin, "-t", "8", "AT+SFUN=2"], capture_output=True, timeout=12, env=env)
-        time.sleep(0.8)
+    if not os.path.exists(at_bin) or not os.path.exists(os.path.join(at_dir, "cmd")):
+        raise RuntimeError("卡槽通道未就绪，未确认重新注册")
+    env = dict(os.environ, MU300_AT_DIR=at_dir, MU300_SIM_SLOT=str(s_num - 1))
+    ok = True
+    for cmd, timeout, wait in (("AT+CFUN=0", 6, 0.5), ("AT+SFUN=2", 8, 0.8)):
+        try:
+            r = subprocess.run([at_bin, "-t", str(timeout), cmd], capture_output=True, text=True,
+                               timeout=timeout + 4, env=env)
+            ok = ok and r.returncode == 0 and "OK" in r.stdout.splitlines()
+        except (OSError, subprocess.TimeoutExpired):
+            ok = False
+        time.sleep(wait)
+    if not ok:
+        raise RuntimeError("卡槽刷新未确认，请检查号码及重新注册状态")
 
 
 def get_full_euicc_overview(slot=2):
@@ -1041,7 +1048,7 @@ def get_full_euicc_overview(slot=2):
     }
 
 
-def switch_profile_state(slot, iccid, action="enable", isdp_aid="", auto_notify=True):
+def switch_profile_state(slot, iccid, action="enable", isdp_aid="", auto_notify=True, standby_only=False):
     clean_id = re.sub(r"[^0-9A-Fa-f]", "", str(iccid or "")).upper()
     aid_clean = re.sub(r"[^0-9A-Fa-f]", "", str(isdp_aid or "")).upper()
     if len(clean_id) < 15 and not aid_clean:
@@ -1063,6 +1070,8 @@ def switch_profile_state(slot, iccid, action="enable", isdp_aid="", auto_notify=
     try:
         with Mu300PtyAtSession(slot=slot) as sess:
             for cmd_args in attempts:
+                if standby_only and get_active_sim_slot_num(unknown=None) != 3 - int(slot):
+                    return {"ok": 0, "error": "目标槽可能正在提供数据，未执行自动启用"}
                 res = run_lpac_command(cmd_args, slot=slot, timeout_sec=45, session=sess)
                 last_res = res
                 if res.get("ok"):
@@ -1089,7 +1098,11 @@ def switch_profile_state(slot, iccid, action="enable", isdp_aid="", auto_notify=
     if not succeeded:
         return {"ok": 0, "error": (last_res or {}).get("error") or f"{verb} Profile 失败"}
 
-    refresh_slot_usim_after_switch(slot=slot)
+    refresh_error = ""
+    try:
+        refresh_slot_usim_after_switch(slot=slot)
+    except Exception as exc:
+        refresh_error = str(exc)
 
     return {
         "ok": 1,
@@ -1097,7 +1110,8 @@ def switch_profile_state(slot, iccid, action="enable", isdp_aid="", auto_notify=
         "iccid": clean_id,
         "action": verb,
         "notification_sync": notif_status,
-        "msg": f"已{'启用' if verb == 'enable' else '停用'}号码 {mask_iccid(clean_id)}",
+        "refresh_error": refresh_error,
+        "msg": f"已{'启用' if verb == 'enable' else '停用'}号码 {mask_iccid(clean_id)}" + (f"。{refresh_error}" if refresh_error else ""),
     }
 
 
@@ -1208,19 +1222,27 @@ def download_profile(
     if imei_clean:
         dl_args.extend(["-i", imei_clean])
 
-    before_ids = set()
-    new_iccid = ""
-    new_aid = ""
+    def snapshot(result):
+        if not result.get("ok") or not isinstance(result.get("data"), list):
+            return None
+        profiles = {}
+        for p in result["data"]:
+            cid = str(p.get("iccid") or "").strip().upper() if isinstance(p, dict) else ""
+            if not re.fullmatch(r"[0-9A-F]{15,}", cid) or cid in profiles:
+                return None
+            profiles[cid] = str(p.get("isdpAid") or "").upper()
+        return profiles
+
+    new_iccid = new_aid = ""
+    downloaded = False
+    warning = ""
     notif_sync = None
     apdu_total = 0
 
     try:
         with Mu300PtyAtSession(slot=slot, progress_cb=progress_cb) as sess:
             pre = run_lpac_command(["profile", "list"], slot=slot, timeout_sec=30, session=sess)
-            if pre.get("ok") and isinstance(pre.get("data"), list):
-                for p in pre["data"]:
-                    if isinstance(p, dict) and p.get("iccid"):
-                        before_ids.add(re.sub(r"[^0-9A-Fa-f]", "", str(p["iccid"])).upper())
+            before = snapshot(pre)
 
             if progress_cb:
                 progress_cb("starting", f"正在连接 {parsed['smdp']} 准备下载写入卡 {slot}...", 0)
@@ -1232,17 +1254,17 @@ def download_profile(
                     "error": dl_res.get("error") or "下载写入 eSIM 失败",
                     "smdp": parsed["smdp"],
                 }
+            downloaded = True
             apdu_total = dl_res.get("apdu_count", 0)
-
-            post = run_lpac_command(["profile", "list"], slot=slot, timeout_sec=30, session=sess)
-            if post.get("ok") and isinstance(post.get("data"), list):
-                for p in post["data"]:
-                    if isinstance(p, dict) and p.get("iccid"):
-                        cid = re.sub(r"[^0-9A-Fa-f]", "", str(p["iccid"])).upper()
-                        if cid and cid not in before_ids:
-                            new_iccid = cid
-                            new_aid = str(p.get("isdpAid") or "").upper()
-                            break
+            after = snapshot(run_lpac_command(["profile", "list"], slot=slot, timeout_sec=30, session=sess))
+            # 即使下载响应带 ICCID，也要核对两次列表；绝不把读失败当成空卡。
+            payload = dl_res.get("data")
+            reported = str((payload.get("iccid") if isinstance(payload, dict) else "") or dl_res.get("iccid") or "").strip().upper()
+            if before is not None and after is not None:
+                added = set(after) - set(before)
+                if len(added) == 1 and (not reported or reported in added):
+                    new_iccid = reported or added.pop()
+                    new_aid = after[new_iccid]
 
             if auto_notify:
                 if progress_cb:
@@ -1250,18 +1272,38 @@ def download_profile(
                 nr = run_lpac_command(["notification", "process", "-a", "-r"], slot=slot, timeout_sec=50, session=sess)
                 notif_sync = {"ok": nr.get("ok", 0), "error": nr.get("error", "")}
     except Exception as e:
-        return {"ok": 0, "error": str(e)}
+        if not downloaded:
+            return {"ok": 0, "error": str(e)}
+        warning = f"写卡后检查失败：{e}"
 
-    if nickname and new_iccid:
-        if progress_cb:
-            progress_cb("nickname", f"正在保存号码备注「{nickname}」...", apdu_total)
-        set_profile_nickname(slot, new_iccid, nickname)
+    if not new_iccid:
+        warning = "无法唯一确认新号码，未改名或启用，请刷新号码列表核对"
+    elif nickname:
+        try:
+            if progress_cb:
+                progress_cb("nickname", f"正在保存号码备注「{nickname}」...", apdu_total)
+            nick = set_profile_nickname(slot, new_iccid, nickname)
+            if not nick.get("ok"):
+                warning = nick.get("error") or "备注保存失败"
+        except Exception as exc:
+            warning = f"备注保存失败：{exc}"
 
-    enable_res = None
+    # WebUI 由受控的卡片切换流程接管。CLI 无法锁定 VoWiFi 的绑定，服务运行时只下载。
+    enable_result = None
     if auto_enable and new_iccid:
-        if progress_cb:
-            progress_cb("enable", "正在自动启用新写入的 eSIM 号码...", apdu_total)
-        enable_res = switch_profile_state(slot, new_iccid, action="enable", isdp_aid=new_aid, auto_notify=auto_notify)
+        try:
+            svc = subprocess.run(["systemctl", "is-active", "mu300-vowifi.service"], capture_output=True,
+                                 text=True, timeout=4)
+            if svc.stdout.strip() not in ("inactive", "failed"):
+                raise RuntimeError("VoWiFi 正在运行或状态未知")
+            enable_result = switch_profile_state(slot, new_iccid, isdp_aid=new_aid,
+                                                 auto_notify=auto_notify, standby_only=True)
+        except Exception as exc:
+            enable_result = {"ok": 0, "error": str(exc)}
+        if not enable_result.get("ok"):
+            warning = "未自动启用：" + (enable_result.get("error") or "请手动核对")
+        elif enable_result.get("refresh_error"):
+            warning = enable_result["refresh_error"]
 
     return {
         "ok": 1,
@@ -1271,8 +1313,12 @@ def download_profile(
         "new_iccid_masked": mask_iccid(new_iccid),
         "apdu_count": apdu_total,
         "notification_sync": notif_sync,
-        "enabled": bool(enable_res and enable_res.get("ok")),
-        "msg": f"eSIM 写入成功！卡号: {mask_iccid(new_iccid) or '已落盘'}",
+        "new_isdp_aid": new_aid,
+        "enabled": bool(enable_result and enable_result.get("ok")),
+        "enable_result": enable_result,
+        "needs_confirmation": not new_iccid,
+        "warning": warning,
+        "msg": f"eSIM 写入成功！卡号: {mask_iccid(new_iccid) or '待核实'}" + (f"。{warning}" if warning else ""),
     }
 
 

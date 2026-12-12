@@ -334,15 +334,16 @@ async function testAllNodesDelay() {
 
 async function selectVpnNode(groupName, nodeName) {
   showToast(`正在将【${groupName}】切换至: ${nodeName}...`);
-  const res = await apiCall('vpn.node_select', { id: window.currentVpnProfileId, group: groupName, node: nodeName });
-  if (res && res.ok) {
-    showToast(`【${groupName}】已无感切换至: ${nodeName}`);
+  const res = await apiCall('vpn.node_select', { id: window.currentVpnProfileId, group: groupName, node: nodeName }, { timeout: 90000 });
+  if (res?.ok && res.applied && !res.warning && res.actual === nodeName) {
+    showToast(`【${groupName}】已切换至: ${nodeName}`);
     if (!res.ui_meta && window.currentUiMeta) res.ui_meta = window.currentUiMeta;
     window.currentVpnNodesData = res;
     updateDualGroupSummary(res);
     renderNodesForCurrentGroup();
   } else {
-    showToast('切换失败: ' + ((res && res.error) || '未知错误'), false);
+    showToast('切换失败: ' + (res?.error || res?.warning || '控制器未确认'), false);
+    await loadVpnNodes(window.currentVpnProfileId);
   }
 }
 
@@ -442,7 +443,7 @@ async function toggleVpnKillswitch() {
 }
 
 // =========================================================================
-// 订阅管理 (完整增删改查 + 24h 自动巡检摘要)
+// 订阅管理 (完整增删改查 + 逐项自动巡检摘要)
 // =========================================================================
 async function loadVpnSubs() {
   const box = document.getElementById('vpn-subs-list');
@@ -456,8 +457,8 @@ async function loadVpnSubs() {
     const st = autoRes.state;
     const lastChk = st.last_check_at ? escapeHtml(st.last_check_at) : '尚未检测';
     const lastChg = st.last_change_at ? escapeHtml(st.last_change_at) : '暂无变更记录';
-    const nextChk = st.next_check_at ? escapeHtml(st.next_check_at) : '约 24 小时后';
-    autoBox.innerHTML = `⏰ 24h 自动检测（仅内容有变更时更新）：上次检测 <span class="text-slate-200 font-mono">${lastChk}</span> · 上次实质变更 <span class="text-emerald-300 font-mono">${lastChg}</span> · 下次巡检 <span class="text-cyan-300 font-mono">${nextChk}</span>`;
+    const nextChk = st.enabled === false ? '自动刷新已关闭' : (st.next_check_at ? escapeHtml(st.next_check_at) : '暂无计划');
+    autoBox.innerHTML = `⏰ 按订阅间隔检测：上次检测 <span class="text-slate-200 font-mono">${lastChk}</span> · 上次实质变更 <span class="text-emerald-300 font-mono">${lastChg}</span> · 下次巡检 <span class="text-cyan-300 font-mono">${nextChk}</span>`;
   }
   if (!box) return;
   if (res && Array.isArray(res.subscriptions) && res.subscriptions.length) {
@@ -468,9 +469,10 @@ async function loadVpnSubs() {
             <span class="font-bold text-white text-xs">${escapeHtml(s.name || s.id)}</span>
             <span class="px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 text-[10px] font-mono">策略组: ${escapeHtml(s.group || s.name || s.id)}</span>
           </div>
-          <div class="text-[11px] text-slate-400 font-mono mt-0.5 truncate max-w-xs sm:max-w-md">${escapeHtml(s.host || '')} · 包含 ${Number(s.count) || 0} 个节点</div>
+          <div class="text-[11px] text-slate-400 font-mono mt-0.5 truncate max-w-xs sm:max-w-md">${escapeHtml(s.host || '')} · 包含 ${Number(s.count) || 0} 个节点 · ${Number(s.interval) > 0 ? Number(s.interval) + ' 小时' : '手动'}</div>
         </div>
         <div class="flex items-center gap-2 shrink-0">
+          <button type="button" data-action="editSubscription" ${dataArgs(s.id, s.name, s.group, s.interval)} class="px-2.5 py-1 bg-slate-800 text-cyan-300 rounded-lg text-xs">编辑</button>
           <button type="button" data-action="refreshSingleSub" ${dataArgs(s.id)} class="px-2.5 py-1 bg-cyan-600 hover:bg-cyan-500 text-black font-bold text-xs rounded-lg transition">更新</button>
           <button type="button" data-action="deleteSingleSub" ${dataArgs(s.id)} class="px-2.5 py-1 bg-slate-800 hover:bg-rose-950 text-rose-400 rounded-lg text-xs transition">删除</button>
         </div>
@@ -493,7 +495,7 @@ async function refreshAllSubs() {
       showToast('全部订阅内容无变化，保持当前配置不动');
     } else {
       const chg = (res.changed_ids && res.changed_ids.length) ? res.changed_ids.join(', ') : '全部';
-      showToast(`检测到订阅变更 (${chg})，已更新并热重载`);
+      showToast(res.merged?.msg || `已更新订阅配置 (${chg})`);
       loadVpnNodes(window.currentVpnProfileId);
     }
     loadVpnSubs();
@@ -511,7 +513,7 @@ async function refreshSingleSub(id) {
     if (res.changed === false) {
       showToast(`订阅 ${id} 内容无变化，未改动配置`);
     } else {
-      showToast(`订阅 ${id} 已更新并热重载`);
+      showToast(res.merged?.msg || `订阅 ${id} 配置已更新`);
       loadVpnNodes(window.currentVpnProfileId);
     }
     loadVpnSubs();
@@ -521,35 +523,62 @@ async function refreshSingleSub(id) {
 async function deleteSingleSub(id) {
   if (!confirm(`确定删除订阅 ${id} 吗？`)) return;
   return withBusy(null, async () => {
-    const res = await apiCall('vpn.sub_remove', { id });
+    const res = await apiCall('vpn.sub_remove', { id }, { timeout: 120000 });
     if (!res || !res.ok) {
       showToast((res && res.error) || '删除订阅失败', false);
       return;
     }
+    if (editingSubscriptionId === id) cancelSubscriptionEdit();
     showToast('订阅已删除');
     loadVpnSubs();
     loadVpnNodes(window.currentVpnProfileId);
   }, '', `vpn.sub_remove:${id}`);
 }
 
+let editingSubscriptionId = '';
+
+function editSubscription(id, name, group, interval) {
+  editingSubscriptionId = id;
+  document.getElementById('sub-add-name').value = name;
+  document.getElementById('sub-add-group').value = group;
+  document.getElementById('sub-add-int').value = interval;
+  const url = document.getElementById('sub-add-url');
+  url.value = '';
+  url.placeholder = '留空沿用原地址';
+  document.getElementById('sub-edit-cancel')?.classList.remove('hidden');
+  document.getElementById('sub-add-name').focus();
+}
+
+function cancelSubscriptionEdit() {
+  editingSubscriptionId = '';
+  document.getElementById('sub-add-name').value = '';
+  document.getElementById('sub-add-group').value = '';
+  document.getElementById('sub-add-int').value = '24';
+  const url = document.getElementById('sub-add-url');
+  url.value = '';
+  url.placeholder = 'https://...';
+  document.getElementById('sub-edit-cancel')?.classList.add('hidden');
+}
+
 async function addSubscription() {
   const name = (document.getElementById('sub-add-name')?.value || '').trim();
-  const groupEl = document.getElementById('sub-add-group');
-  const group = groupEl ? groupEl.value.trim() : '';
+  const group = (document.getElementById('sub-add-group')?.value || '').trim();
   const url = (document.getElementById('sub-add-url')?.value || '').trim();
-  const interval = Number(document.getElementById('sub-add-int')?.value) || 24;
-  if (!name || !url) return showToast('请输入订阅名称和 URL', false);
+  const interval = Number(document.getElementById('sub-add-int')?.value || '24');
+  if (!Number.isInteger(interval) || interval < 0 || interval > 720) return showToast('请输入 0–720 的整数小时', false);
+  if (!name || (!editingSubscriptionId && !url)) return showToast('请输入订阅名称和 URL', false);
+  const req = { name, group: group || name, url, interval };
+  if (editingSubscriptionId) Object.assign(req, { id: editingSubscriptionId, edit: true });
   return withBusy(null, async () => {
-    showToast('正在添加并拉取订阅节点...');
-    const res = await apiCall('vpn.sub_add', { name, group: group || name, url, interval }, { timeout: 120000 });
-    if (res && res.ok) {
-      showToast('订阅添加成功并已自动生成策略组');
-      const urlEl = document.getElementById('sub-add-url');
-      if (urlEl) urlEl.value = '';
+    showToast('正在校验并拉取订阅节点...');
+    const res = await apiCall('vpn.sub_add', req, { timeout: 120000 });
+    if (res?.ok) {
+      showToast(res.refresh?.warning || res.refresh?.merged?.msg || '订阅已保存', !res.refresh?.warning);
+      cancelSubscriptionEdit();
       loadVpnSubs();
-      loadVpnNodes(window.currentVpnProfileId);
+      loadFullVpnData();
     } else {
-      showToast('添加失败: ' + ((res && res.error) || ''), false);
+      showToast('订阅保存失败: ' + (res?.error || '未收到响应'), false);
     }
   }, '⏳ 拉取中...', 'vpn.sub_add');
 }
@@ -601,7 +630,8 @@ async function addProfileDirect() {
 
 async function removeVpnProfile(id) {
   if (!confirm(`确定删除配置 ${id} 吗？`)) return;
-  await apiCall('vpn.remove', { id });
+  const res = await apiCall('vpn.remove', { id });
+  if (!res?.ok) return showToast(res?.detail || res?.error || '删除配置失败', false);
   showToast('配置已删除');
   loadVpnProfiles();
 }
@@ -681,6 +711,21 @@ function renderMihomoUpdaterCard(res) {
   const latVerEl = document.getElementById('mihomo-latest-ver');
   const latMetaEl = document.getElementById('mihomo-latest-meta');
   const notesBox = document.getElementById('mihomo-release-notes');
+
+  if (res.local_only) {
+    if (badge) {
+      badge.innerText = '本机版本';
+      badge.className = 'px-2 py-0.5 rounded text-[11px] text-slate-300 bg-slate-800';
+    }
+    if (latVerEl) latVerEl.innerText = '尚未检查';
+    if (latMetaEl) latMetaEl.innerText = '点击检测官方更新后联网查询';
+    notesBox?.classList.add('hidden');
+    if (res.update_state?.running) {
+      renderMihomoUpdateState(res.update_state);
+      startMihomoUpdatePolling();
+    }
+    return;
+  }
 
   if (!res.ok) {
     if (badge) {
@@ -886,6 +931,8 @@ window.registerActions({
   refreshSingleSub,
   deleteSingleSub,
   addSubscription,
+  editSubscription,
+  cancelSubscriptionEdit,
   loadVpnProfiles,
   addProfileDirect,
   removeVpnProfile,

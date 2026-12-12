@@ -539,6 +539,7 @@ function renderEsimOverview(res) {
   if (res.download) {
     renderEsimDownloadBanner(res.download);
     if (res.download.running) startEsimDownloadPolling();
+    else if (document.getElementById('btn-esim-download')?.dataset?.keepBusy === '1' && !isManagedPollActive('euicc_download')) _releaseEsimDownloadBtn();
   }
 
   // 渲染号码列表
@@ -721,7 +722,7 @@ function renderEsimDownloadBanner(dl) {
   } else if (dl.ok) {
     banner.className = 'p-4 rounded-2xl bg-emerald-950/35 border border-emerald-500/40 space-y-2.5 text-xs';
     if (dot) dot.className = 'w-2.5 h-2.5 rounded-full bg-emerald-400 shrink-0';
-    if (titleEl) titleEl.innerText = '✅ eSIM 下载写入完成！';
+    if (titleEl) titleEl.innerText = dl.warning ? '⚠️ 已写入，请核对后续操作' : '✅ eSIM 下载写入完成！';
   } else {
     banner.className = 'p-4 rounded-2xl bg-rose-950/35 border border-rose-500/40 space-y-2.5 text-xs';
     if (dot) dot.className = 'w-2.5 h-2.5 rounded-full bg-rose-400 shrink-0';
@@ -746,7 +747,22 @@ function _releaseEsimDownloadBtn() {
   }
 }
 
-function startEsimDownloadPolling() {
+async function resumeEsimDownload() {
+  const btn = document.getElementById('btn-esim-download');
+  if (!btn || isManagedPollActive('euicc_download')) return;
+  if (btn.dataset.keepBusy === '1') {
+    // 会话过期时轮询器被销毁，恢复查询即可，不再提交激活码。
+    startEsimDownloadPolling(true);
+    return;
+  }
+  // 刷新页面后芯片可能仍由后台任务独占，不能依赖概览成功才恢复进度。
+  const res = await apiCall('euicc.download_status');
+  if (!res?.ok || !res.download || isManagedPollActive('euicc_download')) return;
+  renderEsimDownloadBanner(res.download);
+  if (res.download.running) startEsimDownloadPolling();
+}
+
+function startEsimDownloadPolling(immediate = false) {
   const btn = document.getElementById('btn-esim-download');
   if (btn) {
     btn.dataset.keepBusy = '1';
@@ -761,7 +777,7 @@ function startEsimDownloadPolling() {
     if (!dl.running) {
       _releaseEsimDownloadBtn();
       if (dl.ok) {
-        showToast(dl.msg || 'eSIM 写入成功！');
+        showToast(dl.msg || 'eSIM 写入成功！', !dl.warning);
         clearEsimForm();
       } else {
         showToast('写卡失败: ' + (dl.error || dl.msg || ''), false);
@@ -779,6 +795,7 @@ function startEsimDownloadPolling() {
     }
     return { stop: false };
   }, 1500, {
+    immediate,
     maxErrors: 15,
     errorToast: 'eSIM 写卡进度轮询连续失败，请点击刷新检查卡片写入结果',
     onMaxErrors: _releaseEsimDownloadBtn
@@ -1309,10 +1326,64 @@ function renderVowifiStatus(res, fillForm = false, skipFormFill = false) {
     setChk('vowifi-push-calls', cfg.push_calls !== false);
     setChk('fwd-vowifi-push-sms', cfg.push_sms !== false);
     setChk('fwd-vowifi-push-calls', cfg.push_calls !== false);
-    setChk('vowifi-reject-calls', cfg.reject_calls !== false);
+    const callModeVal = cfg.call_mode || 'reject';
+    if (cfg.call_mode_migrated) showToast('旧版来电设置已按拒接处理，如需接听录音请明确选择模式并保存。', false);
+    setVal('vowifi-call-mode', callModeVal);
     setChk('vowifi-auto-start-on-switch', cfg.auto_start_on_switch === true);
+    setVal('vowifi-voice-max-duration', cfg.voice_max_duration || 35);
+    setVal('vowifi-voice-silence-hangup', cfg.voice_silence_hangup !== undefined ? cfg.voice_silence_hangup : 5);
+    setVal('vowifi-voice-auto-dtmf', cfg.voice_auto_dtmf || '');
+    setVal('vowifi-voice-auto-dtmf-delay', cfg.voice_auto_dtmf_delay || 3);
+    setVal('vowifi-voice-whitelist', cfg.voice_whitelist || '');
+    setChk('vowifi-voice-auto-disarm', cfg.voice_auto_disarm !== false);
+    setChk('vowifi-gemini-enabled', cfg.gemini_enabled === true);
+    const gKeyEl = document.getElementById('vowifi-gemini-api-key');
+    if (gKeyEl) {
+      gKeyEl.value = '';
+      gKeyEl.placeholder = cfg.gemini_api_key_set
+        ? `已保存 (${cfg.gemini_api_key_preview || '****'})，留空保持不变`
+        : '输入 Gemini API Key (AIza...)';
+    }
+    setChk('vowifi-gemini-clear-key', false);
+    setVal('vowifi-gemini-model', cfg.gemini_model || 'gemini-2.5-flash');
+    setVal('vowifi-gemini-api-base', cfg.gemini_api_base || 'https://generativelanguage.googleapis.com');
+    const langPresets = ['简体中文', '繁體中文', 'English', '日本語', '한국어', 'none'];
+    const tLang = String(cfg.gemini_target_lang || '简体中文');
+    if (langPresets.includes(tLang)) {
+      setVal('vowifi-gemini-target-lang', tLang);
+      setVal('vowifi-gemini-custom-lang', '');
+    } else {
+      setVal('vowifi-gemini-target-lang', 'custom');
+      setVal('vowifi-gemini-custom-lang', tLang);
+    }
+    onVowifiTargetLangChange();
     onVowifiRouteModeChange();
   }
+  const armBadge = document.getElementById('vowifi-voice-arm-badge');
+  const armBtn = document.getElementById('btn-vowifi-voice-arm');
+  const disarmBtn = document.getElementById('btn-vowifi-voice-disarm');
+  const remSec = Math.max(0, Number(st.voice_otp_remaining_sec || 0));
+  const isArmed = Boolean(st.voice_otp_armed) && remSec > 0;
+  const voiceActive = Boolean(st.voice_call_active);
+  if (armBadge) {
+    if (voiceActive) {
+      armBadge.className = 'px-2.5 py-0.5 rounded-full text-[10px] font-mono bg-amber-500/20 text-amber-300 border border-amber-500/40 animate-pulse';
+      armBadge.textContent = '正在接听录音中...';
+    } else if (isArmed) {
+      const mm = Math.floor(remSec / 60);
+      const ss = String(remSec % 60).padStart(2, '0');
+      armBadge.className = 'px-2.5 py-0.5 rounded-full text-[10px] font-mono bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-bold';
+      armBadge.textContent = `接听窗口开启 (${mm}:${ss})`;
+    } else if ((cfg.call_mode || '') === 'auto_answer') {
+      armBadge.className = 'px-2.5 py-0.5 rounded-full text-[10px] font-mono bg-cyan-500/15 text-cyan-300 border border-cyan-500/35';
+      armBadge.textContent = '全天候自动接听';
+    } else {
+      armBadge.className = 'px-2.5 py-0.5 rounded-full text-[10px] font-mono bg-slate-800 text-slate-400 border border-slate-700';
+      armBadge.textContent = '默认拒接';
+    }
+  }
+  if (armBtn) armBtn.classList.toggle('hidden', isArmed);
+  if (disarmBtn) disarmBtn.classList.toggle('hidden', !isArmed);
   const policies = cfg.card_policies && typeof cfg.card_policies === 'object' ? cfg.card_policies : {};
   const policiesChanged = JSON.stringify(policies) !== JSON.stringify(vowifiPoliciesCache);
   vowifiPoliciesCache = policies;
@@ -1374,9 +1445,22 @@ function onVowifiRouteModeChange() {
   if (box) box.classList.toggle('hidden', rm !== 'socks5' && rm !== 'auto');
 }
 
+function onVowifiTargetLangChange() {
+  const sel = document.getElementById('vowifi-gemini-target-lang');
+  const cust = document.getElementById('vowifi-gemini-custom-lang');
+  if (sel && cust) {
+    cust.classList.toggle('hidden', sel.value !== 'custom');
+  }
+}
+
 function collectVowifiFormPayload() {
   const val = (id, d = '') => { const el = document.getElementById(id); return el ? el.value : d; };
   const chk = (id, d = false) => { const el = document.getElementById(id); return el ? Boolean(el.checked) : d; };
+  const callMode = val('vowifi-call-mode', 'reject') || 'reject';
+  const selLang = val('vowifi-gemini-target-lang', '简体中文');
+  const custLang = val('vowifi-gemini-custom-lang', '').trim();
+  const targetLang = selLang === 'custom' ? (custLang || '简体中文') : selLang;
+  const silRaw = parseInt(val('vowifi-voice-silence-hangup', '5'), 10);
   const payload = {
     engine: val('vowifi-engine-select', 'python'),
     preset: val('vowifi-preset-select', 'vodafone_nl'),
@@ -1403,12 +1487,26 @@ function collectVowifiFormPayload() {
     subscribe_reg: chk('vowifi-subscribe-reg', true),
     push_sms: chk('vowifi-push-sms', true),
     push_calls: chk('vowifi-push-calls', true),
-    reject_calls: chk('vowifi-reject-calls', true),
+    call_mode: callMode,
+    reject_calls: callMode === 'reject',
+    voice_max_duration: parseInt(val('vowifi-voice-max-duration', '35'), 10) || 35,
+    voice_silence_hangup: Number.isNaN(silRaw) ? 5 : silRaw,
+    voice_auto_dtmf: val('vowifi-voice-auto-dtmf', '').trim(),
+    voice_auto_dtmf_delay: parseInt(val('vowifi-voice-auto-dtmf-delay', '3'), 10) || 3,
+    voice_whitelist: val('vowifi-voice-whitelist', '').trim(),
+    voice_auto_disarm: chk('vowifi-voice-auto-disarm', true),
+    gemini_enabled: chk('vowifi-gemini-enabled', false),
+    clear_gemini_api_key: chk('vowifi-gemini-clear-key', false),
+    gemini_model: val('vowifi-gemini-model', 'gemini-2.5-flash').trim() || 'gemini-2.5-flash',
+    gemini_api_base: val('vowifi-gemini-api-base', 'https://generativelanguage.googleapis.com').trim(),
+    gemini_target_lang: targetLang,
     auto_start_on_switch: chk('vowifi-auto-start-on-switch', false),
     autostart: chk('vowifi-autostart-chk', false),
   };
   const pwd = val('vowifi-socks5-pass', '');
   if (pwd) payload.socks5_pass = pwd;
+  const gkey = val('vowifi-gemini-api-key', '').trim();
+  if (gkey) payload.gemini_api_key = gkey;
   return payload;
 }
 
@@ -1452,7 +1550,8 @@ async function controlVowifiService(action) {
     const actMap = { start: '启动隧道', stop: '停止隧道', restart: '重启隧道', reregister: '重连注册' };
     showToast(`正在${actMap[action] || action}...`);
     if (action === 'start') {
-      await apiCall('vowifi.config_set', collectVowifiFormPayload());
+      const saved = await apiCall('vowifi.config_set', collectVowifiFormPayload());
+      if (!saved?.ok) return showToast('配置未保存，未启动 VoWiFi。' + (saved?.error || ''), false);
     }
     const res = await apiCall(`vowifi.${action}`, {});
     if (res && res.ok) {
@@ -1538,6 +1637,62 @@ async function controlVowifiCall(action) {
   }, '', 'vowifi.call');
 }
 
+async function armVowifiVoiceOtp(seconds = 300) {
+  return withBusy(null, async () => {
+    const res = await apiCall('vowifi.voice_arm', { seconds: Number(seconds) || 300 });
+    if (res && res.ok) {
+      showToast(res.msg || '已开启临时语音接听窗口');
+      renderVowifiStatus(res, false, true);
+    } else {
+      showToast((res && res.error) || '开启语音接听窗口失败', false);
+    }
+  }, '开启中...', 'vowifi.voice_arm');
+}
+
+async function disarmVowifiVoiceOtp() {
+  const res = await apiCall('vowifi.voice_disarm', {});
+  if (res && res.ok) {
+    showToast(res.msg || '已关闭语音接听窗口');
+    renderVowifiStatus(res, false, true);
+  } else {
+    showToast((res && res.error) || '关闭语音窗口失败', false);
+    await loadVowifiStatus(false, true);
+  }
+}
+
+async function testVowifiGemini() {
+  const hint = document.getElementById('vowifi-gemini-test-hint');
+  if (hint) {
+    hint.className = 'text-[11px] text-cyan-300';
+    hint.textContent = '正在测试 Gemini API...';
+  }
+  const form = collectVowifiFormPayload();
+  const res = await apiCall('vowifi.gemini_test', {
+    gemini_api_key: form.gemini_api_key || '',
+    clear_gemini_api_key: form.clear_gemini_api_key,
+    gemini_model: form.gemini_model,
+    gemini_api_base: form.gemini_api_base,
+  });
+  if (hint) {
+    hint.className = res && res.ok ? 'text-[11px] text-emerald-300' : 'text-[11px] text-rose-300';
+    hint.textContent = (res && res.ok) ? (res.msg || 'Gemini API 连通正常') : ((res && res.error) || '测试失败');
+  }
+  showToast((res && res.ok) ? (res.msg || 'Gemini API 连通正常') : ((res && res.error) || 'Gemini 测试失败'), Boolean(res && res.ok));
+}
+
+async function retranscribeVowifiVoice(msgId) {
+  if (!msgId) return;
+  showToast('正在使用当前目标语言重新调用 Gemini 识别...');
+  const res = await withBusy(null, () => apiCall('vowifi.voice_retranscribe', { id: msgId }, { timeout: 65000 }), '识别中...', 'voice.asr.' + msgId);
+  if (!res) return;
+  if (res && res.ok) {
+    showToast(res.msg || '重新识别与翻译完成');
+    loadVowifiMessages(false);
+  } else {
+    showToast((res && res.error) || '重新识别失败', false);
+  }
+}
+
 async function runVowifiSimCheck() {
   const box = document.getElementById('vowifi-simcheck-box');
   const slot = parseInt((document.getElementById('vowifi-slot') || {}).value || '2', 10) || 2;
@@ -1584,7 +1739,11 @@ async function runVowifiProbe() {
     }
     const socksHost = (document.getElementById('vowifi-socks5-host') || {}).value || '';
     if (socksHost.trim()) {
-      await apiCall('vowifi.config_set', collectVowifiFormPayload());
+      const saved = await apiCall('vowifi.config_set', collectVowifiFormPayload());
+      if (!saved?.ok) {
+        if (box) box.textContent = saved?.error || '配置未保存，未启动探活';
+        return showToast('未启动探活，请先确认配置', false);
+      }
     }
     const res = await apiCall('vowifi.probe', {
       preset,
@@ -1745,7 +1904,10 @@ async function loadVowifiMessages(forceCellular = false) {
   filters.force_cellular = !!forceCellular;
   const res = await apiCall('vowifi.inbox', filters);
   if (reqSeq !== _vowifiInboxReqSeq || !isVowifiInboxVisible()) return;
-  if (!res || !res.ok) return { error: true };
+  if (!res || !res.ok) {
+    if (res?.error && (forceCellular || !vowifiInboxData)) showToast(res.error, false);
+    return { error: true };
+  }
   const key = JSON.stringify([res.threads, res.items, res.cards, res.total_unread]);
   if (key !== vowifiInboxRenderKey) {
     vowifiInboxRenderKey = key;
@@ -1778,6 +1940,33 @@ function setVowifiInboxHtml(el, html) {
   }
   el.scrollTop = scrollTop;
   el.scrollLeft = scrollLeft;
+}
+
+function _voiceMetaHtml(m) {
+  if (!m || m.kind !== 'call') return '';
+  const parts = [];
+  if (m.duration_sec || m.codec) {
+    const dStr = m.duration_sec ? `${escapeHtml(m.duration_sec)}s` : '';
+    const cStr = m.codec ? escapeHtml(m.codec) : '';
+    parts.push(`<div class="text-[10px] font-mono text-slate-400">🎙️ ${[dStr, cStr].filter(Boolean).join(' · ')}</div>`);
+  }
+  if (m.translation) {
+    const langTag = m.target_lang ? ` · ${escapeHtml(m.target_lang)}` : '';
+    parts.push(`<div class="p-2 rounded-lg bg-cyan-950/45 border border-cyan-500/30 text-cyan-100 text-[11px] leading-relaxed"><span class="text-cyan-300 font-semibold">[译文${langTag}]</span> ${escapeHtml(m.translation)}</div>`);
+  }
+  if (m.transcript) {
+    parts.push(`<div class="p-2 rounded-lg bg-slate-950/75 border border-slate-800 text-slate-300 text-[11px] leading-relaxed"><span class="text-slate-400">[原文]</span> ${escapeHtml(m.transcript)}</div>`);
+  }
+  if (m.audio_id) {
+    const url = `/api/vowifi/recording?id=${encodeURIComponent(m.audio_id)}`;
+    parts.push(`
+      <div class="flex flex-wrap items-center gap-2 pt-1">
+        <audio controls preload="none" src="${url}" class="h-8 max-w-full flex-1 min-w-[200px]"></audio>
+        <button type="button" data-action="retranscribeVowifiVoice" data-stop-prop="1" data-message-id="${escapeHtml(m.id || '')}" ${dataArgs(m.id || '')} class="px-2 py-1 rounded-lg bg-indigo-600/25 hover:bg-indigo-600/40 text-indigo-200 border border-indigo-500/40 text-[10px] font-semibold transition">🔄 重新识别</button>
+      </div>
+    `);
+  }
+  return parts.join('');
 }
 
 function renderVowifiInbox() {
@@ -1872,6 +2061,7 @@ function renderVowifiInbox() {
               <span class="font-mono text-slate-500">${escapeHtml(m.time || '')}</span>
             </div>
             <div class="text-slate-100 break-words leading-relaxed">${escapeHtml(m.text || '')}</div>
+            ${_voiceMetaHtml(m)}
           </div>
         `;
       }).join('');
@@ -1891,8 +2081,9 @@ function renderVowifiInbox() {
       setVowifiInboxHtml(listEl, '<div class="text-slate-500 text-center py-4">暂无 VoWiFi 或蜂窝短信记录</div>');
     } else {
       setVowifiInboxHtml(listEl, items.map(m => {
-        const dirLabel = m.kind === 'call' ? '📞 来电拒接' : (m.direction === 'outbound' ? '📤 已发送' : '📥 收到短信');
-        const dirCls = m.kind === 'call' ? 'bg-amber-500/15 text-amber-300 border-amber-500/30' : (m.direction === 'outbound' ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30' : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30');
+        const isVoiceRecorded = m.kind === 'call' && (m.audio_id || m.voice_status === 'transcribed' || m.voice_status === 'recorded' || m.voice_status === 'transcribing' || m.voice_status === 'asr_failed');
+        const dirLabel = m.kind === 'call' ? (isVoiceRecorded ? '🎙️ 语音录音' : '📞 来电拒接') : (m.direction === 'outbound' ? '📤 已发送' : '📥 收到短信');
+        const dirCls = m.kind === 'call' ? (isVoiceRecorded ? 'bg-indigo-500/20 text-indigo-200 border-indigo-500/35' : 'bg-amber-500/15 text-amber-300 border-amber-500/30') : (m.direction === 'outbound' ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30' : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30');
         const chTag = m.channel === 'cellular'
           ? '<span class="px-1.5 py-0.5 rounded text-[10px] bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">蜂窝</span>'
           : '<span class="px-1.5 py-0.5 rounded text-[10px] bg-slate-800 text-slate-300 border border-slate-700">VoWiFi</span>';
@@ -1913,6 +2104,7 @@ function renderVowifiInbox() {
               <span class="text-[10px] font-mono text-slate-500">${escapeHtml(m.time || '')}</span>
             </div>
             <div class="text-slate-200 break-words leading-relaxed">${escapeHtml(m.text || '')}</div>
+            ${_voiceMetaHtml(m)}
           </div>
         `;
       }).join(''));
@@ -1965,8 +2157,9 @@ async function exportVowifiMessages(fmt) {
 }
 
 async function clearVowifiMessages() {
-  if (!confirm('确定清空所有已记录的 VoWiFi 短信与来电记录吗？')) return;
-  const res = await apiCall('vowifi.messages_clear', {});
+  if (!confirm('确定清空所有 VoWiFi 短信与来电记录？本操作无法撤销。下一步可选择是否删除关联录音。')) return;
+  const delete_audio = confirm('是否同步删除这些记录关联的录音？确定将删除录音，取消则仅清空消息并保留录音缓存至自动过期。');
+  const res = await apiCall('vowifi.messages_clear', { delete_audio });
   if (res && res.ok) {
     showToast(res.msg || '已清空记录');
     loadVowifiMessages();
@@ -2014,6 +2207,7 @@ window.registerActions({
   renderEsimErrorState,
   renderEsimOverview,
   renderEsimDownloadBanner,
+  resumeEsimDownload,
   startEsimDownloadPolling,
   submitEsimDownload,
   toggleEsimProfile,
@@ -2036,7 +2230,12 @@ window.registerActions({
   renderVowifiCardPolicies,
   onVowifiPresetChange,
   onVowifiRouteModeChange,
+  onVowifiTargetLangChange,
   collectVowifiFormPayload,
+  armVowifiVoiceOtp,
+  disarmVowifiVoiceOtp,
+  testVowifiGemini,
+  retranscribeVowifiVoice,
   saveCurrentVowifiPolicy,
   deleteVowifiPolicy,
   saveVowifiConfig,

@@ -553,7 +553,42 @@ enter_charging_boot() {
     bounded "$LEDDL" mu300-led charge on </dev/null >/dev/null 2>&1 || true
     set_state charging-boot "charging boot (LK boot mode charger)"
 }
+# Whether this boot can have a modem once the charging boot ends (#565). LK loads no CP in a charger boot; only
+# mu300-modem-coldboot's copy of modem_control loads it (FINDINGS 196), and only on the modem_control it was checked
+# against: with another one (#494's unit) or /etc/mu300/no-modem-coldboot the CP stays down for the whole boot. And
+# the dual-SIM path (OpenWrt, U30 Air: start_sim2's freeze marker) never starts its card in a charger boot (#491). In
+# either case a wake in place leaves the device without a modem until a reboot, so the key restarts it into a normal
+# boot instead, as the stock charger mode does. CB_WHY says why.
+charging_boot_has_modem() {
+    CB_WHY=
+    [ "$(boot_mode)" = charger ] || return 0
+    # Local opt-out: keep the previous in-place wake even without a confirmed modem.
+    [ ! -e "$R/etc/mu300/no-charger-wake-reboot" ] || return 0
+    if [ -e "$RUNROOT/mu300-radio-freeze" ]; then CB_WHY="the dual-SIM start waits for a normal boot"; return 1; fi
+    if [ ! -e "$RUN/coldboot/modem_control" ]; then
+        CB_WHY="LK loaded no modem and mu300-modem-coldboot did not load one"; return 1
+    fi
+    return 0
+}
+power_restart() {  # power_restart REASON: a clean reboot, once (the key's wake and the daemon may both get here)
+    rm -f "$ST/wake"
+    [ ! -e "$ST/shutdown" ] || return 0
+    mkdir "$ST/restarting" 2>/dev/null || return 0
+    say "$1: restarting"
+    : > "$ST/shutdown"   # the TERM trap must not wake the radios on the way down
+    if is_openwrt; then reboot; else systemctl reboot </dev/null; fi || {
+        # No wake token remains. Only a new explicit wake may retry.
+        rm -f "$ST/shutdown"
+        rmdir "$ST/restarting" 2>/dev/null || true
+        say "charger wake reboot failed; waiting for a fresh wake"
+        return 1
+    }
+}
 leave_charging_boot() {  # leave_charging_boot REASON
+    if ! charging_boot_has_modem; then
+        power_restart "$1, but no modem in this charger boot ($CB_WHY)"
+        return $?
+    fi
     bounded "$LEDDL" mu300-led charge off </dev/null >/dev/null 2>&1 || true
     rm -f "$RUN/charging-boot" "$ST/low-loops" "$ST/unplugged-loops"
     # skipped at boot by the flag; --no-block: its start waits 15 s, the hotspot must not wait for it
@@ -729,15 +764,19 @@ set_charging() {  # set_charging on|off REASON [rescue]: logs only when the mark
     return 0
 }
 hiz_clear() {
-    if [ -e "$ST/hiz-drain" ] || [ -e "$ST/hiz-force" ]; then
+    if [ -e "$ST/hiz-drain" ] || [ -e "$ST/hiz-force" ] || [ -e "$ST/hiz-stop-pending" ]; then
         if [ -e "$R/dev/sqc_chg_node" ] && command -v mu300-sqc-charge >/dev/null 2>&1; then
             if ! mu300-sqc-charge hiz-off >/dev/null 2>&1; then
                 say "hiz drain off failed (${1:-done}): will retry"
                 return 1
             fi
+        else
+            return 1  # no hardware confirmation: keep the markers for retry
         fi
         [ ! -e "$ST/hiz-drain" ] || say "hiz drain off: ${1:-done}"
-        rm -f "$ST/hiz-drain" "$ST/hiz-force"
+        rm -f "$ST/hiz-drain" "$ST/hiz-stop-pending"
+        # A restart may race a new manual request. Consume it on the next guard pass.
+        [ "$1" = "daemon stopping" ] || rm -f "$ST/hiz-force"
     fi
     return 0
 }
@@ -798,7 +837,7 @@ guard() {  # temp in 0.1 C: off above 45.0 or below 0, back on under 40.0 and ov
     if [ "$_gwant" = off ] && [ "$_gwhy" = limit ] &&
        [ "$_glim" -ge 25 ] && [ "$_glim" -le 95 ] &&
        [ -n "$_gcap" ] && [ "$_gcap" -gt "$_glim" ] && [ "$_gcap" -gt 25 ] &&
-       [ ! -e "$R/etc/mu300/hiz-drain-disabled" ] &&
+       [ ! -e "$R/etc/mu300/hiz-drain-disabled" ] && [ ! -e "$ST/hiz-stop-pending" ] &&
        plugged && [ -e "$R/dev/sqc_chg_node" ] && command -v mu300-sqc-charge >/dev/null 2>&1 &&
        { [ -e "$ST/hiz-drain" ] || [ -e "$ST/hiz-force" ] || [ "$_gcap" -ge $((_glim + 3)) ]; }; then
         _ghiz_want=1
@@ -824,6 +863,7 @@ guard() {  # temp in 0.1 C: off above 45.0 or below 0, back on under 40.0 and ov
         if mu300-sqc-charge hiz-on >/dev/null 2>&1; then
             [ -e "$ST/hiz-drain" ] || say "hiz drain on: discharging $_gcap % -> $_glim % without unplugging"
             echo "$_glim" > "$ST/hiz-drain"
+            rm -f "$ST/hiz-force"
         fi
     fi
 }
@@ -965,7 +1005,9 @@ cmd_wake() {  # cmd_wake [wifi|power]: the flag holds the key's name ("any" with
             [ "$(rd "$ST/state")" = charging-boot ] || { busy_drop; return 0; }   # the daemon got there first
             if [ "${1:-any}" = wifi ]; then leave_charging_boot "woken by the Wi-Fi key"
             else leave_charging_boot "woken (mu300-power wake)"; fi
-            busy_drop ;;
+            _wake_rc=$?
+            busy_drop
+            return "$_wake_rc" ;;
         *)
             if [ -n "${1:-}" ]; then restore "woken by the $1 key"; else restore "woken (mu300-power wake)"; fi ;;
     esac

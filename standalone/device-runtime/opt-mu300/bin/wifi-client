@@ -795,6 +795,8 @@ connect() {  # connect SSID [PASS]
     vpn_orphaned && die "$VPN_ORPHANED_MSG: not joining a network (mu300-extra install vpn, or turn the kill switch off)"
     stop_client || die "could not take $IFACE off the network it is on: not joining another"
     if ! prepare_station; then
+        # Do not overwrite a working saved network with an untested replacement.
+        [ -z "${previous_ssid:-}" ] || die "could not switch uplink; keeping previous network"
         save_network "$ssid" "$psk"
         ap_mode_hint saved
         exit 3
@@ -933,7 +935,28 @@ case ${1:-status} in
         shift; [ -n "${1:-}" ] || die "usage: wifi-client connect SSID [- | --password-file FILE | --open]"
         read_password "$@"
         lock
-        connect "$1" "$pw" ;;
+        # Only restore a managed station that really was connected before this attempt.
+        previous_ssid=
+        if [ -e "$ACTIVE" ] && [ "$(conf_get ENABLE)" = 1 ]; then
+            before=$(wpa_cli -i "$IFACE" status 2>/dev/null)
+            if printf '%s\n' "$before" | grep -qx 'wpa_state=COMPLETED'; then
+                current=$(printf '%s\n' "$before" | sed -n 's/^ssid=//p' | unescape 1)
+                saved=$(conf_get SSID)
+                [ "$current" != "$(shown "$saved")" ] || previous_ssid=$saved
+            fi
+        fi
+        if [ -z "$previous_ssid" ]; then
+            connect "$1" "$pw"
+        else
+            # Keep lock fd 9 in the parent while the failed attempt runs its EXIT cleanup.
+            (connect "$1" "$pw") && exit 0
+            failed_rc=$?
+            if ! wpa_cli -i "$IFACE" status 2>/dev/null | grep -qx 'wpa_state=COMPLETED'; then
+                (connect "$previous_ssid" "$(conf_get PSK)") >/dev/null 2>&1 &&
+                    say "join failed; previous uplink restored" || say "join failed; previous uplink unavailable"
+            fi
+            exit "$failed_rc"
+        fi ;;
     deconfig|bound|renew)   # (udhcpc, see the top)
         lease_changed "$1" ;;
     release)      # (mu300-wifi-client.service stop) the client down, nothing else: no hotspot, no setting changed

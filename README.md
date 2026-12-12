@@ -9,7 +9,7 @@
 
 Turn the budget **ZTE U30 Air 5G Pocket Router (Unisoc T760 / UMS9620)** into an unattended **24/7 Ubuntu 24.04 ARM64 micro-server** featuring true **0mA hardware battery bypass + plug-in auto-drain**, adaptive **Mihomo dual-stack split routing**, **SMS/OTP forwarding**, optional **reader-free web eSIM QR provisioning**, and an ultra-lightweight `:8080` Web Console (`~15 MB` RAM).
 
-With earlier upstream `mu300-linux` shifting focus to OpenWrt, **U30Air Linux** preserves and hardens the battle-tested **`Ubuntu 24.04.5 LTS + Vendor Linux 5.4.254 (v2026.10.27.2)`** stack so any ZTE U30 Air can be flashed, provisioned, and maintained **100% offline with zero upstream dependency**.
+**U30Air Linux** maintains its own Ubuntu 24.04 LTS distribution and installer based on `mu300-linux` release `v2026.10.27.2` and the vendor 5.4 kernel. Once the tools and release files are available locally, you can install offline. The installer uses local images and does not update itself from upstream.
 
 > [!IMPORTANT]
 > - **SIM Hardware & Modding Caveat (Important for China Domestic Units)**: China-market ZTE U30 Air units ship with two factory-soldered ZTE cloud SIM chips and no external Nano-SIM tray (whereas international units include an external Nano-SIM slot). **This distribution is verified on SIM-modded units where stock ZTE cloud chips were replaced** (e.g., **SIM 1 replaced with a self-owned IoT/data card or Nano-SIM slot** + **SIM 2 modded with an eUICC white-card chip or Nano-SIM slot for `9eSIM` / `ESTK` / `5ber`**; single-slot modded units also work cleanly for all single-SIM features). Pure Ubuntu does not include ZTE's proprietary cloud-SIM activation service, and **unmodded China-domestic units keeping stock ZTE cloud chips have NOT been tested for cellular dialing**.
@@ -22,7 +22,7 @@ With earlier upstream `mu300-linux` shifting focus to OpenWrt, **U30Air Linux** 
 | Area | Stock Android | Earlier `mu300-linux` (Ubuntu + Cockpit) | **`U30Air Linux` (Standalone Distribution)** |
 | :--- | :--- | :--- | :--- |
 | **Console Memory** | Closed vendor UI | Cockpit `9090` (`110 MB+` RAM) | **Pure Python stdlib `:8080` console (`~15 MB` RAM)** |
-| **Offline Longevity** | Unmaintained vendor ROM | Upstream pivoted to OpenWrt | **Self-hosted Ubuntu 24.04 + k5.4 base + 9 verified Release bundles** |
+| **Offline Longevity** | Vendor firmware | Release-specific installer | **Locally maintained installer, images and verification files hosted by this project** |
 | **24/7 Plug-In Safety** | Trickle charges near 100% | Basic limit only | **SQC 0mA bypass + `BQ2560x EN_HIZ` plug-in auto-drain to target SoC** |
 | **Proxy & Dual-Stack** | None | Manual YAML, IPv4-only tweaks | **Web multi-sub merger + IPv4/IPv6 client binding + A76 affinity + Web updater** |
 | **Dual-SIM & eSIM** | No profile writing | Single-SIM basic AT | **Optional Slot-2 contact probe, 45s auto-rollback switch, offline web `lpac` QR writer** |
@@ -50,8 +50,8 @@ With earlier upstream `mu300-linux` shifting focus to OpenWrt, **U30Air Linux** 
 
 | Your Current Device State | Recommended Path | Est. Time |
 | :--- | :--- | :---: |
-| **Stock Android (not rooted yet)** | Root with Magisk first (see local offline guide `standalone/upstream-installer/site/zh/install/index.html`), then follow **Track A** | 15–25 min |
-| **Stock Rooted Android (Magisk)** | Follow **[Track A](#track-a-flash-a-stock-rooted-android-u30-air-100-offline)** (Step 0 NV backup → Step 1 clean base → Step 2 provision) | ~10 min |
+| **Stock Android (not rooted yet)** | Back up Android data, obtain Magisk root and authorize ADB before following **Track A** | 15–25 min |
+| **Stock Rooted Android (Magisk)** | Follow **[Track A](#track-a-flash-a-stock-rooted-android-u30-air)** (Step 0 NV backup → Step 1 clean base → Step 2 provision) | ~10 min |
 | **Already running `mu300-linux` (Ubuntu 24.04 + k5.4)** | Run `provision_device.py --mode clean` once if you do not have our patched VPN/Mihomo bundle yet; otherwise use **[Track B](#track-b-already-running-ubuntu-2404-base)** | ~1 min |
 | **Updating an existing `U30Air Linux` setup** | `git pull && python deploy.py --with-runtime` (preserves Wi-Fi, subscriptions & policies) | ~15 sec |
 
@@ -73,36 +73,55 @@ With earlier upstream `mu300-linux` shifting focus to OpenWrt, **U30Air Linux** 
    - **Full Messaging & Keep-Alive Center**: Dual-slot-aware SMS inbox with 4–8 digit OTP extraction, multi-channel push (**Bark / Telegram Bot / Webhook**), incoming call (`+CLIP`) auto-hangup alerts, interactive USSD (`*101#`), DTMF signaling dialer, and per-ICCID traffic quota alerts.
    - **Dual-SIM & Physical eUICC Ready (for Slot-2 Nano-SIM / eUICC chip mods)**: Dedicated Slot-2 AT brokers (`mu300-atd4`/`atd5`), **non-intrusive 8-pin contact & `EF_DIR`/`ISD-R` probe** without dropping SIM 1, live `AT+SPSWDATA` hot-switch with 45s watchdog auto-rollback, `30–300s` timed OTP flash-switch, and built-in `lpac v2.3.0` + `mu300-euicc` PTY-AT APDU bridge with 100% offline browser QR decoding (`BarcodeDetector` + local `jsQR`) for **`9eSIM` / `ESTK` / `5ber` / Infineon U1–U6** cards.
 5. **Safe Multi-Unit Offline Flashing (`standalone/`)**:
-   - **`backup_nv_windows.py`**: Cross-platform ADB backup & SHA256 verifier for all 29 unique per-device IMEI, 5G RF calibration, and bootchain partitions before flashing.
+   - **`backup_nv_windows.py`**: Cross-platform ADB backup & SHA256 verifier for 28 required partitions, including calibration and bootchain data. The tool also saves GPT information.
    - **`fetch_offline_bundles.py`**: Tokenless HTTPS downloader with live progress output, strict SHA256 verification, `--essential-only` (`~231 MB`), and optional user-supplied `--mirror` release proxy support.
 
 ---
 
 ## 🚀 Quick Start
 
-### Track A: Flash a Stock Rooted Android U30 Air (100% Offline)
+### Track A: Flash a Stock Rooted Android U30 Air
 
-See **[`docs/MANUAL_FLASH_AND_MAINTENANCE.md`](./docs/MANUAL_FLASH_AND_MAINTENANCE.md)** (Chinese detailed guide) for full prerequisites and troubleshooting.
+Read the [flashing and maintenance guide](./docs/MANUAL_FLASH_AND_MAINTENANCE.md) before proceeding. Install Android platform-tools and put `adb` on your `PATH`. The offline Python command below targets **64-bit Windows with CPython 3.12**. For other systems, replace both platform paths as shown in the [offline dependencies guide](./standalone/offline-deps/README.md). On macOS and Linux, also install the `lz4` command.
 
 ```bash
-# 1. Clone repo & install PC helper dependency (paramiko)
 git clone https://github.com/Yunsuding/u30air-linux.git
 cd u30air-linux
-pip install -r requirements.txt
+python -m pip install --no-index --require-hashes --find-links standalone/offline-deps/python/win_amd64-cp312 -r standalone/offline-deps/python/win_amd64-cp312/requirements.lock
+```
 
-# 2. Download & SHA256-verify offline flashing + patched VPN/Mihomo bundles (~231 MB essential)
+Download the release files while connected. If the files are already cached, run only the second command to verify them offline.
+
+```bash
 python standalone/fetch_offline_bundles.py --essential-only
-# Optional mirror prefix if GitHub release downloads are slow in your network:
-# python standalone/fetch_offline_bundles.py --essential-only --mirror https://your-gh-proxy.example/
+python standalone/fetch_offline_bundles.py --essential-only --verify-only
+```
 
-# 3. [Step 0 - On Rooted Android] Backup this unit's 29 unique IMEI/RF calibration partitions
-python standalone/backup_nv_windows.py
+**Step 0. Back up the device.** With the device running rooted Android, run `python standalone/backup_nv_windows.py` on the computer. The default success line begins with `[SUCCESS] 已校验 28 个分区并保存 GPT`. Stop if any required partition or GPT data is missing. Keep an encrypted copy of the entire backup and never transfer calibration data between devices.
 
-# 4. [Step 1] Unpack device-backups/offline-bundles/mu300-magisk-v2026.10.27.2-ubuntu-24.04-k5.4.zip
-#    and run start.cmd / start.sh (select Ubuntu 24.04 + Kernel 5.4; set Panel=No, VPN=No)
+**Step 1. Install Ubuntu.** Fully extract `device-backups/offline-bundles/mu300-magisk-v2026.10.27.2-ubuntu-24.04-k5.4.zip` to a fresh directory. Use the ZIP as a local source of files only. Do not run the older launchers inside it. From the repository root, choose the command for your platform and substitute the extracted directory containing `mu300/manifest` and `payload/`. For a preflight check, append `-Check` on Windows or `--check` on macOS/Linux.
 
-# 5. [Step 2 - Once booted into Ubuntu at 192.168.78.1] Inject full stack offline
-python standalone/provision_device.py --host 192.168.78.1 --mode clean
+Windows PowerShell
+
+```powershell
+powershell -NoProfile -File .\standalone\upstream-installer\install.ps1 -Package D:\u30air_flash
+```
+
+macOS / Linux
+
+```bash
+sh standalone/upstream-installer/install.sh --package "$HOME/u30air_flash"
+```
+
+Confirm Ubuntu 24.04 and kernel 5.4. On a new device, choose `no` for the local VPN module and `yes` to restrict Linux USB ADB to this computer's key. Check the target storage before entering `INSTALL`. Stop if prompted to shrink `userdata` or erase an SD card, as either operation destroys data.
+
+For scripted answers, copy `standalone/u30air-ubuntu2404-k54.answers.example` and supply it via `-AnswersFile` or `--answers`. Keep `MU300_ANS_ADB=yes`. Both the login password and write confirmation use `@stdin` for manual input.
+
+**Step 2. Install the WebUI and runtime.** Once Ubuntu starts, run the check on your computer. If it succeeds, start the wizard. Choose `1` for a clean install or `2` to import VPN and client settings from a trusted archive.
+
+```bash
+python standalone/provision_device.py --host 192.168.78.1 --check
+python standalone/provision_device.py --wizard
 ```
 
 Then open **`http://192.168.78.1:8080/`**, sign in with your Ubuntu credentials, and follow the 5-minute setup checklist in **[`docs/USER_GUIDE.md`](./docs/USER_GUIDE.md)**.
@@ -132,14 +151,14 @@ Then open **`http://192.168.78.1:8080/`**, sign in with your Ubuntu credentials,
 | **[`README_CN.md`](./README_CN.md)** | Full Chinese project overview & quick start |
 | **[`docs/MANUAL_FLASH_AND_MAINTENANCE.md`](./docs/MANUAL_FLASH_AND_MAINTENANCE.md)** | Step-by-step offline flashing, NV backup, Android rollback & maintenance safety rules (Chinese) |
 | **[`docs/USER_GUIDE.md`](./docs/USER_GUIDE.md)** | First-5-minute setup checklist, 12-tab WebUI reference, dual-stack Mihomo / eSIM / power guides & FAQ (Chinese) |
-| **[`standalone/README.md`](./standalone/README.md)** | Standalone runtime layout (`290` manifest entries / `204` verified files) & CLI cheatsheet (Chinese) |
+| **[`standalone/README.md`](./standalone/README.md)** | Runtime layout and offline installation commands (Chinese) |
 | **[`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md)** | Third-party attributions & licenses |
 
 ---
 
 ## 🛠️ Offline Verification
 
-Run syntax checks, modular/inline JavaScript checks, precompiled CSS checks, and byte-exact SHA256 verification across all `204` verified runtime files (`290` manifest entries) without connecting a device:
+Run syntax checks, modular/inline JavaScript checks, precompiled CSS checks, and byte-exact SHA256 verification of the runtime manifest files without connecting a device.
 
 ```bash
 python scripts/check.py

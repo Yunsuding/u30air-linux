@@ -7,7 +7,7 @@ Connects over SSH (default 192.168.78.1 over USB/Wi-Fi) to ANY freshly-flashed U
   1. Patched U30 Air VPN + Mihomo engine + GeoIP/GeoSite (offline from u30air-patched-vpn-mihomo.tar.gz + extra-vpn)
   2. Hardware 0mA bypass charge limiter (mu300-sqc-charge + mu300-power, 60%/50% anti-swelling + always-online)
   3. Patched native API (mu300-api), static DHCP MAC-IP support (lan-start), uplink gate (u30air-wait-uplink)
-  4. CPU 4-7 Cortex-A76 big-core affinity for Mihomo + 6h dual-subscription auto-merge drop-ins
+  4. CPU 4-7 Cortex-A76 big-core affinity for Mihomo + per-subscription refresh drop-ins
   5. eMMC wear-reduction sysctl, 8MB journald cap, standalone mu300-update safety lock & timer lockdowns
   6. Self-developed lightweight WebUI (:8080) with health check verification
 
@@ -18,6 +18,8 @@ Modes:
                      Also imports personal VPN subscriptions, profiles & client routing rules from local private backup
                      (never copies Tailscale node identity or SSH host keys, preventing multi-device collisions)
 """
+
+from __future__ import annotations
 
 import argparse
 import getpass
@@ -35,51 +37,33 @@ ROOT = HERE.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import paramiko  # noqa: E402
-import manage  # noqa: E402
+from standalone.runtime_files import runtime_files
 
 RUNTIME_DIR = HERE / "device-runtime"
 BUNDLES_DIR = ROOT / "device-backups" / "offline-bundles"
 PATCHED_VPN_TAR = BUNDLES_DIR / "u30air-patched-vpn-mihomo.tar.gz"
 
-# Core customized runtime files to synchronize onto every U30 Air
+# The VPN directory is packed whole below. Never rely on an existing installation.
 CORE_RUNTIME_FILES = [
-    ("opt-mu300/bin/mu300-sqc-charge", "/opt/mu300/bin/mu300-sqc-charge", 0o755),
-    ("opt-mu300/bin/mu300-power", "/opt/mu300/bin/mu300-power", 0o755),
-    ("opt-mu300/bin/mu300-api", "/opt/mu300/bin/mu300-api", 0o755),
-    ("opt-mu300/bin/lan-start", "/opt/mu300/bin/lan-start", 0o755),
+    (path.relative_to(RUNTIME_DIR).as_posix(), dest, int(mode, 8))
+    for path, dest, mode in runtime_files(RUNTIME_DIR)
+    if not dest.startswith("/mnt/mu300-disk/extra/vpn/")
+] + [
     ("opt-mu300/bin/thermal-guard", "/opt/mu300/bin/thermal-guard", 0o755),
-    ("opt-mu300/bin/u30air-wait-uplink", "/opt/mu300/bin/u30air-wait-uplink", 0o755),
-    ("opt-mu300/bin/mu300-update", "/opt/mu300/bin/mu300-update", 0o755),
-    ("opt-mu300/bin/mu300-extra", "/opt/mu300/bin/mu300-extra", 0o755),
-    ("opt-mu300/lib/sim-config.sh", "/opt/mu300/lib/sim-config.sh", 0o644),
-    ("opt-mu300/bin/mu300-sim", "/opt/mu300/bin/mu300-sim", 0o755),
-    ("opt-mu300/bin/mu300-sim-u30", "/opt/mu300/bin/mu300-sim-u30", 0o755),
-    ("opt-mu300/bin/mu300-sim2-start", "/opt/mu300/bin/mu300-sim2-start", 0o755),
-    ("opt-mu300/bin/mu300-sim2-warmup", "/opt/mu300/bin/mu300-sim2-warmup", 0o755),
-    ("opt-mu300/bin/mu300-sim-boot-prep", "/opt/mu300/bin/mu300-sim-boot-prep", 0o755),
-    ("opt-mu300/bin/mobile-data", "/opt/mu300/bin/mobile-data", 0o755),
-    ("opt-mu300/bin/sms", "/opt/mu300/bin/sms", 0o755),
-    ("opt-mu300/bin/mu300-ussd", "/opt/mu300/bin/mu300-ussd", 0o755),
     ("opt-mu300/bin/mu300-euicc", "/opt/mu300/bin/mu300-euicc", 0o755),
     ("opt-mu300/bin/lpac", "/opt/mu300/bin/lpac", 0o755),
     ("systemd/u30air-uplink-ready.service", "/etc/systemd/system/u30air-uplink-ready.service", 0o644),
-    ("systemd/mu300-atd4.service", "/etc/systemd/system/mu300-atd4.service", 0o644),
-    ("systemd/mu300-atd5.service", "/etc/systemd/system/mu300-atd5.service", 0o644),
-    ("systemd/mu300-sim-prepare.service", "/etc/systemd/system/mu300-sim-prepare.service", 0o644),
-    ("systemd/mu300-sim-warmup.service", "/etc/systemd/system/mu300-sim-warmup.service", 0o644),
-    ("systemd/mu300-atd.service.d/u30air-slot0.conf", "/etc/systemd/system/mu300-atd.service.d/u30air-slot0.conf", 0o644),
-    ("systemd/mu300-atd2.service.d/u30air-slot0.conf", "/etc/systemd/system/mu300-atd2.service.d/u30air-slot0.conf", 0o644),
-    ("systemd/mu300-mobile-data.service.d/fast-redial.conf", "/etc/systemd/system/mu300-mobile-data.service.d/fast-redial.conf", 0o644),
     ("systemd/mu300-vpn.service.d/affinity.conf", "/etc/systemd/system/mu300-vpn.service.d/affinity.conf", 0o644),
-    ("systemd/mu300-vpn-subscriptions.service.d/u30air-merge.conf", "/etc/systemd/system/mu300-vpn-subscriptions.service.d/u30air-merge.conf", 0o644),
-    ("systemd/mu300-vpn-subscriptions.timer.d/interval.conf", "/etc/systemd/system/mu300-vpn-subscriptions.timer.d/interval.conf", 0o644),
-    ("system-tuning/sysctl.d/90-u30air-emmc.conf", "/etc/sysctl.d/90-u30air-emmc.conf", 0o644),
     ("system-tuning/sysctl.d/10-bufferbloat.conf", "/etc/sysctl.d/10-bufferbloat.conf", 0o644),
     ("system-tuning/systemd/journald.conf.d/10-mu300.conf", "/etc/systemd/journald.conf.d/10-mu300.conf", 0o644),
+    *((path.relative_to(RUNTIME_DIR).as_posix(), "/opt/mu300/lib/vowifi/" + path.name, 0o644)
+      for path in sorted((RUNTIME_DIR / "opt-mu300/lib/vowifi").glob("*.py"))),
 ]
 
 WEBUI_FILES = [
+    *((path, "/opt/u30air-webui/" + path.relative_to(ROOT / "u30air-webui").as_posix(), 0o644)
+      for pattern in ("modules/*.py", "web/modules/*.js")
+      for path in sorted((ROOT / "u30air-webui").glob(pattern))),
     (ROOT / "u30air-webui/server.py", "/opt/u30air-webui/server.py", 0o755),
     (ROOT / "u30air-webui/web/index.html", "/opt/u30air-webui/web/index.html", 0o644),
     (ROOT / "u30air-webui/web/app.css", "/opt/u30air-webui/web/app.css", 0o644),
@@ -93,6 +77,37 @@ WEBUI_FILES = [
 
 def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def import_vpn_files(archive):
+    """Read only routing state from a raw baseline or indexed upgrade snapshot."""
+    files = {}
+    with tarfile.open(archive, "r:gz") as tf:
+        members = {m.name: m for m in tf if m.isfile()}
+        if "backup.json" in members:
+            meta = json.load(tf.extractfile(members["backup.json"]))
+            if meta.get("schema") != 1 or not isinstance(meta.get("files"), list):
+                raise ValueError("不支持此快照格式")
+            rows = [(r["path"], r["file"], r["sha256"]) for r in meta["files"] if r.get("file")]
+        else:
+            rows = [(name, name, None) for name in members]
+        for path, key, digest in rows:
+            name = path.lstrip("/")
+            if name.startswith("./"):
+                name = name[2:]
+            if not (name.startswith("etc/mu300/vpn/") or name in (
+                    "etc/mu300/vpn.conf", "etc/mu300/dhcp-hosts.conf", "etc/mu300/client_policies.json",
+                    "opt/u30air-webui/client_policies.json")):
+                continue
+            if any(p in ("", ".", "..") for p in name.split("/")) or "\\" in name or name in files:
+                raise ValueError("备份路径无效或重复")
+            raw = tf.extractfile(members[key]).read()
+            if "backup.json" in members and sha256_bytes(raw) != digest:
+                raise ValueError("升级快照文件校验失败")
+            files[name] = raw
+    if not files:
+        raise ValueError("备份中没有可导入的 VPN 或终端配置，已中止")
+    return files
 
 
 def build_stage_tar(extra_vpn_dir: Path, power_conf_override: bool, personal_backup: Path = None) -> tuple[bytes, list[dict]]:
@@ -137,28 +152,22 @@ def build_stage_tar(extra_vpn_dir: Path, power_conf_override: bool, personal_bac
         # 4. WebUI files
         for src, remote_dest, mode in WEBUI_FILES:
             raw = src.read_bytes()
-            if src.suffix in (".py", ".html", ".js", ".service") or src.name == "mu300-mihomo":
+            if src.suffix in (".py", ".html", ".js", ".css", ".service") or src.name == "mu300-mihomo":
                 raw = raw.replace(b"\r\n", b"\n")
             add_item(raw, remote_dest, mode)
 
         # 5. Optional personal VPN/routing clone (strictly excludes Tailscale identity & SSH host keys)
         if personal_backup:
-            with tarfile.open(personal_backup, mode="r:gz") as btf:
-                for m in btf.getmembers():
-                    if not m.isfile():
-                        continue
-                    n = m.name.lstrip("/")
-                    if (
-                        n.startswith("etc/mu300/vpn/")
-                        or n in ("etc/mu300/vpn.conf", "etc/mu300/dhcp-hosts.conf", "etc/mu300/client_policies.json", "opt/u30air-webui/client_policies.json")
-                    ):
-                        raw = btf.extractfile(m).read()
-                        add_item(raw, "/" + n, m.mode & 0o777)
+            personal = import_vpn_files(personal_backup)
+            print(f"将导入 {len(personal)} 个 VPN 或终端配置文件")
+            for name, raw in personal.items():
+                add_item(raw, "/" + name, 0o600)
 
     return buf.getvalue(), manifest
 
 
 def connect_target(host: str, port: int, user: str, password: str) -> paramiko.SSHClient:
+    import paramiko
     ssh = paramiko.SSHClient()
     ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
     ssh.connect(host, port=port, username=user, password=password, timeout=12)
@@ -192,10 +201,23 @@ def main():
     parser.add_argument("--vpn-bundle", default=str(PATCHED_VPN_TAR), help="改版 VPN+Mihomo 离线包路径")
     parser.add_argument("--force-vpn-bundle", action="store_true", help="即使目标机已有 mihomo 二进制也强制重新解压离线包")
     parser.add_argument("--apply-power-defaults", action="store_true", help="强制覆盖写入 60%%/50%% 防鼓包与常在线 power.conf（新机无配置时会自动写入）")
+    parser.add_argument("--wizard", action="store_true", help="交互选择目标设备与导入方式")
     args = parser.parse_args()
+    if args.wizard:
+        args.host = input(f"目标 IP [{args.host}] ").strip() or args.host
+        args.user = input(f"SSH 用户名 [{args.user}] ").strip() or args.user
+        mode = input("安装方式 [1 干净安装 / 2 导入 VPN 与终端策略，默认 1] ").strip() or "1"
+        if mode not in ("1", "2"):
+            parser.error("安装方式必须为 1 或 2")
+        args.mode = "clean" if mode == "1" else "restore-backup"
+        if mode == "2":
+            args.backup = input("配置归档文件路径 ").strip().strip('"')
+            if not args.backup:
+                parser.error("请明确选择要导入的备份文件")
 
     password = ""
     if args.use_env_password:
+        import manage
         cfg = manage.load_env()
         password = cfg.get("SSH_PASSWORD") or cfg.get("SSH_KEY_PASS", "")
     if not password:
@@ -250,6 +272,20 @@ df -h /
                 "请先运行 `python standalone/fetch_offline_bundles.py` 下载离线底包后再试。"
             )
 
+        if need_vpn_tar:
+            expected = next(item for item in json.loads((HERE / "bundle-manifest.json").read_text(encoding="utf-8"))["bundles"]
+                            if item["name"] == PATCHED_VPN_TAR.name)
+            vpn_sha = hashlib.sha256(vpn_bundle_path.read_bytes()).hexdigest()
+            if vpn_sha != expected["sha256"]:
+                raise SystemExit("VPN 离线包与本项目锁定的版本不匹配，未写入设备")
+
+        write_power_conf = args.apply_power_defaults or (info.get("HAS_POWER_CONF") != "1")
+        stage_bytes, stage_manifest = build_stage_tar(
+            RUNTIME_DIR / "extra-vpn",
+            power_conf_override=write_power_conf,
+            personal_backup=personal_backup,
+        )
+        stage_sha = sha256_bytes(stage_bytes)
         if args.check:
             print(f"\n[CHECK OK] 目标设备兼容检查通过！需解压 VPN+Mihomo 二进制包: {'是' if need_vpn_tar else '否（已存在，仅同步最新脚本）'}")
             return
@@ -259,7 +295,6 @@ df -h /
             # Step A: Install patched VPN + Mihomo binary bundle if needed
             if need_vpn_tar:
                 print(f"[*] 正在上传改版 VPN+Mihomo 离线包 ({vpn_bundle_path.stat().st_size / 1048576:.2f} MB) ...")
-                vpn_sha = hashlib.sha256(vpn_bundle_path.read_bytes()).hexdigest()
                 sftp.put(str(vpn_bundle_path), "/tmp/u30air-patched-vpn.tar.gz")
                 install_vpn_cmd = f"""
 set -e
@@ -278,13 +313,6 @@ rm -f /tmp/u30air-patched-vpn.tar.gz
                 print("[OK] 改版 VPN + Mihomo 引擎解压就绪。")
 
             # Step B: Build & upload stage-2 customization archive
-            write_power_conf = args.apply_power_defaults or (info.get("HAS_POWER_CONF") != "1")
-            stage_bytes, stage_manifest = build_stage_tar(
-                RUNTIME_DIR / "extra-vpn",
-                power_conf_override=write_power_conf,
-                personal_backup=personal_backup,
-            )
-            stage_sha = sha256_bytes(stage_bytes)
             print(f"[*] 正在上传定制运行时与 WebUI 组件 ({len(stage_manifest)} 个文件, {len(stage_bytes)/1024:.1f} KB) ...")
             with sftp.file("/tmp/u30air-stage2.tar.gz", "wb") as rf:
                 rf.write(stage_bytes)
@@ -292,7 +320,7 @@ rm -f /tmp/u30air-patched-vpn.tar.gz
             sftp.close()
 
         # Step C: Atomically apply, link VPN, harden services, and verify WebUI :8080
-        apply_cmd = f"""
+        apply_cmd = fr"""
 set -e
 actual=$(sha256sum /tmp/u30air-stage2.tar.gz | awk '{{print $1}}')
 if [ "$actual" != "{stage_sha}" ]; then
@@ -341,12 +369,14 @@ rm -f /etc/systemd/system/timers.target.wants/mu300-update-notice.timer
 /opt/mu300/bin/mu300-update notice || true
 
 systemctl daemon-reload
+if systemctl is-active --quiet mu300-vpn-subscriptions.timer; then systemctl restart mu300-vpn-subscriptions.timer; fi
 systemctl restart systemd-journald 2>/dev/null || true
 systemctl enable mu300-atd4.service mu300-atd5.service mu300-sim-prepare.service mu300-sim-warmup.service 2>/dev/null || true
 if [ -x /opt/mu300/bin/mu300-sim-boot-prep ]; then /opt/mu300/bin/mu300-sim-boot-prep enable-live || true; fi
 systemctl enable u30air-webui.service mu300-power.service >/dev/null
 systemctl restart mu300-power.service
 systemctl restart u30air-webui.service
+systemctl try-restart mu300-vowifi.service
 
 if [ "{args.mode}" != "clean" ] && [ -f /etc/mu300/vpn.conf ]; then
     python3 -c "import sys; sys.path.insert(0, '/opt/u30air-webui'); import server; server.build_merged_vpn_config()" 2>/dev/null || true

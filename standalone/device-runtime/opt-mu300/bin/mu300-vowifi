@@ -12,6 +12,7 @@ import hmac
 import json
 import os
 import re
+import secrets
 import selectors
 import signal
 import socket
@@ -85,7 +86,19 @@ from vowifi.sms_store import (
     extract_otp_code,
     load_messages as _store_load_messages,
     touch_keepalive,
+    update_message as _store_update_message,
 )
+from vowifi.gemini_asr import (
+    DEFAULT_GEMINI_API_BASE,
+    DEFAULT_GEMINI_MODEL,
+    DEFAULT_TARGET_LANG,
+    normalize_api_base,
+    normalize_model,
+    redact_gemini_secret,
+    test_gemini_connection,
+    transcribe_audio_with_gemini,
+)
+from vowifi.voice_media import VOICEMAIL_DIR, resolve_recording_path
 from vowifi.transport import resolve_host_udp
 from vowifi.tun import VwifiTun
 
@@ -204,6 +217,18 @@ def default_config() -> dict:
         "subscribe_reg": True,
         "reject_calls": True,
         "reject_code": 486,
+        "call_mode": "reject",
+        "voice_max_duration": 35,
+        "voice_silence_hangup": 5,
+        "voice_auto_dtmf": "",
+        "voice_auto_dtmf_delay": 3,
+        "voice_whitelist": "",
+        "voice_auto_disarm": True,
+        "gemini_enabled": False,
+        "gemini_api_key": "",
+        "gemini_model": DEFAULT_GEMINI_MODEL,
+        "gemini_api_base": DEFAULT_GEMINI_API_BASE,
+        "gemini_target_lang": DEFAULT_TARGET_LANG,
         "push_sms": True,
         "push_calls": True,
         "socks5_host": "",
@@ -223,6 +248,10 @@ def load_config() -> dict:
             cfg["card_policies"] = dict(v) if isinstance(v, dict) else {}
         elif k in cfg:
             cfg[k] = v
+    if "call_mode" not in raw:
+        cfg["call_mode"] = "reject"
+        cfg["call_mode_migrated"] = "reject_calls" in raw
+    cfg["reject_calls"] = cfg["call_mode"] == "reject"
     return cfg
 
 
@@ -230,6 +259,9 @@ def sanitize_config(cfg: dict) -> dict:
     out = dict(cfg or {})
     pwd = str(out.pop("socks5_pass", "") or "")
     out["socks5_pass_set"] = bool(pwd)
+    gkey = str(out.pop("gemini_api_key", "") or "")
+    out["gemini_api_key_set"] = bool(gkey)
+    out["gemini_api_key_preview"] = (f"****{gkey[-4:]}" if len(gkey) >= 4 else "****") if gkey else ""
     raw_policies = out.get("card_policies") if isinstance(out.get("card_policies"), dict) else {}
     masked_policies = {}
     for iccid_k, pol in raw_policies.items():
@@ -239,7 +271,7 @@ def sanitize_config(cfg: dict) -> dict:
         disp_k = mask_iccid(norm_k) or "UNKNOWN"
         if disp_k in masked_policies and norm_k:
             disp_k = f"{disp_k}#{norm_k[-4:]}"
-        pol_clean = {pk: pv for pk, pv in pol.items() if pk != "socks5_pass"}
+        pol_clean = {pk: pv for pk, pv in pol.items() if pk not in ("socks5_pass", "gemini_api_key")}
         pol_clean["iccid_suffix"] = norm_k[-4:] if len(norm_k) >= 4 else norm_k
         masked_policies[disp_k] = pol_clean
     out["card_policies"] = masked_policies
@@ -417,9 +449,54 @@ def validate_and_save_config(patch: dict) -> dict:
                 raise ValueError(f"{int_k} 必须在 {lo}~{hi} 之间")
             cur[int_k] = val
 
-    for bk in ("force_natt", "subscribe_reg", "reject_calls", "push_sms", "push_calls", "auto_start_on_switch"):
+    for bk in ("force_natt", "subscribe_reg", "reject_calls", "push_sms", "push_calls", "auto_start_on_switch", "voice_auto_disarm", "gemini_enabled"):
         if bk in data:
             cur[bk] = bool(data[bk])
+
+    if "call_mode" in data:
+        cm = str(data["call_mode"] or "reject").strip().lower()
+        if cm not in ("reject", "otp_window", "auto_answer"):
+            raise ValueError("来电处理模式仅支持 reject / otp_window / auto_answer")
+        cur["call_mode"] = cm
+        cur["reject_calls"] = cm == "reject"
+    elif "reject_calls" in data:
+        # 旧版 false 也只会拒接，不能把它解释为用户授权录音。
+        cur["call_mode"] = "reject"
+        cur["reject_calls"] = True
+    cur.pop("call_mode_migrated", None)
+
+    for int_k, lo, hi in (("voice_max_duration", 10, 90), ("voice_silence_hangup", 0, 15), ("voice_auto_dtmf_delay", 1, 15)):
+        if int_k in data:
+            val = int(data[int_k])
+            if not (lo <= val <= hi):
+                raise ValueError(f"{int_k} 必须在 {lo}~{hi} 之间")
+            cur[int_k] = val
+
+    if "voice_auto_dtmf" in data:
+        dtmf_v = str(data["voice_auto_dtmf"] or "").strip().upper()
+        if dtmf_v and not re.fullmatch(r"[0-9*#A-D]{1,8}", dtmf_v):
+            raise ValueError("自动 DTMF 按键仅允许 0-9/*/#/A-D，最多 8 位")
+        cur["voice_auto_dtmf"] = dtmf_v
+
+    if "voice_whitelist" in data:
+        cur["voice_whitelist"] = str(data["voice_whitelist"] or "").strip()[:240]
+
+    if "gemini_api_base" in data:
+        cur["gemini_api_base"] = normalize_api_base(data["gemini_api_base"])
+
+    if "gemini_model" in data:
+        cur["gemini_model"] = normalize_model(data["gemini_model"])
+
+    if "gemini_target_lang" in data:
+        lang_v = str(data["gemini_target_lang"] or "").strip()[:40]
+        cur["gemini_target_lang"] = lang_v or DEFAULT_TARGET_LANG
+
+    if data.get("clear_gemini_api_key"):
+        cur["gemini_api_key"] = ""
+    elif "gemini_api_key" in data:
+        gk = str(data["gemini_api_key"] or "").strip()
+        if gk and "••••" not in gk and not gk.startswith("****"):
+            cur["gemini_api_key"] = gk[:256]
 
     if "socks5_user" in data:
         cur["socks5_user"] = str(data["socks5_user"] or "")[:128]
@@ -448,8 +525,8 @@ def append_message(record: dict):
     _store_append_message(record, path=MESSAGES_FILE, max_items=MAX_MESSAGES)
 
 
-def clear_messages():
-    _store_clear_messages(path=MESSAGES_FILE)
+def clear_messages(delete_audio=False):
+    return _store_clear_messages(path=MESSAGES_FILE, delete_audio=delete_audio, voicemail_dir=VOICEMAIL_DIR)
 
 
 def emit_push_event(ev: dict):
@@ -533,6 +610,7 @@ def get_status() -> dict:
     if not st or not _daemon_alive(st):
         st = {
             "state": "stopped",
+            "voice_otp_armed": False,
             "state_label": STATE_LABELS["stopped"],
             "engine": cfg.get("engine", "python"),
             "pid": 0,
@@ -555,13 +633,22 @@ def get_status() -> dict:
         }
     else:
         st["state_label"] = STATE_LABELS.get(st.get("state", ""), st.get("state", ""))
+        until_ts = float(st.get("voice_otp_until") or 0.0)
+        rem = max(0, int(round(until_ts - time.time()))) if until_ts > 0 else 0
+        st["voice_otp_remaining_sec"] = rem
+        st["voice_otp_armed"] = rem > 0
+    try:
+        message_count = len(load_messages(MAX_MESSAGES))
+    except (OSError, ValueError):
+        message_count = None
+        st["message_error"] = "消息历史无法读取，请先备份并检查文件"
     return {
         "ok": 1,
         "status": st,
         "config": sanitize_config(cfg),
         "presets": list_presets(),
         "env": env_readiness(),
-        "message_count": len(load_messages(MAX_MESSAGES)),
+        "message_count": message_count,
     }
 
 
@@ -622,6 +709,106 @@ def control_call(action: str, to: str = "", digits: str = "") -> dict:
     )
 
 
+def arm_voice_otp(seconds: int = 300) -> dict:
+    cfg = load_config()
+    if str(cfg.get("engine") or "python").strip().lower() == "ims-go":
+        return {"ok": 0, "error": "按需语音接听录音由 Python 轻量引擎提供，当前为 ims-go 模式"}
+    st = _load_json(STATUS_FILE, {})
+    if not st or not _daemon_alive(st):
+        return {"ok": 0, "error": "VoWiFi 守护进程尚未运行，请先启动 VoWiFi 隧道"}
+    sec = max(30, min(1800, int(seconds or 300)))
+    return send_ctl_command({"cmd": "arm_voice_otp", "seconds": sec}, timeout=8.0)
+
+
+def disarm_voice_otp() -> dict:
+    st = _load_json(STATUS_FILE, {})
+    if not st or not _daemon_alive(st):
+        return {"ok": 1, "voice_otp_until": 0, "remaining_sec": 0, "msg": "守护进程未运行，接听窗口已处于关闭状态"}
+    return send_ctl_command({"cmd": "disarm_voice_otp"}, timeout=8.0)
+
+
+def test_gemini_config(override: dict = None) -> dict:
+    cfg = load_config()
+    ov = dict(override or {})
+    api_key = str(ov.get("gemini_api_key") or "").strip()
+    if not api_key or "••••" in api_key or api_key.startswith("****"):
+        api_key = "" if ov.get("clear_gemini_api_key") else str(cfg.get("gemini_api_key") or "")
+    model = str(ov.get("gemini_model") or cfg.get("gemini_model") or DEFAULT_GEMINI_MODEL)
+    api_base = str(ov.get("gemini_api_base") or cfg.get("gemini_api_base") or DEFAULT_GEMINI_API_BASE)
+    return test_gemini_connection(api_key, model=model, api_base=api_base, timeout=15.0)
+
+
+_ASR_LOCK = threading.Lock()
+_ASR_RUNNING = set()
+
+
+def retranscribe_voice_message(msg_id: str, target_lang: str = "", voicemail_dir: str = VOICEMAIL_DIR) -> dict:
+    mid = str(msg_id or "").strip()
+    if not mid:
+        return {"ok": 0, "error": "缺少语音消息 ID"}
+    cfg = load_config()
+    api_key = str(cfg.get("gemini_api_key") or "").strip()
+    if not api_key:
+        return {"ok": 0, "error": "尚未保存 Gemini API Key，请先配置并保存"}
+    msgs = load_messages(MAX_MESSAGES)
+    target_rec = next((m for m in msgs if isinstance(m, dict) and str(m.get("id") or "") == mid), None)
+    if not target_rec:
+        return {"ok": 0, "error": "未找到对应的语音消息记录"}
+    audio_id = str(target_rec.get("audio_id") or "").strip()
+    if not audio_id:
+        return {"ok": 0, "error": "该记录没有关联的可识别录音文件"}
+    with _ASR_LOCK:
+        if audio_id in _ASR_RUNNING or any(
+            m.get("audio_id") == audio_id and m.get("voice_status") == "transcribing"
+            and time.time() - float(m.get("asr_started_at") or 0) < 90 for m in msgs
+        ):
+            return {"ok": 0, "pending": True, "error": "录音正在识别中，请等待并刷新消息"}
+        _ASR_RUNNING.add(audio_id)
+    try:
+        return _transcribe_record(mid, target_rec, cfg, api_key, audio_id, target_lang, voicemail_dir)
+    finally:
+        with _ASR_LOCK:
+            _ASR_RUNNING.discard(audio_id)
+
+
+def _transcribe_record(mid, target_rec, cfg, api_key, audio_id, target_lang, voicemail_dir):
+    audio_path, mime = resolve_recording_path(audio_id, voicemail_dir=voicemail_dir)
+    if not audio_path:
+        return {"ok": 0, "error": "内存录音文件已过期或不存在（设备重启或超出环形缓存上限）"}
+
+    lang = str(target_lang or cfg.get("gemini_target_lang") or DEFAULT_TARGET_LANG).strip() or DEFAULT_TARGET_LANG
+    asr = transcribe_audio_with_gemini(
+        audio_path,
+        api_key,
+        model=str(cfg.get("gemini_model") or DEFAULT_GEMINI_MODEL),
+        target_lang=lang,
+        api_base=str(cfg.get("gemini_api_base") or DEFAULT_GEMINI_API_BASE),
+        mime_type=mime,
+        timeout=45.0,
+    )
+    dur = target_rec.get("duration_sec") or 0
+    codec = target_rec.get("codec") or ""
+    if asr.get("ok"):
+        summary_line = asr.get("translation") or asr.get("summary") or asr.get("transcript") or "已完成语音识别"
+        otp = str(asr.get("otp_code") or "")
+        patch = {
+            "transcript": asr.get("transcript") or "",
+            "translation": asr.get("translation") or "",
+            "target_lang": lang,
+            "otp_code": otp,
+            "voice_status": "transcribed",
+            "error": "",
+            "text": f"VoWiFi 语音识别 ({dur}s · {codec}): {summary_line}",
+        }
+        updated = _store_update_message(mid, patch, path=MESSAGES_FILE)
+        if not updated:
+            return {"ok": 0, "error": "该记录已删除，未保存转写结果"}
+        return {"ok": 1, "message": updated, "asr": asr, "msg": "已完成重新识别与翻译"}
+    err_txt = redact_gemini_secret(asr.get("error") or "Gemini 识别失败", api_key)
+    _store_update_message(mid, {"voice_status": "asr_failed", "error": err_txt}, path=MESSAGES_FILE)
+    return {"ok": 0, "error": err_txt, "asr": asr}
+
+
 def _masked_peer(value: str) -> str:
     peer = str(value or "").strip()
     if not peer:
@@ -667,6 +854,9 @@ class VowifiDaemon:
         self._ctl_sem = threading.BoundedSemaphore(4)
         self._rereg_lock = threading.Lock()
         self._rereg_in_progress = False
+        self.voice_otp_until = 0.0
+        self.voice_call_active = False
+        self._recording_calls = set()
 
     def log(self, msg: str, level: str = "info"):
         line = f"[{time.strftime('%H:%M:%S')}] {msg}"
@@ -685,6 +875,9 @@ class VowifiDaemon:
                 err_snap = self.last_error
                 info_snap = dict(self.active_info)
                 events_snap = list(self.events)
+                until_snap = float(self.voice_otp_until or 0.0)
+                voice_active_snap = bool(self.voice_call_active)
+            rem_sec = max(0, int(round(until_snap - time.time()))) if until_snap > 0 else 0
             payload = {
                 "state": state_snap,
                 "state_label": STATE_LABELS.get(state_snap, state_snap),
@@ -694,6 +887,10 @@ class VowifiDaemon:
                 "slot": cfg["slot"],
                 "preset": cfg["preset"],
                 **info_snap,
+                "voice_otp_until": until_snap,
+                "voice_otp_armed": rem_sec > 0,
+                "voice_otp_remaining_sec": rem_sec,
+                "voice_call_active": voice_active_snap,
                 "last_error": err_snap,
                 "events": events_snap,
             }
@@ -788,6 +985,25 @@ class VowifiDaemon:
             elif cmd == "reregister":
                 self.reregister_evt.set()
                 resp = {"ok": 1, "msg": "已触发重连/重新注册"}
+            elif cmd == "arm_voice_otp":
+                sec = max(30, min(1800, int(req.get("seconds") or 300)))
+                with self._lock:
+                    self.voice_otp_until = time.time() + sec
+                    until_val = self.voice_otp_until
+                self.log(f"已开启语音验证码临时接听窗口 ({sec}s)")
+                self.write_status()
+                resp = {
+                    "ok": 1,
+                    "voice_otp_until": until_val,
+                    "remaining_sec": sec,
+                    "msg": f"已开启 {sec // 60} 分钟语音验证码接听窗口",
+                }
+            elif cmd == "disarm_voice_otp":
+                with self._lock:
+                    self.voice_otp_until = 0.0
+                self.log("已手动关闭语音验证码临时接听窗口")
+                self.write_status()
+                resp = {"ok": 1, "voice_otp_until": 0.0, "remaining_sec": 0, "msg": "已关闭语音接听窗口"}
             elif cmd == "send_sms":
                 to_num = str(req.get("to") or "").strip()
                 text = str(req.get("text") or "").strip()
@@ -956,6 +1172,15 @@ class VowifiDaemon:
     def _on_inbound_call(self, call_info: dict):
         cfg = load_config()
         caller = str(call_info.get("caller") or "未知来电")
+        code = call_info.get("code", 486)
+        sdp_codecs = str(call_info.get("sdp_codecs") or "")
+        reason = str(call_info.get("reason") or "rejected")
+        if reason == "remote_cancel":
+            action_txt = "对方已取消呼入 (487)"
+        elif reason == "unsupported_sdp":
+            action_txt = f"来电编码不匹配已回绝 ({code}: {sdp_codecs})"
+        else:
+            action_txt = f"VoWiFi 来电已按策略回绝 ({code})"
         rec = {
             "id": f"call-{int(time.time() * 1000)}",
             "direction": "inbound",
@@ -966,21 +1191,227 @@ class VowifiDaemon:
             "unread": True,
             "delivery_status": "delivered",
             "peer": caller,
-            "text": f"VoWiFi 来电已按策略回绝 ({call_info.get('code', 486)})",
+            "text": action_txt,
             "otp_code": "",
+            "sdp_codecs": sdp_codecs,
+            "voice_status": reason,
             "time": call_info.get("time") or time.strftime("%Y-%m-%d %H:%M:%S"),
         }
         append_message(rec)
-        self.log(f"收到 VoWiFi 来电 {_masked_peer(caller)}，已返回 {call_info.get('code', 486)} 拒接")
+        self.log(f"收到 VoWiFi 来电 {_masked_peer(caller)}，已返回 {code} ({reason})")
         if cfg.get("push_calls", True):
             emit_push_event({
                 "category": "call",
                 "title": f"[SIM {cfg['slot']} VoWiFi 来电提醒] {caller}",
-                "body": f"来电号码: {caller}\n处理状态: 已自动拒接 ({call_info.get('code', 486)})\n时间: {rec['time']}",
+                "body": f"来电号码: {caller}\n处理状态: {action_txt}\n时间: {rec['time']}",
                 "otp_code": "",
                 "slot": cfg["slot"],
                 "caller": caller,
             })
+
+    def _decide_inbound_call(self, invite_info: dict) -> dict:
+        cfg = load_config()
+        caller = str((invite_info or {}).get("caller") or "").strip()
+        caller_digits = re.sub(r"\D", "", caller)
+        wl_raw = str(cfg.get("voice_whitelist") or "").strip()
+        whitelist = [w.strip() for w in re.split(r"[,;\s]+", wl_raw) if w.strip()]
+        if whitelist:
+            matched_wl = False
+            for w in whitelist:
+                wd = re.sub(r"\D", "", w)
+                if (w.lower() in caller.lower()) or (wd and wd in caller_digits):
+                    matched_wl = True
+                    break
+            if not matched_wl:
+                return {
+                    "action": "reject",
+                    "reject_code": int(cfg.get("reject_code") or 486),
+                    "reason": "whitelist_miss",
+                }
+
+        with self._lock:
+            armed = time.time() < float(self.voice_otp_until or 0.0)
+        cm = str(cfg.get("call_mode") or "reject").strip().lower()
+        should_answer = armed or (cm == "auto_answer")
+        if not should_answer:
+            return {
+                "action": "reject",
+                "reject_code": int(cfg.get("reject_code") or 486),
+                "reason": "policy_reject",
+            }
+        return {
+            "action": "answer",
+            "max_duration": int(cfg.get("voice_max_duration") or 35),
+            "silence_hangup": int(cfg.get("voice_silence_hangup") or 0),
+            "auto_dtmf": str(cfg.get("voice_auto_dtmf") or ""),
+            "auto_dtmf_delay": int(cfg.get("voice_auto_dtmf_delay") or 3),
+            "voicemail_dir": VOICEMAIL_DIR,
+        }
+
+    def _on_voice_active(self, call_id, active):
+        with self._lock:
+            if active:
+                self._recording_calls.add(call_id)
+            else:
+                self._recording_calls.discard(call_id)
+            self.voice_call_active = bool(self._recording_calls)
+        self.write_status()
+
+    def _on_voice_recorded(self, rec_info: dict):
+        cfg = load_config()
+        disarm_needed = False
+        with self._lock:
+            if self.voice_otp_until > 0 and cfg.get("voice_auto_disarm", True):
+                self.voice_otp_until = 0.0
+                disarm_needed = True
+        self.write_status()
+        if disarm_needed:
+            self.log("已完成一次语音接听，临时接听窗口已自动关闭")
+
+        caller = str(rec_info.get("caller") or "未知来电")
+        audio_ok = bool(rec_info.get("ok")) and bool(rec_info.get("path"))
+        audio_id = str(rec_info.get("audio_id") or "")
+        audio_path = str(rec_info.get("path") or "")
+        mime_type = str(rec_info.get("mime_type") or "")
+        codec = str(rec_info.get("codec") or "")
+        dur = rec_info.get("duration_sec") or 0.0
+        end_reason = str(rec_info.get("end_reason") or "completed")
+        sdp_codecs = str(rec_info.get("sdp_codecs") or "")
+        now_str = rec_info.get("time") or time.strftime("%Y-%m-%d %H:%M:%S")
+        msg_id = f"voice-{int(time.time() * 1000)}-{secrets.token_hex(2)}"
+
+        api_key = str(cfg.get("gemini_api_key") or "").strip()
+        use_gemini = bool(audio_ok and cfg.get("gemini_enabled") and api_key)
+        target_lang = str(cfg.get("gemini_target_lang") or DEFAULT_TARGET_LANG)
+
+        if audio_ok:
+            init_status = "transcribing" if use_gemini else "recorded"
+            init_text = (
+                f"VoWiFi 语音已接听录音 ({dur}s · {codec})，正在调用 Gemini 识别与翻译..."
+                if use_gemini
+                else f"VoWiFi 语音已接听录音 ({dur}s · {codec})"
+            )
+        else:
+            init_status = "no_audio"
+            init_text = f"VoWiFi 语音已接听但未收到有效音频 ({rec_info.get('error') or end_reason})"
+
+        rec = {
+            "id": msg_id,
+            "direction": "inbound",
+            "kind": "call",
+            "slot": cfg["slot"],
+            "iccid_masked": self.active_info.get("iccid_masked", ""),
+            "channel": "vowifi",
+            "unread": True,
+            "delivery_status": "delivered",
+            "peer": caller,
+            "text": init_text,
+            "otp_code": "",
+            "audio_id": audio_id,
+            "duration_sec": dur,
+            "codec": codec,
+            "transcript": "",
+            "translation": "",
+            "target_lang": target_lang if use_gemini else "",
+            "voice_status": init_status,
+            "asr_started_at": time.time() if use_gemini else 0,
+            "sdp_codecs": sdp_codecs,
+            "end_reason": end_reason,
+            "error": "" if audio_ok else str(rec_info.get("error") or ""),
+            "time": now_str,
+        }
+        append_message(rec)
+        self.log(
+            f"VoWiFi 语音来电处理结束: {_masked_peer(caller)}, codec={codec or '-'}, "
+            f"dur={dur}s, pkts={rec_info.get('rtp_packets', 0)}, reason={end_reason}"
+        )
+
+        if not use_gemini:
+            if cfg.get("push_calls", True):
+                emit_push_event({
+                    "category": "call",
+                    "voice_msg_id": msg_id,
+                    "title": f"[SIM {cfg['slot']} VoWiFi 语音录音] {caller}",
+                    "body": f"来电号码: {caller}\n录音状态: {init_text}\n编码/时长: {codec} / {dur}s\n时间: {now_str}",
+                    "otp_code": "",
+                    "slot": cfg["slot"],
+                    "caller": caller,
+                })
+            return
+
+        def _asr_worker():
+            model = str(cfg.get("gemini_model") or DEFAULT_GEMINI_MODEL)
+            api_base = str(cfg.get("gemini_api_base") or DEFAULT_GEMINI_API_BASE)
+            asr = transcribe_audio_with_gemini(
+                audio_path,
+                api_key,
+                model=model,
+                target_lang=target_lang,
+                api_base=api_base,
+                mime_type=mime_type,
+                timeout=45.0,
+            )
+            if asr.get("ok"):
+                otp = str(asr.get("otp_code") or "")
+                transcript = str(asr.get("transcript") or "")
+                translation = str(asr.get("translation") or "")
+                summary = translation or asr.get("summary") or transcript or "已完成语音识别"
+                patch = {
+                    "transcript": transcript,
+                    "translation": translation,
+                    "target_lang": target_lang,
+                    "otp_code": otp,
+                    "voice_status": "transcribed",
+                    "error": "",
+                    "text": f"VoWiFi 语音识别 ({dur}s · {codec}): {summary}",
+                }
+                if not _store_update_message(msg_id, patch, path=MESSAGES_FILE):
+                    return  # 清空记录后不得再生成通知。
+                self.log(f"Gemini 语音识别完成: {_masked_peer(caller)} ({dur}s{' · 已提取验证码' if otp else ''})")
+                if cfg.get("push_calls", True) and load_config().get("push_calls", True):
+                    title = (
+                        f"[SIM {cfg['slot']} 语音验证码 {otp}] {caller}"
+                        if otp
+                        else f"[SIM {cfg['slot']} VoWiFi 语音译文] {caller}"
+                    )
+                    lines = [f"来电号码: {caller}", f"通道: VoWiFi 语音 ({codec} / {dur}s)"]
+                    if otp:
+                        lines.append(f"验证码: {otp}")
+                    if translation:
+                        lines.append(f"译文 ({target_lang}): {translation}")
+                    if transcript:
+                        lines.append(f"原文: {transcript}")
+                    lines.append(f"时间: {now_str}")
+                    emit_push_event({
+                        "category": "call",
+                        "voice_msg_id": msg_id,
+                        "title": title,
+                        "body": "\n".join(lines),
+                        "otp_code": otp,
+                        "slot": cfg["slot"],
+                        "caller": caller,
+                    })
+            else:
+                err_txt = redact_gemini_secret(asr.get("error") or "Gemini 识别失败", api_key)
+                if not _store_update_message(
+                    msg_id,
+                    {"voice_status": "asr_failed", "error": err_txt, "text": f"VoWiFi 语音已录音 ({dur}s · {codec})，Gemini 识别失败: {err_txt}"},
+                    path=MESSAGES_FILE,
+                ):
+                    return
+                self.log(f"Gemini 语音识别失败 ({_masked_peer(caller)}): {err_txt}", level="warn")
+                if cfg.get("push_calls", True) and load_config().get("push_calls", True):
+                    emit_push_event({
+                        "category": "call",
+                        "voice_msg_id": msg_id,
+                        "title": f"[SIM {cfg['slot']} 语音已录音(识别失败)] {caller}",
+                        "body": f"来电号码: {caller}\n时长: {dur}s ({codec})\n失败原因: {err_txt}\n时间: {now_str}",
+                        "otp_code": "",
+                        "slot": cfg["slot"],
+                        "caller": caller,
+                    })
+
+        threading.Thread(target=_asr_worker, name="vowifi-gemini-asr", daemon=True).start()
 
     def _on_gm_ipsec(self, info: dict):
         self.gm_sa = GmEspSa(
@@ -1386,6 +1817,9 @@ class VowifiDaemon:
                                 auth_cb=_auth_cb,
                                 on_sms=self._on_inbound_sms,
                                 on_call=self._on_inbound_call,
+                                call_policy_cb=self._decide_inbound_call,
+                                on_voice_recorded=self._on_voice_recorded,
+                                on_voice_active=self._on_voice_active,
                                 on_gm_ipsec=self._on_gm_ipsec,
                                 on_log=self.log,
                                 imei=imei,
@@ -1612,7 +2046,7 @@ def _print_redacted(result):
         r"""(?:\s*(?:是|为|is\b))?[\s:：=【\['"]*)[a-z0-9]{4,}""", re.I)
 
     def redact(value, key="", free_text=False):
-        if key in ("text", "otp_code", "imsi", "impi", "impu", "nai", "ki", "ck", "ik", "res", "msk"):
+        if key in ("text", "otp_code", "transcript", "translation", "gemini_api_key", "socks5_pass", "imsi", "impi", "impu", "nai", "ki", "ck", "ik", "res", "msk"):
             return "****" if value else ""
         if key in ("msisdn", "peer", "caller", "sender", "from", "to", "recipient", "smsc"):
             return _masked_peer(value)
@@ -1680,6 +2114,11 @@ def main():
     p_call.add_argument("--action", required=True, choices=["dial", "answer", "reject", "hangup", "dtmf"])
     p_call.add_argument("--to", default="")
     p_call.add_argument("--digits", default="")
+
+    p_varm = sub.add_parser("voice-arm", help="开启临时语音验证码接听录音窗口")
+    p_varm.add_argument("--seconds", type=int, default=300)
+    sub.add_parser("voice-disarm", help="关闭临时语音验证码接听录音窗口")
+    sub.add_parser("gemini-test", help="测试当前配置的 Gemini API 连通性")
 
     args = parser.parse_args()
 
@@ -1761,6 +2200,15 @@ def main():
         return
     if args.cmd == "call":
         _print_redacted(control_call(args.action, to=args.to, digits=args.digits))
+        return
+    if args.cmd == "voice-arm":
+        _print_redacted(arm_voice_otp(args.seconds))
+        return
+    if args.cmd == "voice-disarm":
+        _print_redacted(disarm_voice_otp())
+        return
+    if args.cmd == "gemini-test":
+        print(json.dumps(test_gemini_config(), ensure_ascii=False))
         return
     if args.cmd == "daemon":
         if load_config().get("engine") == "ims-go":

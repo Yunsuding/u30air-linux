@@ -50,12 +50,7 @@ def get_battery_info(force=False):
     raw_pconf = read("/etc/mu300/power.conf")
     if raw_pconf is not None:
         # 零子进程高速读取路径 (实机 <0.4ms，避免频繁 fork mu300-api / sh)
-        parsed_conf = {"CHARGE_TO": 100, "SAVER_BELOW": 20, "RESUME_AT": 0, "FULL_ONCE": 0, "CHARGE_PAUSE": 0}
-        for line in raw_pconf.splitlines():
-            line = line.strip()
-            if "=" in line and not line.startswith("#"):
-                k, v = line.split("=", 1)
-                parsed_conf[k.strip()] = v.strip()
+        parsed_conf = _parse_power_conf(raw_pconf)
         policy = {
             "ok": 1,
             "supply": "plugged" if plugged else ("battery" if plugged is False else None),
@@ -93,7 +88,7 @@ def get_battery_info(force=False):
     match = re.search(r"^Reg\[01\] = 0x([0-9a-fA-F]{2})$", primary, re.M)
     m_r00 = re.search(r"^Reg\[00\] = 0x([0-9a-fA-F]{2})$", primary, re.M)
     m_r02 = re.search(r"^Reg\[02\] = 0x([0-9a-fA-F]{2})$", primary, re.M)
-    hiz_active = False
+    hiz_active = None
     if m_r00:
         r00_val = int(m_r00[1], 16)
         hiz_active = bool(r00_val & 0x80)
@@ -197,11 +192,14 @@ def get_battery_info(force=False):
     if "get_thermal_details" in globals():
         thm = get_thermal_details(bat_temp_override=res["temperature_c"])
         res["thermal"] = thm
-        res["temp_c"] = res["temperature_c"] if res["temperature_c"] is not None else thm.get("battery", 35.0)
+        res["temp_c"] = res["temperature_c"] if res["temperature_c"] is not None else thm.get("battery")
     if cache is not None:
         cache["time"] = now
         cache["data"] = res
     return res
+
+_THERMAL_LAST_VALID = {}
+
 
 def get_thermal_details(bat_temp_override=None):
     """读取 U30 Air (Unisoc T760) 全机多路硬件温度传感器 (纯 sysfs 内存读取，<1ms)"""
@@ -235,35 +233,40 @@ def get_thermal_details(bat_temp_override=None):
     if bat_temp_override is not None:
         bat_c = bat_temp_override
     else:
-        bat_c = 35.0
+        bat_c = None
         for bp in ["/sys/class/power_supply/battery/temp", "/sys/class/power_supply/sc27xx-fgu/temp"]:
             if os.path.exists(bp):
                 try:
                     with open(bp, "r") as f:
                         rv = int(f.read().strip())
-                        if rv > 0:
-                            bat_c = round(rv / 10.0, 1) if rv > 150 else float(rv)
+                        if -400 <= rv <= 1000:
+                            bat_c = round(rv / 10.0, 1)
                             break
                 except Exception:
                     pass
 
-    def _pick_max(keys, fallback=None):
-        vals = [raw_zones[k] for k in keys if k in raw_zones]
-        return round(max(vals), 1) if vals else fallback
+    sources = {"battery": "power_supply" if bat_c is not None else None}
 
-    soc_c = _pick_max(["soc-thmzone", "big7mid4-thmzone"], 45.0)
-    cpu_big_c = _pick_max(["big7-thmzone", "mid6-thmzone", "mid5-thmzone", "mid4-thmzone", "apcpu1-thmzone"], soc_c)
-    cpu_lit_c = _pick_max(["lit0-thmzone", "lit1-thmzone", "lit2-thmzone", "lit3-thmzone", "apcpu0-thmzone"], soc_c)
-    modem_c = _pick_max(["nr-thmzone", "nr0-thmzone", "nr1-thmzone", "lte-thmzone"], soc_c)
-    pa_c = _pick_max(["pa-thmzone"], modem_c)
-    chg_c = _pick_max(["chg-thmzone"], soc_c)
-    board_c = _pick_max(["board-thmzone"], soc_c)
-    gpu_c = _pick_max(["gpu-thmzone", "mm-thmzone"], cpu_lit_c)
+    def _pick_max(name, keys):
+        key = max((k for k in keys if k in raw_zones), key=raw_zones.get, default=None)
+        sources[name] = key
+        return raw_zones.get(key)
+
+    soc_c = _pick_max("soc", ["soc-thmzone", "big7mid4-thmzone"])
+    cpu_big_c = _pick_max("cpu_big", ["big7-thmzone", "mid6-thmzone", "mid5-thmzone", "mid4-thmzone", "apcpu1-thmzone"])
+    cpu_lit_c = _pick_max("cpu_lit", ["lit0-thmzone", "lit1-thmzone", "lit2-thmzone", "lit3-thmzone", "apcpu0-thmzone"])
+    modem_c = _pick_max("modem", ["nr-thmzone", "nr0-thmzone", "nr1-thmzone", "lte-thmzone"])
+    pa_c = _pick_max("pa", ["pa-thmzone"])
+    chg_c = _pick_max("charger", ["chg-thmzone"])
+    board_c = _pick_max("board", ["board-thmzone"])
+    gpu_c = _pick_max("gpu", ["gpu-thmzone", "mm-thmzone"])
 
     all_main = [x for x in [soc_c, cpu_big_c, cpu_lit_c, modem_c, pa_c, chg_c, board_c] if x is not None]
-    max_c = round(max(all_main), 1) if all_main else 45.0
+    max_c = round(max(all_main), 1) if all_main else None
 
-    if max_c < 43.0:
+    if max_c is None:
+        level, level_text = "unknown", "未知"
+    elif max_c < 43.0:
         level, level_text = "cool", "清凉"
     elif max_c < 55.0:
         level, level_text = "normal", "良好"
@@ -283,7 +286,15 @@ def get_thermal_details(bat_temp_override=None):
         {"id": "board", "name": "主板环境温度", "sub": "PCB Board Sensor", "temp": board_c},
     ]
 
+    sampled_at = time.time()
+    for sensor in sensors:
+        name = sensor["id"]
+        sensor["source"] = sources[name]
+        if sensor["temp"] is not None:
+            _THERMAL_LAST_VALID[name] = sampled_at
+        sensor["last_valid_at"] = _THERMAL_LAST_VALID.get(name)
     return {
+        "sampled_at": sampled_at,
         "soc": soc_c,
         "cpu_big": cpu_big_c,
         "cpu_lit": cpu_lit_c,
@@ -365,15 +376,14 @@ def load_log_policy():
     return policy
 
 def save_log_policy(policy):
-    try:
-        current = load_log_policy()
-        settings = {key: value for key, value in policy.items() if key not in DEFAULT_LOG_CLEAN_STATS}
-        for key in DEFAULT_LOG_CLEAN_STATS:
-            current.pop(key, None)
-        if settings != current:
-            _atomic_write_text(LOG_POLICY_FILE, json.dumps(settings, ensure_ascii=False, indent=2), mode=0o644)
-    except Exception:
-        pass
+    current = load_log_policy()
+    settings = {key: value for key, value in policy.items() if key not in DEFAULT_LOG_CLEAN_STATS}
+    for key in DEFAULT_LOG_CLEAN_STATS:
+        current.pop(key, None)
+    if settings != current:
+        _atomic_write_text(LOG_POLICY_FILE, json.dumps(settings, ensure_ascii=False, indent=2), mode=0o644)
+    return True
+
 
 def _dir_or_file_size_bytes(path):
     """快速统计文件或目录真实磁盘占用字节数 (优先 st_blocks*512 识别 journal 稀疏文件，零子进程开销)"""
@@ -443,25 +453,38 @@ def apply_journald_policy(max_journal_mb=8, retention_days=3):
             f"SystemMaxFileSize={file_max}M\n"
             f"MaxRetentionSec={int(retention_days)}day\n"
         )
+        if os.path.isfile(conf_file):
+            with open(conf_file, encoding="utf-8") as f:
+                if f.read() == content:
+                    return True
         _atomic_write_text(conf_file, content, mode=0o644)
-        subprocess.run(["systemctl", "kill", "--kill-who=main", "--signal=SIGUSR2", "systemd-journald.service"], capture_output=True, timeout=5)
+        return subprocess.run(["systemctl", "restart", "systemd-journald.service"], capture_output=True, timeout=5).returncode == 0
     except Exception as e:
         print(f"[Journald Policy Error] {e}")
+        return False
 
 def apply_mihomo_log_level(level="warning"):
     """设置 Mihomo 日志级别 (默认 warning)，避免海量 [TCP] dial 刷屏 journald 与磨损 eMMC"""
     if level not in ("silent", "error", "warning", "info", "debug"):
         level = "warning"
-    candidates = ["/run/mu300-vpn/mihomo.yaml"]
-    prof_dir = "/etc/mu300/vpn/profiles"
+    with _vpn_config_file_lock():
+        return _apply_mihomo_logs_locked(level)
+
+
+def _apply_mihomo_logs_locked(level):
+    applied = True
+    candidates = [MIHOMO_RUNTIME_YAML]
+    prof_dir = os.path.join(VPN_BASE_DIR, "profiles")
     if os.path.exists(prof_dir):
         try:
             for d in os.listdir(prof_dir):
+                if os.path.exists(os.path.join(VPN_BASE_DIR, "subscriptions", d, "url")):
+                    continue  # 原始订阅内容用于更新比对，日志策略只应用于运行配置。
                 p = os.path.join(prof_dir, d, "config.yaml")
                 if os.path.exists(p):
                     candidates.append(p)
         except Exception:
-            pass
+            applied = False
     for yp in candidates:
         if not os.path.exists(yp):
             continue
@@ -475,7 +498,9 @@ def apply_mihomo_log_level(level="warning"):
             if new_txt != txt:
                 _write_text_safe(yp, new_txt)
         except Exception:
-            pass
+            applied = False
+    return applied
+
 
 def run_log_cleanup(target="all", force_truncate=False):
     """
@@ -613,58 +638,17 @@ def start_log_guardian():
             apply_journald_policy(pol.get("max_journal_mb", 8), pol.get("retention_days", 3))
             apply_mihomo_log_level(pol.get("mihomo_log_level", "warning"))
             sync_dhcp_hosts()
-            raw_ov = load_vpn_overlay()
-            ov = raw_ov if raw_ov.get("enabled") else {}
-            merged_cfg = f"{VPN_BASE_DIR}/profiles/mihomo/config.yaml"
-            if ov:
-                need_merge = True
-                if os.path.exists(merged_cfg):
-                    with open(merged_cfg, "r", encoding="utf-8", errors="ignore") as f:
-                        c_txt = f.read()
-                    if (
-                        not _merged_config_needs_overlay_sync(merged_cfg, content=c_txt)
-                        and "8080-8880" not in c_txt
-                        and "PROCESS-NAME,tailscaled,DIRECT" in c_txt
-                        and "checkip.amazonaws.com" in c_txt
-                    ):
-                        need_merge = False
-                    elif "PROCESS-NAME,tailscaled,DIRECT" not in c_txt:
-                        def_grp = str(ov.get("default_group") or "").strip()
-                        dead_kws = [str(k) for k in (ov.get("legacy_dead_keywords") or []) if str(k)]
-                        sel_p = f"{VPN_BASE_DIR}/profiles/mihomo/panel-selection.json"
-                        if def_grp and dead_kws and os.path.exists(sel_p):
-                            try:
-                                with open(sel_p, "r", encoding="utf-8") as sf:
-                                    s_data = json.load(sf)
-                                s_cur = str(s_data.get(def_grp, ""))
-                                if any(k in s_cur for k in dead_kws):
-                                    s_data.pop(def_grp, None)
-                                    with _vpn_config_file_lock():
-                                        _write_text_safe(sel_p, json.dumps(s_data, ensure_ascii=False, indent=2))
-                            except Exception:
-                                pass
-                if need_merge and (_has_any_overlay_profile() or discover_vpn_sources()):
-                    build_merged_vpn_config(apply_live=True)
-            elif discover_vpn_sources():
-                need_merge = True
-                if os.path.exists(merged_cfg):
-                    with open(merged_cfg, "r", encoding="utf-8", errors="ignore") as f:
-                        c_txt = f.read()
-                    if "8080-8880" not in c_txt and "checkip.amazonaws.com" in c_txt:
-                        need_merge = False
-                if need_merge:
-                    build_merged_vpn_config(apply_live=True)
             if pol.get("auto_clean", True):
                 run_log_cleanup(target="all", force_truncate=False)
         except Exception as e:
             print(f"[Guardian Init] {e}")
 
         while True:
-            time.sleep(900)  # 每 15 分钟巡检一次
             try:
                 maybe_auto_refresh_subscriptions()
             except Exception as e:
                 print(f"[VPN AutoRefresh] {e}")
+            time.sleep(900)
             try:
                 pol = load_log_policy()
                 if not pol.get("auto_clean", True):
@@ -749,7 +733,7 @@ def _write_sysfs_quiet(path, val):
 
 
 def apply_perf_tuning(conf=None):
-    """在 Linux 实机上无损应用多核网卡软中断 RPS/RFS 均衡 (CPU 1-3)、vm.swappiness 与可选主动式 CPU Eco 温控"""
+    """恢复 RPS/RFS 和 swappiness，CPU 档位由原生服务管理。"""
     cfg = conf if isinstance(conf, dict) else load_perf_conf()
     if not sys.platform.startswith("linux"):
         return cfg
@@ -784,51 +768,64 @@ def apply_perf_tuning(conf=None):
         except Exception:
             pass
 
-    if cfg.get("cpu_eco_active"):
-        _write_sysfs_quiet("/sys/devices/system/cpu/cpufreq/policy4/scaling_max_freq", 1500000)
-        _write_sysfs_quiet("/sys/devices/system/cpu/cpu7/online", 0)
     return cfg
+
+
+def _read_cpu_limits():
+    def number(path):
+        try:
+            with open("/sys/devices/system/cpu/" + path, encoding="utf-8") as f:
+                return int(f.read().strip())
+        except (OSError, ValueError):
+            return None
+    online = number("cpu7/online")
+    max_khz = number("cpufreq/policy4/scaling_max_freq")
+    hardware = number("cpufreq/policy4/cpuinfo_max_freq")
+    return (bool(online) if online in (0, 1) else None, max_khz, hardware)
 
 
 def set_cpu_eco_live(enable):
-    """立即切换主动式 CPU Eco 低温省电档 (下线 CPU7 超大核 + A76 限频 1.5GHz) 或恢复 8 核满血均衡"""
+    """记录请求档位；只有命令、sysfs 和独立回读一致才标记成功。"""
     eco = bool(enable)
     cfg = load_perf_conf()
     cfg["cpu_eco_active"] = eco
-    save_perf_conf(cfg)
-
-    power_bin = "/opt/mu300/bin/mu300-power"
-    cpu_bin = "/opt/mu300/bin/mu300-cpu"
-    if sys.platform.startswith("linux"):
-        if os.path.exists(power_bin):
-            val = "eco" if eco else "full"
-            subprocess.run([power_bin, "set", "plugged.CPU", val], capture_output=True, timeout=6)
-            subprocess.run([power_bin, "set", "battery.CPU", val], capture_output=True, timeout=6)
-        if os.path.exists(cpu_bin):
-            subprocess.run([cpu_bin, "profile", "saving" if eco else "balanced"], capture_output=True, timeout=8)
-        if eco:
-            _write_sysfs_quiet("/sys/devices/system/cpu/cpufreq/policy4/scaling_max_freq", 1500000)
-            _write_sysfs_quiet("/sys/devices/system/cpu/cpu7/online", 0)
-        else:
-            _write_sysfs_quiet("/sys/devices/system/cpu/cpu7/online", 1)
-            max_khz = "2301000"
-            try:
-                with open("/sys/devices/system/cpu/cpufreq/policy4/cpuinfo_max_freq", "r", encoding="utf-8") as f:
-                    v = f.read().strip()
-                    if v.isdigit():
-                        max_khz = v
-            except Exception:
-                pass
-            _write_sysfs_quiet("/sys/devices/system/cpu/cpufreq/policy4/scaling_max_freq", max_khz)
-    return cfg
+    failures = []
+    try:
+        save_perf_conf(cfg)
+        if not sys.platform.startswith("linux"):
+            raise RuntimeError("当前系统不支持 CPU 调节")
+        if os.path.isfile("/run/mu300/thermal-alarm"):
+            raise RuntimeError("温控保护中，暂不调整频率")
+        power_bin = "/opt/mu300/bin/mu300-power"
+        cpu_bin = "/opt/mu300/bin/mu300-cpu"
+        for args in ([power_bin, "set", "plugged.CPU", "eco" if eco else "full"],
+                     [power_bin, "set", "battery.CPU", "eco" if eco else "full"],
+                     [cpu_bin, "profile", "saving" if eco else "balanced"]):
+            if subprocess.run(args, capture_output=True, timeout=6).returncode:
+                failures.append(args[2])
+        if not failures:
+            _, _, hardware = _read_cpu_limits()
+            if not _write_sysfs_quiet("/sys/devices/system/cpu/cpu7/online", int(not eco)):
+                failures.append("CPU7")
+            freq = 1500000 if eco else hardware
+            if not freq or not _write_sysfs_quiet("/sys/devices/system/cpu/cpufreq/policy4/scaling_max_freq", freq):
+                failures.append("频率上限")
+    except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+        failures.append(str(exc))
+    st = get_perf_status()
+    if st["cpu_eco_active"] is not eco or st["cpu_eco_requested"] is not eco:
+        failures.append("实测档位不符或不可读")
+    if failures:
+        st.update(ok=0, partial=True, error="CPU 调节未完全生效：" + "、".join(failures))
+    return st
 
 
 def get_perf_status():
     cfg = load_perf_conf()
     live_swp = cfg["swappiness"]
     rps_ifaces = {}
-    cpu7_online = True
-    big_max_mhz = 2301
+    cpu7_online, max_khz, hw_max = _read_cpu_limits()
+    big_max_mhz = round(max_khz / 1000) if max_khz else None
     mihomo_cpus = ""
     mihomo_rss_mb = None
 
@@ -847,18 +844,6 @@ def get_perf_status():
                 except Exception:
                     pass
         try:
-            if os.path.exists("/sys/devices/system/cpu/cpu7/online"):
-                with open("/sys/devices/system/cpu/cpu7/online", "r", encoding="utf-8") as f:
-                    cpu7_online = (f.read().strip() != "0")
-        except Exception:
-            pass
-        try:
-            if os.path.exists("/sys/devices/system/cpu/cpufreq/policy4/scaling_max_freq"):
-                with open("/sys/devices/system/cpu/cpufreq/policy4/scaling_max_freq", "r", encoding="utf-8") as f:
-                    big_max_mhz = round(int(f.read().strip()) / 1000)
-        except Exception:
-            pass
-        try:
             proc_p = subprocess.run(["pidof", "mihomo"], capture_output=True, text=True, timeout=2)
             mpids = (proc_p.stdout or "").strip().split()
             if mpids:
@@ -872,7 +857,11 @@ def get_perf_status():
         except Exception:
             pass
 
-    eco_now = bool(cfg.get("cpu_eco_active") or (not cpu7_online) or big_max_mhz <= 1550)
+    eco_now = None
+    if cpu7_online is False and max_khz and 0 < max_khz <= 1550000:
+        eco_now = True
+    elif cpu7_online is True and max_khz and max_khz == hw_max:
+        eco_now = False
     return {
         "ok": 1,
         "rps_enabled": bool(cfg.get("rps_enabled", True)),
@@ -880,6 +869,7 @@ def get_perf_status():
         "rps_live": rps_ifaces,
         "swappiness": live_swp,
         "cpu_eco_active": eco_now,
+        "cpu_eco_requested": bool(cfg.get("cpu_eco_active")),
         "cpu7_online": cpu7_online,
         "big_cluster_max_mhz": big_max_mhz,
         "mihomo_cpus": mihomo_cpus or "4-7",
@@ -905,61 +895,123 @@ def handle_perf_api(method, req_data):
         apply_perf_tuning(cfg)
         if "cpu_eco_active" in req_data:
             eco = bool(req_data["cpu_eco_active"])
-            set_cpu_eco_live(eco)
+            st = set_cpu_eco_live(eco)
+            if not st["ok"]:
+                return st
             msgs.append("已开启 CPU Eco 低温省电档 (关超大核 + 1.5GHz)" if eco else "已恢复 8 核满血智能调度")
-        st = get_perf_status()
+        else:
+            st = get_perf_status()
         st["msg"] = "；".join(msgs) if msgs else "系统性能调优参数已更新"
         return st
     return None
 
 
-def _read_power_conf_dict():
+def _parse_power_conf(raw):
+    """与 mu300-power 的 default / valid 一致，重复项只看最后一个值。"""
     conf = {
-        "CHARGE_TO": 80,
-        "RESUME_AT": 0,
-        "SAVER_BELOW": 20,
-        "CHARGE_PAUSE": 0,
-        "FULL_ONCE": 0,
-        "POWER_ON_CHARGER": 0,
-        "plugged_WIFI_IDLE": 0,
-        "battery_WIFI_IDLE": 0,
-        "saver_WIFI_IDLE": 5,
-        "plugged_CPU": "full",
-        "battery_CPU": "full",
-        "plugged_LEDS_IDLE": "on",
-        "battery_LEDS_IDLE": "off",
+        "PROFILE": "auto", "CHARGE_TO": 100, "RESUME_AT": 0, "SAVER_BELOW": 20,
+        "CHARGE_PAUSE": 0, "FULL_ONCE": 0, "POWER_ON_CHARGER": 0,
+        "plugged_WIFI_IDLE": 0, "battery_WIFI_IDLE": 10, "saver_WIFI_IDLE": 5,
+        "plugged_CPU": "full", "battery_CPU": "full", "saver_CPU": "eco",
+        "plugged_RADIO_IDLE": "keep", "battery_RADIO_IDLE": "off", "saver_RADIO_IDLE": "off",
+        "plugged_LEDS_IDLE": "on", "battery_LEDS_IDLE": "off", "saver_LEDS_IDLE": "off",
     }
-    int_keys = {"CHARGE_TO", "RESUME_AT", "SAVER_BELOW", "CHARGE_PAUSE", "FULL_ONCE", "POWER_ON_CHARGER", "plugged_WIFI_IDLE", "battery_WIFI_IDLE", "saver_WIFI_IDLE"}
-    if os.path.exists("/etc/mu300/power.conf"):
-        try:
-            with open("/etc/mu300/power.conf", "r", encoding="utf-8", errors="ignore") as f:
-                for line in f:
-                    s = line.strip()
-                    if not s or s.startswith("#") or "=" not in s:
-                        continue
-                    k, v = s.split("=", 1)
-                    k = k.strip()
-                    v = v.strip().strip("'\"")
-                    if k in int_keys:
-                        try:
-                            conf[k] = int(v)
-                        except Exception:
-                            pass
-                    else:
-                        conf[k] = v
-        except Exception:
-            pass
+    values = dict(line.split("=", 1) for line in raw.splitlines() if "=" in line)
+    for key, default in conf.items():
+        value = values.get(key, "")
+        if isinstance(default, int):
+            maximum = 9999 if key.endswith("_WIFI_IDLE") else {
+                "SAVER_BELOW": 100, "CHARGE_TO": 100, "RESUME_AT": 99,
+            }.get(key, 1)
+            if re.fullmatch(r"0|[1-9][0-9]{0,3}", value) and int(value) <= maximum:
+                conf[key] = int(value)
+        elif ((key == "PROFILE" and value in ("auto", "plugged", "battery", "saver"))
+              or (key.endswith("_RADIO_IDLE") and value in ("keep", "lte", "off"))
+              or (key.endswith("_LEDS_IDLE") and value in ("on", "off"))
+              or (key.endswith("_CPU") and value in ("eco", "full"))):
+            conf[key] = value
     return conf
 
+
+def _read_power_conf_dict():
+    try:
+        with open("/etc/mu300/power.conf", encoding="utf-8") as f:
+            return _parse_power_conf(f.read())
+    except (OSError, UnicodeError):
+        return _parse_power_conf("")
+
+
 def _apply_power_guard_reload():
-    if os.path.exists("/opt/mu300/bin/mu300-power"):
+    try:
+        proc = subprocess.run(["systemctl", "restart", "mu300-power.service"], capture_output=True, timeout=8)
+        return proc.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+    finally:
+        BATTERY_INFO_CACHE["time"] = 0
+        OVERVIEW_API_CACHE["time"] = 0
+
+
+HIZ_LOCK = threading.Lock()
+POWER_STATE_DIR = "/run/mu300/power"
+HIZ_DISABLED = "/etc/mu300/hiz-drain-disabled"
+
+
+def _set_hiz_policy(action):
+    enable = action in ("auto_drain_on", "hiz_drain_now")
+    force_path = os.path.join(POWER_STATE_DIR, "hiz-force")
+    stop_path = os.path.join(POWER_STATE_DIR, "hiz-stop-pending")
+    drain_path = os.path.join(POWER_STATE_DIR, "hiz-drain")
+    helper = "/opt/mu300/bin/mu300-sqc-charge"
+    saved = False
+    with HIZ_LOCK:
         try:
-            subprocess.run(["systemctl", "restart", "mu300-power.service"], capture_output=True, timeout=8)
-            time.sleep(0.25)
-        except Exception:
-            pass
-    BATTERY_INFO_CACHE["time"] = 0
-    OVERVIEW_API_CACHE["time"] = 0
+            if enable:
+                if os.path.exists(stop_path):
+                    raise RuntimeError("上次停止放电尚未确认，请先重试停止")
+                if action == "hiz_drain_now":
+                    battery = get_battery_info(force=True)
+                    limit = _read_power_conf_dict()["CHARGE_TO"]
+                    if (not battery.get("plugged") or not 25 <= limit <= 95
+                            or (battery.get("capacity") or 0) <= limit or battery.get("full_once")
+                            or battery.get("manual_pause") or not os.path.exists(helper)):
+                        raise RuntimeError("当前供电、电量、限充设置或硬件不满足放电条件")
+                    _atomic_write_text(force_path, "1\n", mode=0o644)
+                if os.path.exists(HIZ_DISABLED):
+                    os.unlink(HIZ_DISABLED)
+            else:
+                _atomic_write_text(HIZ_DISABLED, "1\n", mode=0o644)
+                _atomic_write_text(stop_path, "1\n", mode=0o644)
+            saved = True
+            # start 对运行中的服务无副作用，不触发旧守护的 TERM 清理。
+            service = subprocess.run(["systemctl", "start", "mu300-power.service"], capture_output=True, timeout=5)
+            if not enable:
+                stopped = subprocess.run([helper, "hiz-off"], capture_output=True, timeout=5)
+                if stopped.returncode:
+                    raise RuntimeError("停止 HIZ 失败，已保留待重试状态")
+            if service.returncode:
+                raise RuntimeError("电源守护服务未能启动，策略尚未确认")
+            if action == "auto_drain_on":
+                return {"ok": 1, "msg": "已开启自动回落，放电由电源守护按电量和温度决定"}
+            # 开启由守护统一执行温度、低电量和充电保护，等待一个完整周期及硬件回读。
+            for _ in range(24 if enable else 5):
+                time.sleep(0.5)
+                battery = get_battery_info(force=True)
+                if battery.get("hiz_active") is enable and (not enable or os.path.exists(drain_path)):
+                    if not enable:
+                        for path in (drain_path, force_path, stop_path):
+                            try:
+                                os.unlink(path)
+                            except FileNotFoundError:
+                                pass
+                    return {"ok": 1, "battery": battery, "msg": "已确认 HIZ 放电开启" if enable else "已确认 HIZ 放电停止"}
+            raise RuntimeError("尚未确认 HIZ 状态，请检查电源守护与硬件读数")
+        except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+            return {"ok": 0, "partial": saved, "error": str(exc), "battery": get_battery_info(force=True)}
+        finally:
+            BATTERY_INFO_CACHE["time"] = 0
+            OVERVIEW_API_CACHE["time"] = 0
+
 
 def handle_power_api(method, req_data):
     """增强电源与电池养护控制：支持 60%/50% 长期插电养护、80%/70% 随身备电、来电自动开机、Wi-Fi 空闲休眠与 CPU Eco"""
@@ -971,19 +1023,27 @@ def handle_power_api(method, req_data):
         if not isinstance(resp, dict):
             resp = {"ok": 1}
         pconf = _read_power_conf_dict()
-        conf_obj = dict(resp.get("conf") or {})
-        conf_obj.update(pconf)
+        conf_obj = pconf
+        native = resp.get("conf") or {}
+        for key, val in native.items():
+            if val is None:
+                continue
+            conf_obj[key] = val
+            if key in ("plugged", "battery", "saver") and isinstance(val, dict):
+                conf_obj.update({f"{key}_{k}": v for k, v in val.items() if v is not None})
+        resp["policy_source"] = "mu300-power" if native else "power.conf/defaults"
         resp["conf"] = conf_obj
-        resp["charge_to"] = conf_obj.get("CHARGE_TO", 80)
+        resp["charge_to"] = conf_obj.get("CHARGE_TO", 100)
         resp["resume_at"] = conf_obj.get("RESUME_AT", 0)
         resp["saver_below"] = conf_obj.get("SAVER_BELOW", 20)
         resp["charge_pause"] = conf_obj.get("CHARGE_PAUSE", 0)
         resp["full_once"] = conf_obj.get("FULL_ONCE", 0)
         resp["power_on_charger"] = conf_obj.get("POWER_ON_CHARGER", 0)
         resp["plugged_wifi_idle"] = conf_obj.get("plugged_WIFI_IDLE", 0)
-        resp["battery_wifi_idle"] = conf_obj.get("battery_WIFI_IDLE", 0)
+        resp["battery_wifi_idle"] = conf_obj.get("battery_WIFI_IDLE", 10)
         resp["auto_drain_enabled"] = not os.path.exists("/etc/mu300/hiz-drain-disabled")
-        resp["hiz_active"] = os.path.exists("/run/mu300/power/hiz-drain")
+        resp["hiz_active"] = get_battery_info().get("hiz_active")
+        resp["hiz_stop_pending"] = os.path.exists("/run/mu300/power/hiz-stop-pending")
         resp["perf"] = get_perf_status()
         return resp
 
@@ -1001,7 +1061,8 @@ def handle_power_api(method, req_data):
             if proc.returncode != 0:
                 return {"ok": 0, "error": (proc.stderr or proc.stdout or "power_set_failed").strip()}
             if req_data.get("reload", True):
-                _apply_power_guard_reload()
+                if not _apply_power_guard_reload():
+                    return {"ok": 0, "partial": True, "error": "已保存，电源服务重启失败"}
             else:
                 BATTERY_INFO_CACHE["time"] = 0
                 OVERVIEW_API_CACHE["time"] = 0
@@ -1036,42 +1097,19 @@ def handle_power_api(method, req_data):
             steps = [("set", "POWER_ON_CHARGER", poc_v)]
             msg = "已开启「断电再来电自动开机进系统」（无人值守推荐）" if poc_v == "1" else "已关闭来电自动进系统（关机插电仅停留在充电态）"
         elif action in ("auto_drain_on", "auto_drain_off", "hiz_drain_now", "hiz_drain_stop"):
-            dis_flag = "/etc/mu300/hiz-drain-disabled"
-            sqc_bin = "/opt/mu300/bin/mu300-sqc-charge"
-            enable_drain = action in ("auto_drain_on", "hiz_drain_now")
-            try:
-                if enable_drain:
-                    if os.path.exists(dis_flag):
-                        os.remove(dis_flag)
-                    if action == "hiz_drain_now":
-                        os.makedirs("/run/mu300/power", exist_ok=True)
-                        _atomic_write_text("/run/mu300/power/hiz-force", "1\n", mode=0o644)
-                        if os.path.exists(sqc_bin):
-                            subprocess.run([sqc_bin, "hiz-on"], capture_output=True, timeout=5)
-                else:
-                    _atomic_write_text(dis_flag, "1\n", mode=0o644)
-                    for mf in ("/run/mu300/power/hiz-drain", "/run/mu300/power/hiz-force"):
-                        if os.path.exists(mf):
-                            os.remove(mf)
-                    if os.path.exists(sqc_bin):
-                        subprocess.run([sqc_bin, "hiz-off"], capture_output=True, timeout=5)
-            except Exception as e:
-                return {"ok": 0, "error": str(e)}
-            msg = (
-                "已开启免拔线 HIZ 自动放电回落（电量高于上限时自动内部消耗至养护水位，达标即恢复 0mA 直供）"
-                if enable_drain else
-                "已停止免拔线放电回落并立即恢复 USB 0mA 旁路直供"
-            )
+            return _set_hiz_policy(action)
         elif action in ("cpu_eco_on", "cpu_eco_off"):
             eco_on = (action == "cpu_eco_on")
-            set_cpu_eco_live(eco_on)
+            perf = set_cpu_eco_live(eco_on)
+            if not perf["ok"]:
+                return {"ok": 0, "partial": True, "error": perf["error"], "perf": perf}
             BATTERY_INFO_CACHE["time"] = 0
             OVERVIEW_API_CACHE["time"] = 0
             return {
                 "ok": 1,
                 "msg": "已开启「🍃 CPU Eco 低温长续航」(下线超大核 CPU7 + 大核限频 1.5GHz)" if eco_on else "已恢复「🚀 8 核满血智能调度」(CPU7 上线 + 2.3GHz)",
                 "conf": _read_power_conf_dict(),
-                "perf": get_perf_status(),
+                "perf": perf,
             }
         else:
             if "charge_to" in req_data:
@@ -1093,11 +1131,13 @@ def handle_power_api(method, req_data):
             if "power_on_charger" in req_data:
                 steps.append(("set", "POWER_ON_CHARGER", "1" if req_data["power_on_charger"] else "0"))
             if "battery_wifi_idle" in req_data:
-                bwi = max(0, min(1440, int(req_data["battery_wifi_idle"])))
+                bwi = max(0, min(9999, int(req_data["battery_wifi_idle"])))
                 steps.append(("set", "battery.WIFI_IDLE", str(bwi)))
             if "plugged_wifi_idle" in req_data:
-                pwi = max(0, min(1440, int(req_data["plugged_wifi_idle"])))
+                pwi = max(0, min(9999, int(req_data["plugged_wifi_idle"])))
                 steps.append(("set", "plugged.WIFI_IDLE", str(pwi)))
+            if "saver_wifi_idle" in req_data:
+                steps.append(("set", "saver.WIFI_IDLE", str(max(0, min(9999, int(req_data["saver_wifi_idle"]))))))
             if "idle_only_save" in req_data:
                 msg = "无人值守与无线休眠策略已保存并生效"
 
@@ -1106,7 +1146,8 @@ def handle_power_api(method, req_data):
             if proc.returncode != 0:
                 return {"ok": 0, "error": (proc.stderr or proc.stdout or "power_control_failed").strip()}
 
-        _apply_power_guard_reload()
+        if not _apply_power_guard_reload():
+            return {"ok": 0, "partial": True, "error": "已保存，电源服务重启失败"}
         return {
             "ok": 1,
             "msg": msg,

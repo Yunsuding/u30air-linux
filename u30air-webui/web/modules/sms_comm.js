@@ -23,9 +23,11 @@ async function loadSmsTab() {
 }
 
 let _smsReqSeq = 0;
+let inboxSmsSlot = null;
 
 async function fetchSmsList() {
   const reqSeq = ++_smsReqSeq;
+  inboxSmsSlot = null;
   const container = document.getElementById('sms-list-container');
   if (container) container.innerHTML = '<div class="text-center py-6 text-xs text-slate-500">正在读取短信...</div>';
   const sl = getSelectedSmsSlot();
@@ -34,6 +36,12 @@ async function fetchSmsList() {
   if (reqSeq !== _smsReqSeq) return;
   const messages = (res && res.messages) || (res && res.data && res.data.messages) || [];
   const badge = document.getElementById('sms-count-badge');
+  if (!res?.ok || res.busy) {
+    if (badge) badge.innerText = '状态未知';
+    if (container) container.textContent = res?.error || '当前卡槽暂不可用，请稍后刷新';
+    return;
+  }
+  inboxSmsSlot = res.slot || sl;
   if (badge) badge.innerText = `${messages.length} 条 · SIM ${res && res.slot ? res.slot : (sl || '主卡')}`;
   if (!container) return;
 
@@ -42,7 +50,7 @@ async function fetchSmsList() {
       const textBody = m.text || m.body || '';
       const sender = m.sender || m.number || m.from || '未知号码';
       const dateStr = m.time || m.date || m.timestamp || '';
-      const msgId = m.id !== undefined ? m.id : m.index;
+      const msgId = Array.isArray(m.index) && m.index.length ? m.index : (m.id ?? m.index);
       const otp = m.otp_code || ((textBody.match(/\b\d{4,8}\b/) || [])[0] || '');
       const codeHtml = otp
         ? `<button type="button" data-action="copyText" ${dataArgs(otp)} class="px-2 py-0.5 rounded-lg bg-cyan-500/20 text-cyan-200 border border-cyan-500/40 text-[10px] font-mono font-bold hover:bg-cyan-500/35 ml-2 transition">🔑 复制验证码: ${escapeHtml(otp)}</button>`
@@ -55,18 +63,18 @@ async function fetchSmsList() {
           </div>
           <div class="text-slate-200 leading-relaxed break-words">${escapeHtml(textBody)}</div>
           <div class="flex justify-end pt-1">
-            <button type="button" data-action="deleteSms" ${dataArgs(msgId)} class="text-[10px] text-rose-400 hover:text-rose-300">删除短信</button>
+            <button type="button" data-action="deleteSms" ${dataArgs(msgId, m.slot || res.slot || sl)} class="text-[10px] text-rose-400 hover:text-rose-300">删除短信</button>
           </div>
         </div>
       `;
     }).join('');
   } else {
-    const errHint = (res && !res.ok && res.error) ? `（提示: ${escapeHtml(res.error)}）` : '';
-    container.innerHTML = `<div class="text-center py-8 text-xs text-slate-500">当前所选卡槽收件箱暂无短信 ${errHint}</div>`;
+    container.innerHTML = '<div class="text-center py-8 text-xs text-slate-500">当前所选卡槽收件箱暂无短信</div>';
   }
 }
 
 
+let pendingSms = null;
 async function sendSms() {
   const to = document.getElementById('sms-to').value.trim();
   const content = document.getElementById('sms-content').value.trim();
@@ -76,32 +84,44 @@ async function sendSms() {
     showToast(`正在通过 ${sl ? ('SIM ' + sl) : '当前主卡'} 发送短信...`);
     const req = { number: to, text: content };
     if (sl) req.slot = sl;
-    const res = await apiCall('sms.send', req);
-    if (res && res.ok) {
+    const fingerprint = JSON.stringify(req);
+    const retry = pendingSms?.fingerprint === fingerprint;
+    if (!retry) {
+      const bytes = crypto.getRandomValues(new Uint8Array(16));
+      pendingSms = { fingerprint, id: Array.from(bytes, n => n.toString(16).padStart(2, '0')).join('') };
+    }
+    const res = await apiCall('sms.send', { ...req, operation_id: pendingSms.id, query_only: retry }, { timeout: 105000 });
+    if (res?.ok) {
+      pendingSms = null;
       showToast('短信已发送成功');
-      document.getElementById('sms-content').value = '';
+      if (document.getElementById('sms-content').value.trim() === content) document.getElementById('sms-content').value = '';
+    } else if (res?.pending || !res || res.status || /超时|network|fetch|abort|load failed/i.test(res.error || '')) {
+      showToast('发送结果待确认，再次点击只查询本次状态。' + (res?.error || ''), false);
     } else {
-      showToast('发送失败: ' + ((res && res.error) || '请确认该卡已驻网或处于活动态'), false);
+      pendingSms = null;
+      showToast('发送失败: ' + (res.error || '请确认该卡已驻网或处于活动态'), false);
     }
   }, '⏳ 发送中...', 'sms.send');
 }
 
-async function deleteSms(id) {
-  if (!confirm('确定删除此短信？')) return;
-  const sl = getSelectedSmsSlot();
-  const req = { id: String(id) };
-  if (sl) req.slot = sl;
-  await apiCall('sms.delete', req);
-  showToast('短信已删除');
-  fetchSmsList();
+async function deleteSms(id, slot) {
+  const sl = slot || getSelectedSmsSlot();
+  if (!confirm(`确定删除 SIM ${sl || '主卡'} 上此短信及所有分片？`)) return;
+  return withBusy(null, async () => {
+    const res = await apiCall('sms.delete', sl ? { id, slot: sl } : { id }, { timeout: 160000 });
+    if (res?.ok) showToast('短信已删除');
+    else showToast(res?.error || '删除结果未确认，请刷新核对', false);
+    await fetchSmsList();
+  }, '删除中...', 'sms.delete');
 }
 
 async function deleteAllSms() {
-  const sl = getSelectedSmsSlot();
+  const sl = inboxSmsSlot;
+  if (!sl) return showToast('请先刷新并确认收件箱卡槽', false);
   if (!confirm(`确定清空 ${sl ? ('SIM ' + sl) : '当前主卡'} 收件箱中的全部短信吗？`)) return;
   const req = { id: 'all' };
   if (sl) req.slot = sl;
-  const res = await apiCall('sms.delete', req);
+  const res = await apiCall('sms.delete', req, { timeout: 130000 });
   if (res && res.ok) {
     showToast('已清空该卡槽短信');
     fetchSmsList();
@@ -338,7 +358,8 @@ async function loadCommPushConfig() {
   const rqEl = document.getElementById('comm-retry-stats');
   if (rqEl) {
     const rq = res.retry_queue || {};
-    rqEl.innerText = `重试队列：待重试 ${rq.pending || 0} 条${rq.last_error ? ` · 最近失败: ${rq.last_error}` : ''}`;
+    const metrics = res.watcher || {};
+    rqEl.innerText = `重试队列：待重试 ${rq.pending || 0} 条 · 最早 ${rq.oldest_age_s || 0}s · 上轮巡检 ${metrics.last_round_ms || 0}ms · 累计超时 ${metrics.timeouts || 0} 次${rq.last_error ? ` · 最近失败: ${rq.last_error}` : ''}`;
   }
 
   const evBox = document.getElementById('comm-events-box');
@@ -532,7 +553,7 @@ async function sendUssdCode() {
     if (outBox) outBox.innerText = `> 正在向 ${sl ? ('SIM ' + sl) : '当前主卡'} 发送 ${code} (等待基站响应，最长 45s)...`;
     const req = { code };
     if (sl) req.slot = sl;
-    const res = await apiCall('ussd.send', req, { timeout: 65000 });
+    const res = await apiCall('ussd.send', req, { timeout: 100000 });
     if (res && res.ok) {
       if (outBox) outBox.innerText = res.text || '(运营商已受理，无文本返回)';
       showToast('USSD 响应已返回');
@@ -546,7 +567,13 @@ async function sendUssdCode() {
 async function cancelUssdSession() {
   const sl = getSelectedSmsSlot();
   const req = sl ? { slot: sl } : {};
-  await apiCall('ussd.cancel', req);
+  const res = await apiCall('ussd.cancel', req, { timeout: 40000 });
+  if (!res?.ok) {
+    const detail = 'USSD 关闭未确认，请检查会话。' + (res?.error || '');
+    const box = document.getElementById('ussd-output-box');
+    if (box) box.innerText = detail;
+    return showToast(detail, false);
+  }
   const outBox = document.getElementById('ussd-output-box');
   if (outBox) outBox.innerText = '// USSD 交互会话已关闭';
   showToast('已结束 USSD 会话');
@@ -556,7 +583,11 @@ async function loadCallStatus() {
   const sl = getSelectedSmsSlot();
   const res = await apiCall('call.status', sl ? { slot: sl } : {});
   const box = document.getElementById('call-status-box');
-  if (!box || !res || !res.ok) return;
+  if (!box || sl !== getSelectedSmsSlot()) return;
+  if (!res?.ok) {
+    box.innerText = res?.error || '当前通话状态未知，请刷新';
+    return;
+  }
   const calls = res.calls || [];
   const recents = res.recent_calls || [];
   let html = '';
@@ -606,9 +637,10 @@ async function sendCallDtmf() {
 
 async function hangupVoiceCall() {
   const sl = getSelectedSmsSlot();
-  const res = await apiCall('call.hangup', sl ? { slot: sl } : {});
-  showToast((res && res.msg) || '已发送挂断指令');
-  setTimeout(loadCallStatus, 800);
+  const res = await apiCall('call.hangup', sl ? { slot: sl } : {}, { timeout: 50000 });
+  if (res?.ok) showToast(res.msg || '已确认通话结束');
+  else showToast(res?.error || '未确认通话已结束，请再次检查', false);
+  await loadCallStatus();
 }
 
 // =========================================================================

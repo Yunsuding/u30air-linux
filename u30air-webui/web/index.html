@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>U30Air Linux · 智能控制台</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='1' x2='1' y2='0'%3E%3Cstop offset='0' stop-color='%2306b6d4'/%3E%3Cstop offset='1' stop-color='%234f46e5'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Ctext x='32' y='41' text-anchor='middle' fill='%23fff' font-family='system-ui,sans-serif' font-weight='900' font-size='26'%3E5G%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/app.css?v=7b4e94bc">
+  <link rel="stylesheet" href="/app.css?v=fb9d871e">
 </head>
 <body class="bg-[#0b0f19] text-slate-200 font-sans antialiased min-h-screen flex flex-col scrollbar-thin selection:bg-cyan-500 selection:text-white relative">
 
@@ -124,6 +124,7 @@
     <!-- 1. 概览 (OVERVIEW) -->
     <!-- ========================================================================= -->
     <section id="panel-overview" class="tab-panel space-y-5">
+      <p id="overview-stale" class="hidden text-sm text-amber-300" role="status"></p>
       <!-- 月度流量配额超限预警横幅 (超出阈值时动态展示) -->
       <div id="ov-traffic-alert-banner" class="hidden p-3.5 rounded-2xl bg-amber-500/15 border border-amber-500/40 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
         <div class="flex items-center gap-2.5">
@@ -1229,16 +1230,20 @@
                 </label>
               </div>
 
-              <!-- 通知与来电拦截开关 -->
+              <!-- 通知与来电处理开关 -->
               <div class="grid grid-cols-2 gap-2 pt-1">
                 <label class="flex items-center gap-2 p-2.5 rounded-xl bg-slate-900/70 border border-slate-800 cursor-pointer">
                   <input id="vowifi-push-sms" type="checkbox" checked class="rounded border-slate-600 bg-slate-800 text-cyan-500">
                   <span class="text-slate-200">推送 VoWiFi 短信</span>
                 </label>
-                <label class="flex items-center gap-2 p-2.5 rounded-xl bg-slate-900/70 border border-slate-800 cursor-pointer">
-                  <input id="vowifi-reject-calls" type="checkbox" checked class="rounded border-slate-600 bg-slate-800 text-cyan-500">
-                  <span class="text-slate-200">来电自动拒接提醒</span>
-                </label>
+                <div class="p-2 rounded-xl bg-slate-900/70 border border-slate-800 flex items-center justify-between gap-2">
+                  <span class="text-slate-300 text-[11px] shrink-0">来电策略</span>
+                  <select id="vowifi-call-mode" class="bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-white text-[11px] font-medium focus:outline-none focus:border-cyan-500">
+                    <option value="reject">自动拒接(省电)</option>
+                    <option value="otp_window">仅接听窗口内</option>
+                    <option value="auto_answer">始终接听录音</option>
+                  </select>
+                </div>
               </div>
 
               <!-- 高级协议参数折叠面板 -->
@@ -1399,6 +1404,114 @@
 
               <div id="vowifi-simcheck-box" class="hidden p-3 rounded-xl bg-slate-900/80 border border-slate-800 space-y-1.5 font-mono text-[11px]"></div>
               <div id="vowifi-probe-box" class="hidden space-y-2"></div>
+            </div>
+
+            <!-- 语音验证码接听录音与 Google Gemini 识别翻译 -->
+            <div class="glass-card rounded-2xl p-5 space-y-3.5">
+              <div class="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-800">
+                <div>
+                  <h4 class="font-semibold text-white text-sm">🎙️ 语音验证码接听与 Gemini 识别翻译</h4>
+                  <p class="text-[11px] text-slate-400 mt-0.5">收不到短信时可临时开启接听窗口，自动接听录音（内存缓存不伤闪存）并由 Gemini 提取验证码与翻译。</p>
+                </div>
+                <span id="vowifi-voice-arm-badge" class="px-2.5 py-0.5 rounded-full text-[10px] font-mono bg-slate-800 text-slate-400 border border-slate-700">默认拒接</span>
+              </div>
+
+              <div class="flex flex-wrap items-center gap-2">
+                <button type="button" id="btn-vowifi-voice-arm" data-action="armVowifiVoiceOtp" data-args="[300]" class="px-3.5 py-2 rounded-xl bg-emerald-600/25 hover:bg-emerald-600/35 text-emerald-200 border border-emerald-500/40 font-semibold transition">
+                  📞 开启 5 分钟接听窗口
+                </button>
+                <button type="button" id="btn-vowifi-voice-disarm" data-action="disarmVowifiVoiceOtp" class="hidden px-3 py-2 rounded-xl bg-rose-600/25 hover:bg-rose-600/35 text-rose-200 border border-rose-500/40 font-semibold transition">
+                  ⏹️ 关闭接听窗口
+                </button>
+                <button type="button" data-action="switchEsimSubtab" data-arg="inbox" class="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-cyan-300 border border-slate-700 transition">
+                  🎧 查看录音与译文 →
+                </button>
+              </div>
+
+              <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                <div>
+                  <label class="block text-slate-400 text-[11px] mb-1">最大录音(秒)</label>
+                  <input id="vowifi-voice-max-duration" type="number" min="10" max="90" value="35" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+                </div>
+                <div>
+                  <label class="block text-slate-400 text-[11px] mb-1">静音挂断(秒)</label>
+                  <input id="vowifi-voice-silence-hangup" type="number" min="0" max="15" value="5" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono" title="0 表示不按静音提前挂断">
+                </div>
+                <div>
+                  <label class="block text-slate-400 text-[11px] mb-1">接听后自动按键</label>
+                  <input id="vowifi-voice-auto-dtmf" type="text" maxlength="8" placeholder="可选 如 1" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+                </div>
+                <div>
+                  <label class="block text-slate-400 text-[11px] mb-1">按键延迟(秒)</label>
+                  <input id="vowifi-voice-auto-dtmf-delay" type="number" min="1" max="15" value="3" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+                </div>
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-center">
+                <div>
+                  <label class="block text-slate-400 text-[11px] mb-1">来电号码白名单（可选，逗号分隔）</label>
+                  <input id="vowifi-voice-whitelist" type="text" placeholder="留空表示窗口内全部接听" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+                </div>
+                <label class="flex items-center gap-2 pt-4 text-[11px] text-slate-300 cursor-pointer">
+                  <input id="vowifi-voice-auto-disarm" type="checkbox" checked class="rounded border-slate-600 bg-slate-800 text-cyan-500">
+                  <span>成功接听一通语音后自动关闭临时窗口</span>
+                </label>
+              </div>
+
+              <div class="p-3 rounded-xl bg-slate-900/75 border border-slate-800 space-y-2.5">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <label class="flex items-center gap-2 text-slate-200 font-semibold cursor-pointer">
+                    <input id="vowifi-gemini-enabled" type="checkbox" class="rounded border-slate-600 bg-slate-800 text-cyan-500">
+                    <span>启用 Google Gemini API 音频识别与翻译</span>
+                  </label>
+                  <span class="text-[10px] font-mono text-slate-400">API Key 仅通过请求头安全发送</span>
+                </div>
+
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label class="block text-slate-400 text-[11px] mb-1">Gemini API Key</label>
+                    <input id="vowifi-gemini-api-key" type="password" placeholder="输入 Gemini API Key (AIza...)" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+                    <label class="flex items-center gap-1.5 text-[10px] text-slate-400 mt-1 cursor-pointer">
+                      <input id="vowifi-gemini-clear-key" type="checkbox" class="rounded border-slate-600 bg-slate-800">
+                      <span>保存时清除已保存的 API Key</span>
+                    </label>
+                  </div>
+                  <div>
+                    <label class="block text-slate-400 text-[11px] mb-1">识别与翻译模型</label>
+                    <input id="vowifi-gemini-model" type="text" value="gemini-2.5-flash" placeholder="gemini-2.5-flash" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+                  </div>
+                </div>
+
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label class="block text-slate-400 text-[11px] mb-1">翻译目标语言</label>
+                    <select id="vowifi-gemini-target-lang" data-change="onVowifiTargetLangChange" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white">
+                      <option value="简体中文">简体中文 (默认)</option>
+                      <option value="繁體中文">繁體中文</option>
+                      <option value="English">English</option>
+                      <option value="日本語">日本語</option>
+                      <option value="한국어">한국어</option>
+                      <option value="none">不翻译（仅保留识别原文）</option>
+                      <option value="custom">自定义目标语言...</option>
+                    </select>
+                    <input id="vowifi-gemini-custom-lang" type="text" placeholder="输入语言名，如 Français / Deutsch" class="hidden mt-1.5 w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white">
+                  </div>
+                  <div>
+                    <label class="block text-slate-400 text-[11px] mb-1">API Base URL (可选反代)</label>
+                    <input id="vowifi-gemini-api-base" type="text" value="https://generativelanguage.googleapis.com" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+                  </div>
+                </div>
+
+                <div class="flex flex-wrap items-center gap-2 pt-0.5">
+                  <button type="button" data-action="testVowifiGemini" id="btn-vowifi-gemini-test" class="px-3 py-1.5 rounded-lg bg-indigo-600/25 hover:bg-indigo-600/35 text-indigo-200 border border-indigo-500/40 font-semibold transition">
+                    🧪 测试 Gemini 连通
+                  </button>
+                  <button type="button" data-action="saveVowifiConfig" class="px-3 py-1.5 rounded-lg bg-cyan-600/25 hover:bg-cyan-600/35 text-cyan-200 border border-cyan-500/40 font-semibold transition">
+                    💾 保存语音与 Gemini 设置
+                  </button>
+                  <span id="vowifi-gemini-test-hint" class="text-[11px] text-slate-400"></span>
+                </div>
+              </div>
             </div>
 
             <details id="vowifi-imsgo-tools-card" class="glass-card rounded-2xl p-5 space-y-3">
@@ -1767,8 +1880,8 @@
 
               <div class="space-y-2 pt-1">
                 <label class="flex items-center gap-2 cursor-pointer text-slate-300">
-                  <input type="checkbox" id="esim-auto-enable" checked class="rounded border-slate-700 text-emerald-500 focus:ring-0">
-                  <span>写入成功后<strong class="text-emerald-300">立即启用该号码</strong>（自动切换为当前激活 Profile）</span>
+                  <input type="checkbox" id="esim-auto-enable" class="rounded border-slate-700 text-emerald-500 focus:ring-0">
+                  <span>写入成功后<strong class="text-emerald-300">尝试启用该号码</strong>（仅限未使用 VoWiFi 的非数据卡）</span>
                 </label>
                 <label class="flex items-center gap-2 cursor-pointer text-slate-300">
                   <input type="checkbox" id="esim-auto-notify" checked class="rounded border-slate-700 text-cyan-500 focus:ring-0">
@@ -2435,7 +2548,7 @@
               </button>
             </div>
             <div id="vpn-sub-auto-info" class="text-[11px] text-slate-400 bg-slate-900/50 border border-slate-800 rounded-xl px-3 py-2">
-              ⏰ 自动巡检：每 24 小时检测全部订阅，仅内容有变化时自动更新并热重载
+              按每条订阅的间隔检查更新，设为 0 时仅手动刷新。配置没有变化时不重载。
             </div>
             <div id="vpn-subs-list" class="space-y-2.5 text-xs">
               <div class="text-slate-500 text-center py-6">正在加载订阅源...</div>
@@ -2461,6 +2574,7 @@
               <input type="number" id="sub-add-int" value="24" min="0" max="720" class="w-full mt-1 bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-xs text-white font-mono">
             </div>
             <button type="button" data-action="addSubscription" class="w-full py-2 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs rounded-xl transition">保存并拉取订阅节点</button>
+            <button type="button" id="sub-edit-cancel" data-action="cancelSubscriptionEdit" class="hidden text-xs text-slate-300">取消编辑</button>
           </div>
         </div>
       </div>
@@ -2793,6 +2907,20 @@
               <option value="0">0 分钟 (永不休眠)</option>
               <option value="5">5 分钟无连接自动休眠</option>
               <option value="10">10 分钟无连接休眠 (推荐)</option>
+              <option value="15">15 分钟无连接自动休眠</option>
+              <option value="30">30 分钟无连接自动休眠</option>
+            </select>
+          </div>
+
+          <div class="p-3.5 rounded-xl bg-slate-900/75 border border-slate-800 flex flex-col justify-between gap-2">
+            <div>
+              <div class="font-semibold text-white">节能模式 Wi-Fi 空闲休眠</div>
+              <div class="text-[11px] text-slate-400 mt-0.5">电量低进入节能模式时使用此设置</div>
+            </div>
+            <select id="sel-saver-wifi-idle" data-change="saveWifiIdlePolicy" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-amber-300 font-mono">
+              <option value="0">0 分钟 (永不休眠)</option>
+              <option value="5">5 分钟无连接自动休眠</option>
+              <option value="10">10 分钟无连接休眠</option>
               <option value="15">15 分钟无连接自动休眠</option>
               <option value="30">30 分钟无连接自动休眠</option>
             </select>
@@ -3215,6 +3343,6 @@
   </div>
 
   <!-- 核心逻辑脚本 (模块化外置强缓存) -->
-  <script src="/app.js?v=aadab69d" defer></script>
+  <script src="/app.js?v=c91c9c26" defer></script>
 </body>
 </html>

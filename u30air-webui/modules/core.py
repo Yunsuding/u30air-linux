@@ -64,7 +64,7 @@ def run_cmd(args, timeout=10, text=True, check=False, env=None):
 
 def get_active_sim_slot_idx():
     """零子进程读取当前生效的物理 SIM 卡槽索引 (0=SIM1/sipa_eth0, 1=SIM2/sipa_eth8)"""
-    for p in ("/run/mu300/sim-slot", "/etc/mu300-sim-slot"):
+    for p in ("/run/mu300/sim-slot", "/etc/mu300/sim-slot", "/etc/mu300-sim-slot"):
         if os.path.exists(p):
             try:
                 with open(p, "r", encoding="utf-8", errors="ignore") as f:

@@ -246,6 +246,8 @@ function renderSimSlotCards(ov) {
             <span class="text-slate-500 font-mono ml-auto">APN: ${escapeHtml((s.apn_conf && s.apn_conf.apn) || '自动默认')}</span>
           </div>
 
+          ${tr.warning ? `<div class="text-amber-300">${escapeHtml(tr.warning)}，暂停自动选卡</div>` : ''}
+          ${tr.yearly_cap_bytes ? `<div class="text-slate-400">年度 ${tr.yearly_bytes == null ? '未知' : formatBytes(tr.yearly_bytes)} / ${formatBytes(tr.yearly_cap_bytes)}</div>` : ''}
           ${probeHtml}
         </div>
 
@@ -329,7 +331,7 @@ async function probeSimSlot(slotNum) {
 async function switchActiveSim(targetSlot) {
   const msg = `确定立即将蜂窝上网主卡热切换至【SIM ${targetSlot} (${targetSlot === 2 ? 'sipa_eth8' : 'sipa_eth0'})】吗？\n\n` +
     `• 若改装后您在卡 2 插入了流量卡，切换后全机 Wi-Fi 与 Tailscale 将立即改走卡 ${targetSlot} 流量；\n` +
-    `• 安全防失联保护：若 SIM ${targetSlot} 在 45 秒内未能拨号获取 IP，系统将自动回退回原卡！`;
+    `• 安全防失联保护：原卡已联网时，目标卡拨号超时会尝试回退。两卡均无网时保留目标卡。开机默认卡不变。`;
   if (!confirm(msg)) return;
   return withBusy(null, async () => {
     showToast(`已下发切卡任务：正在热切换至 SIM ${targetSlot}...`);
@@ -350,8 +352,8 @@ function startSimSwitchPolling() {
     const fl = st.flash || {};
     renderSimSwitchBanner(sw, fl);
     if (!sw.running && !fl.running) {
-      if (fl.phase === 'done' && fl.finished_at) {
-        showToast(fl.msg || '闪切接码已完成并恢复主卡网络');
+      if (fl.finished_at && fl.finished_at >= (sw.finished_at || 0)) {
+        showToast(fl.msg || '闪切结束，请确认当前卡槽和数据状态', !!fl.ok);
       } else if (sw.finished_at) {
         showToast(sw.msg || '双卡切换流程已结束', !!sw.ok);
       }
@@ -884,7 +886,7 @@ function renderNfcStatus(st) {
       syncBadge.innerText = '已同步当前热点';
       syncBadge.className = 'px-2 py-0.5 rounded text-[11px] font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20';
     } else if (st.mode === 'wifi') {
-      syncBadge.innerText = 'Wi-Fi 一碰连模式';
+      syncBadge.innerText = st.ssid_matches ? '名称一致，密码未确认' : '未同步当前热点';
       syncBadge.className = 'px-2 py-0.5 rounded text-[11px] font-medium bg-cyan-500/10 text-cyan-400 border border-cyan-500/20';
     } else if (st.mode === 'url' || st.mode === 'text') {
       syncBadge.innerText = st.mode === 'url' ? '自定义网址模式' : '纯文本模式';

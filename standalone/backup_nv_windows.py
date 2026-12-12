@@ -121,6 +121,8 @@ def main():
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     safe_serial = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in serial)
     out_dir = Path(args.out).resolve() if args.out else (ROOT / "device-backups" / "nv-backups" / f"{safe_serial}-{stamp}")
+    if out_dir.exists() and any(out_dir.iterdir()):
+        raise SystemExit("备份目录非空，请选择新目录，避免混用旧文件")
     out_dir.mkdir(parents=True, exist_ok=True)
 
     parts = list(CRITICAL_PARTITIONS) + list(BOOTCHAIN_PARTITIONS)
@@ -130,9 +132,10 @@ def main():
     print(f"==> 开始备份设备 [{serial}] 的专属不可替代分区 -> {out_dir}")
     total_bytes = 0
     sums_lines = []
+    verified = set()
 
     for name in parts:
-        dev = adb.su(f"readlink -f /dev/block/by-name/{name} 2>/dev/null", check=False).strip()
+        dev = adb.su(f"test -b /dev/block/by-name/{name} && readlink -f /dev/block/by-name/{name} 2>/dev/null", check=False).strip()
         if not dev:
             print(f"  [跳过] {name:16s} (当前机型不存在此分区)")
             continue
@@ -147,11 +150,14 @@ def main():
         have = sha256_file(dest)
         if want != have:
             raise RuntimeError(f"致命错误：分区 {name} 导出校验不一致！设备={want} 本地={have}")
+        verified.add(name)
         sums_lines.append(f"{have}  {name}.img")
         total_bytes += sz
         print(f"  [ OK ] {name:16s} {sz / 1048576:7.2f} MiB  (sha256={have[:12]}...)")
 
-    (out_dir / "sha256sums.txt").write_text("\n".join(sums_lines) + "\n", encoding="utf-8")
+    missing = sorted(set(CRITICAL_PARTITIONS + BOOTCHAIN_PARTITIONS) - verified)
+    if missing:
+        raise SystemExit("备份不完整，禁止继续刷机。未校验分区 " + ", ".join(missing))
 
     # Save GPT layout & header
     gpt_layout = adb.su('for p in /sys/block/mmcblk0/mmcblk0p*; do echo "${p##*/} $(cat $p/start) $(cat $p/size)"; done')
@@ -167,7 +173,12 @@ def main():
     by_name = adb.su("ls -l /dev/block/by-name")
     (out_dir / "by-name.txt").write_text(by_name + "\n", encoding="utf-8")
 
-    print(f"\n==> 备份圆满完成！共导出 {total_bytes / 1048576:.2f} MiB 至：{out_dir}")
+    gpt = out_dir / "gpt-header.bin"
+    if not gpt_layout or not by_name or gpt.stat().st_size != 34 * 512:
+        raise SystemExit("GPT 头或分区表不完整，禁止继续刷机")
+    sums_lines.append(f"{sha256_file(gpt)}  {gpt.name}")
+    (out_dir / "sha256sums.txt").write_text("\n".join(sums_lines) + "\n", encoding="utf-8")
+    print(f"\n[SUCCESS] 已校验 {len(verified)} 个分区并保存 GPT，共导出 {total_bytes / 1048576:.2f} MiB 至：{out_dir}")
     print("重要提示：此文件夹包含本台机器独有的 IMEI 与射频校准参数，请永久妥善保存在电脑/网盘加密备份，切勿上传公开仓库，也切勿刷入另一台机器！")
 
 

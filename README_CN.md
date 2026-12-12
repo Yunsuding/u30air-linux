@@ -9,7 +9,7 @@
 
 把百元级 **中兴 ZTE U30 Air 5G 随身 Wi-Fi（紫光展锐 `Unisoc T760 / UMS9620`）** 改造成一台 **24×7 插电不鼓包、自带 Mihomo 双栈分流、支持短信验证码转发与可选网页端免读卡器 eSIM 写卡的随身 Ubuntu 24.04 ARM64 小服务器**。
 
-由于早期上游 `mu300-linux` 已转向主攻 OpenWrt 分支，**U30Air Linux** 将经过实机长期验证的 **`Ubuntu 24.04.5 LTS + 展锐原厂 Linux 5.4.254 (v2026.10.27.2)`** 完整运行底座、跨平台离线刷机套件、改版 **Mihomo 透明代理**、**SQC 0mA 硬件旁路限充** 与仅占 `~15 MB` 内存的自研 `:8080` 控制台打包整合为一套 **100% 脱离上游在线依赖** 的独立维护发行版。
+**U30Air Linux** 基于 `mu300-linux` 的 `v2026.10.27.2` 版本，独立维护 Ubuntu 24.04 LTS、展锐 5.4 内核和配套安装器。提前备齐本项目的发行文件及工具后即可离线安装。安装器只使用本地系统包，不自动跟随上游发行版。
 
 > [!IMPORTANT]
 > - **SIM 卡硬件与改卡前提（国行必看）**：国行版 ZTE U30 Air 出厂无外置卡槽，主板两个卡位默认焊的是中兴官方内置双贴片云卡（国际版则自带外置 Nano 卡槽）。**本项目基于已拆掉原厂中兴贴片卡的改卡机实测验证**（例如：**SIM 1 换装自购物联网卡 / 改装 Nano 卡槽** + **SIM 2 改装 eSIM 小白卡或 Nano 卡槽插 `9eSIM` / `ESTK` / `5ber`**；仅改单卡/单卡槽的机器也可正常使用单卡全部功能）。纯 Ubuntu 下不含中兴原厂云卡激活/切网后台，**未在保留原厂中兴贴片卡的未改机上实测过蜂窝拨号**。
@@ -22,7 +22,7 @@
 | 维度 | 原厂 Android 系统 | 早期 `mu300-linux` (Ubuntu + Cockpit) | **`U30Air Linux` (本项目独立发行版)** |
 | :--- | :--- | :--- | :--- |
 | **管理面板内存** | 封闭后台 | Cockpit `9090` 常驻 `110 MB+` | **纯 Python 标准库 `:8080` 面板仅占 `~15 MB`**（1.4 GB 小内存友好） |
-| **长期离线维护** | 依赖原厂停更固件 | 上游转向 OpenWrt | **自带 Ubuntu 24.04 + k5.4 完整底座与 9 个 Release 黄金离线包** |
+| **长期离线维护** | 原厂固件 | 使用对应版本的安装器 | **本仓库维护安装器，系统镜像和校验文件由本项目发布** |
 | **插电 24×7 防鼓包** | 默认长期满电充放 | 仅基础限充 | **`SQC 0mA` 零循环旁路 + `BQ2560x EN_HIZ` 免拔线自动放电回落** |
 | **代理与双栈分流** | 无原生系统级分流 | 需手写 YAML 且缺双栈绑定 | **网页单/多订阅自适应融合 + IPv4/IPv6 按终端绑定 + 大核绑定 + 一键热升内核** |
 | **双卡与 eSIM** | 无多号写入能力 | 仅单卡基础 AT | **可选卡 2 无损触点探测、45s 防失联热切、网页离线扫码写 `9eSIM`/`ESTK`/`5ber`** |
@@ -50,7 +50,7 @@
 
 | 你当前设备所处状态 | 推荐入口 | 预计耗时 |
 | :--- | :--- | :---: |
-| **① 原厂 Android（尚未 Root）** | 先用浏览器打开仓库内离线图文指引 `standalone/upstream-installer/site/zh/install/index.html` 完成 Magisk Root，再走 **路径 A** | 15~25 分钟 |
+| **① 原厂 Android（尚未 Root）** | 先备份用户数据并准备好 Magisk Root，确认 ADB 授权后再走 **路径 A** | 15~25 分钟 |
 | **② 原厂 Android（已安装 Magisk Root）** | 按下方 **[路径 A](#路径-a原厂-root-android--全离线刷入满血-ubuntu-2404)** 执行第 0~2 步（保命备份 NV → 刷底座 → 一键注入） | ~10 分钟 |
 | **③ 已刷过早期 `mu300-linux` (Ubuntu 24.04 + k5.4)** | 若还没装过改版 VPN/Mihomo 离线包，跑一次 `provision_device.py --mode clean`；已有全套运行环境可直接走 **[路径 B](#路径-b已在运行-ubuntu-2404-底座--直接安装或热更新)** | ~1 分钟 |
 | **④ 已经安装旧版 `U30Air Linux` / 面板** | 本地 `git pull` 后运行 `python deploy.py --with-runtime` 平滑热更新（保留 Wi-Fi、订阅与策略规则） | ~15 秒 |
@@ -79,7 +79,7 @@
 - **双卡热切与网页写实体 eUICC（适用于双卡位改卡 / 焊贴片 eSIM 白卡或卡槽）**：独立卡 2 AT 代理（`mu300-atd4`/`atd5`），支持卡 1 不断网前提下对卡 2 执行 **8 脚物理触点 & `ISD-R` 无损探测**、45s 防失联自动回退切换上网卡、`30–300s` 闪切接码自动回切；内置 `lpac v2.3.0` + `mu300-euicc` PTY-AT 桥接与本地离线二维码识别（`BarcodeDetector` + `jsQR`），直接在网页粘贴/选图把海外 eSIM 写入 **`9eSIM` / `ESTK` / `5ber` / 英飞凌 U1–U6 小白卡**。
 
 ### 5. 全离线异机安全刷机与保命校准备份 (`standalone/`)
-- **一机一备绝不串号**：跨平台 `backup_nv_windows.py` 在刷前导出并 SHA256 校验本机独有的 29 个 IMEI / 5G 射频校准与引导分区；刷机包现场从本机 Android 分区提取固件，绝不跨机覆盖校准数据。
+- **每台设备单独备份**。`backup_nv_windows.py` 通过 ADB 导出并校验本机的 28 个必需分区，另存 GPT。安装时从目标 Android 提取固件，切勿跨设备刷写校准数据。
 - **一键拉取校验与国内镜像参数**：`fetch_offline_bundles.py` 免登录拉取 Release 资产、实时显示进度并逐字节校验 SHA256，支持 `--essential-only`（仅核心 ~231 MB）与 `--mirror` 代理前缀参数。
 
 ---
@@ -88,29 +88,46 @@
 
 ### 路径 A：原厂 Root Android → 全离线刷入满血 Ubuntu 24.04
 
-> 📖 **完整零门槛图文实操手册**：请先阅读 **[`docs/MANUAL_FLASH_AND_MAINTENANCE.md`](./docs/MANUAL_FLASH_AND_MAINTENANCE.md)**（含前置工具检查、国内加速下载与全部报错排查）。
+请先阅读[刷机与维护手册](./docs/MANUAL_FLASH_AND_MAINTENANCE.md)。准备好 Android platform-tools，将 `adb` 加入 `PATH`。以下 Python 依赖命令适用于 **64 位 Windows 和 CPython 3.12**。其他平台请按[离线依赖说明](./standalone/offline-deps/README.md)替换命令中两处平台目录。macOS / Linux 另需 `lz4` 命令。
 
 ```bash
-# 1. 克隆仓库并安装电脑端依赖 (仅需 paramiko)
 git clone https://github.com/Yunsuding/u30air-linux.git
 cd u30air-linux
-pip install -r requirements.txt
+python -m pip install --no-index --require-hashes --find-links standalone/offline-deps/python/win_amd64-cp312 -r standalone/offline-deps/python/win_amd64-cp312/requirements.lock
+```
 
-# 2. 下载并校验核心离线刷机底包 + 改版 VPN/Mihomo 包 (约 231 MB；全量 9 个包约 433 MB)
+联网准备发行文件，已有缓存时仅需运行第二条校验命令。
+
+```bash
 python standalone/fetch_offline_bundles.py --essential-only
-# 若直连 GitHub 较慢，可传入你自己的代理前缀：
-# python standalone/fetch_offline_bundles.py --essential-only --mirror https://your-gh-proxy.example/
+python standalone/fetch_offline_bundles.py --essential-only --verify-only
+```
 
-# 3. 【第 0 步：Android Root 状态下】备份本机独有的 29 个 IMEI/射频校准分区 (必做！)
-python standalone/backup_nv_windows.py
-# Windows 用户可直接双击 standalone/01_备份新机校准分区_Android状态.cmd
+**第 0 步** 在已 Root 的原厂 Android 运行 `python standalone/backup_nv_windows.py`，或在 Windows 双击 `standalone/01_备份新机校准分区_Android状态.cmd`。默认成功行以 `[SUCCESS] 已校验 28 个分区并保存 GPT` 开头。备份不完整时禁止继续，校验通过后将整份备份加密另存。
 
-# 4. 【第 1 步】解压 device-backups/offline-bundles/mu300-magisk-v2026.10.27.2-ubuntu-24.04-k5.4.zip
-#    运行 start.cmd / start.sh：选 Ubuntu 24.04 + Kernel 5.4；Panel 与 VPN 均选 No，等待自动重启进 Ubuntu
+**第 1 步** 将 `device-backups/offline-bundles/mu300-magisk-v2026.10.27.2-ubuntu-24.04-k5.4.zip` 完整解压到新目录。ZIP 只提供本地安装文件，请勿运行包内旧脚本。在仓库根目录按平台选择一条命令，把示例路径换成包含 `mu300/manifest` 和 `payload/` 的解压根目录。可以先在命令末尾加 `-Check`（Windows）或 `--check`（macOS / Linux）进行预检。
 
-# 5. 【第 2 步：进入 Ubuntu 后连接 192.168.78.1】全离线注入改版 VPN + 0mA 限充 + :8080 控制台
-python standalone/provision_device.py --host 192.168.78.1 --mode clean
-# Windows 用户可直接双击 standalone/02_一键注入满血系统_Ubuntu启动后.cmd
+Windows PowerShell
+
+```powershell
+powershell -NoProfile -File .\standalone\upstream-installer\install.ps1 -Package D:\u30air_flash
+```
+
+macOS / Linux
+
+```bash
+sh standalone/upstream-installer/install.sh --package "$HOME/u30air_flash"
+```
+
+底座已固定为 Ubuntu 24.04 和内核 5.4。新机安装时本地 VPN 模块选 `no`，将 Linux USB ADB 限于本机公钥选 `yes`。核对设备和写入摘要再输入 `INSTALL`。遇到缩小 `userdata`、格式化 SD 卡或 `ERASE` 先停下，相关操作会清除数据。
+
+可选用 `standalone/u30air-ubuntu2404-k54.answers.example`，通过 `-AnswersFile` 或 `--answers` 指定副本。模板保留 `MU300_ANS_ADB=yes`，登录密码与写入确认均设为 `@stdin`，运行时手动输入。
+
+**第 2 步** 设备进入 Ubuntu 后，在电脑终端执行预检，通过后再运行安装向导。Windows 也可双击 `standalone/02_一键注入满血系统_Ubuntu启动后.cmd` 启动向导。新机选 `1`，选择 `2` 需提供 VPN 和终端配置归档。
+
+```bash
+python standalone/provision_device.py --host 192.168.78.1 --check
+python standalone/provision_device.py --wizard
 ```
 
 完成后打开浏览器访问 **`http://192.168.78.1:8080/`**（使用你的 Ubuntu 系统账号密码登录），接着对照 **[`docs/USER_GUIDE.md`](./docs/USER_GUIDE.md)** 的「首次登录 5 分钟必做清单」完成初始化配置。
@@ -130,7 +147,7 @@ python standalone/provision_device.py --host 192.168.78.1 --mode clean
   cp .env.example .env      # 填入设备 SSH_PASSWORD（默认连接 192.168.78.1）
   python deploy.py --with-runtime
   ```
-  > 若现有设备从早期 `mu300-linux` 迁移而来且尚未安装本项目的改版 VPN + Mihomo 离线引擎，请先运行一次路径 A 第 5 步的 `provision_device.py --host 192.168.78.1 --mode clean`。
+  > 若现有设备从早期 `mu300-linux` 迁移而来且尚未安装本项目的改版 VPN + Mihomo 离线引擎，请先运行一次路径 A 第 2 步的 `provision_device.py --host 192.168.78.1 --mode clean`。
 
 ---
 
@@ -138,9 +155,9 @@ python standalone/provision_device.py --host 192.168.78.1 --mode clean
 
 | 文档 | 内容说明 |
 | :--- | :--- |
-| **[`docs/MANUAL_FLASH_AND_MAINTENANCE.md`](./docs/MANUAL_FLASH_AND_MAINTENANCE.md)** | 从原厂 Android Root、备份 29 个校准分区、两段式全离线刷机，到卸载与无损回退 Android 的完整步骤 |
+| **[`docs/MANUAL_FLASH_AND_MAINTENANCE.md`](./docs/MANUAL_FLASH_AND_MAINTENANCE.md)** | 从已 Root 的 Android 备份 28 个必需分区，安装 Ubuntu 与面板，切换启动系统或永久卸载 |
 | **[`docs/USER_GUIDE.md`](./docs/USER_GUIDE.md)** | 首次登录 5 分钟配置清单、12 个界面模块速查、防鼓包策略、Mihomo 双栈分流、eSIM 写卡与 11 条高频排障 FAQ |
-| **[`standalone/README.md`](./standalone/README.md)** | 独立维护底座、`device-runtime/` 290 项脱敏清单说明与常用离线脚本速查 |
+| **[`standalone/README.md`](./standalone/README.md)** | 运行时目录、离线安装与常用脚本速查 |
 | **[`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md)** | 第三方组件版权归属与开源许可证说明 |
 
 ---
@@ -155,8 +172,8 @@ python standalone/provision_device.py --host 192.168.78.1 --mode clean
 │   ├── 02_一键注入满血系统_Ubuntu启动后.cmd / provision_device.py
 │   ├── fetch_offline_bundles.py    # Release 离线包下载器 (支持实时进度、--mirror 与 SHA256 强校验)
 │   ├── bundle-manifest.json        # 9 个黄金离线包精确字节与 SHA256 清单
-│   ├── device-runtime/             # 290 项实机脱敏运行时清单 (204 个校验文件)、改版 VPN 与调优规则
-│   └── upstream-installer/         # 跨平台底座安装器与本地离线中文安装教程网页
+│   ├── device-runtime/             # 运行时清单、改版 VPN 与调优规则
+│   └── upstream-installer/         # 本仓库维护的跨平台本地包安装器
 ├── docs/
 │   ├── MANUAL_FLASH_AND_MAINTENANCE.md  # 离线刷机、备份、回退与安全守则手册
 │   ├── USER_GUIDE.md                    # 首次上手指南、核心场景实操与 FAQ
@@ -170,13 +187,13 @@ python standalone/provision_device.py --host 192.168.78.1 --mode clean
 └── LICENSE                         # MIT 开源许可证
 ```
 
-> **兼容性说明**：为保证老用户无缝升级与 204 个离线校验文件/Ed25519 签名一致，设备内部既有系统路径（`/opt/mu300/`、`/etc/mu300/`）与底包文件名维持原前缀不变，不影响任何功能与对外品牌体验。
+> **兼容性说明**：为兼容既有设备和发行文件，设备内部既有系统路径（`/opt/mu300/`、`/etc/mu300/`）与底包文件名维持原前缀不变，不影响任何功能与对外品牌体验。
 
 ---
 
 ## 🛠️ 离线自检与验证
 
-无需连接真实设备即可在任意电脑运行 Python 语法、前端模块化 JS、预编译 CSS 以及 204 个运行时文件的字节级 SHA256 校验：
+无需连接真实设备即可在任意电脑运行 Python 语法、前端模块化 JS、预编译 CSS 以及运行时清单中的文件 SHA256 校验。
 
 ```bash
 python scripts/check.py

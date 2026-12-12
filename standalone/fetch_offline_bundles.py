@@ -182,17 +182,6 @@ def download_item(
             )
         )
 
-    if item.get("fallback_url"):
-        if mirror and item["fallback_url"].startswith("https://"):
-            candidates.append(
-                (
-                    apply_mirror(item["fallback_url"], mirror),
-                    {"User-Agent": "u30air-offline-bundle-fetcher"},
-                    "mirror-upstream",
-                )
-            )
-        candidates.append((item["fallback_url"], {"User-Agent": "u30air-offline-bundle-fetcher"}, "upstream-mirror"))
-
     last_err: Optional[Exception] = None
     total_bytes = int(item.get("size_bytes", 0) or 0)
     for url, headers, label in candidates:
@@ -237,6 +226,10 @@ def main():
     out_dir.mkdir(parents=True, exist_ok=True)
 
     bundles = manifest["bundles"]
+    for b in bundles:
+        expected = f"https://github.com/Yunsuding/u30air-linux/releases/download/{manifest['release_tag']}/{b['name']}"
+        if b['url'] != expected or 'fallback_url' in b or Path(b['name']).name != b['name']:
+            raise ValueError("离线包来源必须是本项目已固定的 Release")
     if args.essential_only:
         bundles = [b for b in bundles if b["group"] != "split-release-images"]
 
@@ -257,7 +250,9 @@ def main():
     repo = args.repo or os.environ.get("MU300_RELEASE_REPO") or manifest.get("release_repo", "")
     tag = manifest.get("release_tag", "baseline-v2026.10.27.2")
     mirror = (args.mirror or os.environ.get("MU300_GH_MIRROR", "")).strip()
-    token = resolve_github_token(repo) if repo else ""
+    # Public downloads and cache hits never require credentials.
+    auth_repo = args.repo or os.environ.get("MU300_RELEASE_REPO")
+    token = resolve_github_token(repo) if auth_repo and repo else ""
     api_assets = fetch_release_asset_map(repo, tag, token) if token else {}
 
     for b in bundles:

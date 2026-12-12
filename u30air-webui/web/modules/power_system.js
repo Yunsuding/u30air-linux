@@ -59,24 +59,28 @@ async function loadPowerTab() {
             document.getElementById('pwr-bat-ilim').innerText = b.plugged ? 'USB 供电在线' : '电池独立放电';
           }
         }
-        if (document.getElementById('pwr-bat-temp') && b.temp_c !== undefined && b.temp_c !== null) {
-          document.getElementById('pwr-bat-temp').innerText = Number(b.temp_c).toFixed(1) + '°C';
+        if (document.getElementById('pwr-bat-temp')) {
+          document.getElementById('pwr-bat-temp').innerText = b.temp_c == null ? '未知' : Number(b.temp_c).toFixed(1) + '°C';
         }
         if (document.getElementById('pwr-bat-soh')) {
-          document.getElementById('pwr-bat-soh').innerText = b.soh_pct != null ? `${b.soh_pct}%` : '良好';
+          document.getElementById('pwr-bat-soh').innerText = b.soh_pct != null ? `${b.soh_pct}%` : '未知';
         }
         if (document.getElementById('pwr-bat-mah')) {
           if (b.charge_full_mah && b.charge_design_mah) {
             document.getElementById('pwr-bat-mah').innerText = `${b.charge_full_mah} / ${b.charge_design_mah}mAh`;
           } else {
-            document.getElementById('pwr-bat-mah').innerText = '4500 mAh';
+            document.getElementById('pwr-bat-mah').innerText = '未知';
           }
         }
         renderBatteryStatus(b, 'pwr');
         const thmGrid = document.getElementById('pwr-thermal-grid');
         if (thmGrid && b.thermal && b.thermal.sensors) {
           thmGrid.innerHTML = b.thermal.sensors.map(s => {
-            const t = Number(s.temp || 0);
+            if (s.temp == null || !Number.isFinite(Number(s.temp))) {
+              const last = s.last_valid_at ? '上次有效 ' + new Date(s.last_valid_at * 1000).toLocaleString() : '无有效读数';
+              return `<div class="p-3 rounded-xl bg-slate-900/70 text-slate-400 text-xs">${escapeHtml(s.name)} · 未知<div class="mt-2">${escapeHtml(last)}</div></div>`;
+            }
+            const t = Number(s.temp);
             const color = t >= 62 ? 'text-rose-400' : (t >= 50 ? 'text-amber-400' : (t >= 40 ? 'text-cyan-300' : 'text-emerald-400'));
             const barColor = t >= 62 ? 'bg-rose-500' : (t >= 50 ? 'bg-amber-400' : 'bg-emerald-400');
             const pct = Math.min(100, Math.max(15, Math.round((t / 85) * 100)));
@@ -100,18 +104,19 @@ async function loadPowerTab() {
   const res = await apiCall('power.get');
   if (res && res.ok) {
     const conf = res.conf || res;
-    const chargeTo = Number(conf.CHARGE_TO !== undefined ? conf.CHARGE_TO : (res.charge_to || 80));
+    const chargeTo = Number(conf.CHARGE_TO !== undefined ? conf.CHARGE_TO : (res.charge_to ?? 100));
     const rawResume = Number(conf.RESUME_AT !== undefined ? conf.RESUME_AT : (res.resume_at || 0));
-    const resumeAt = rawResume > 0 ? rawResume : Math.max(40, chargeTo - 5);
-    const saverBelow = Number(conf.SAVER_BELOW !== undefined ? conf.SAVER_BELOW : (res.saver_below || 20));
+    const resumeAt = rawResume > 0 && rawResume < chargeTo ? rawResume : Math.max(0, chargeTo - 5);
+    const saverBelow = Number(conf.SAVER_BELOW !== undefined ? conf.SAVER_BELOW : (res.saver_below ?? 20));
     const fullOnce = Number(conf.FULL_ONCE !== undefined ? conf.FULL_ONCE : (res.full_once || 0)) === 1;
     const paused = Number(conf.CHARGE_PAUSE !== undefined ? conf.CHARGE_PAUSE : (res.charge_pause || 0)) === 1;
     const powerOnCharger = Number(conf.POWER_ON_CHARGER !== undefined ? conf.POWER_ON_CHARGER : (res.power_on_charger || 0)) === 1;
-    const batWifiIdle = Number(conf.battery_WIFI_IDLE !== undefined ? conf.battery_WIFI_IDLE : (res.battery_wifi_idle || 0));
+    const batWifiIdle = Number(conf.battery_WIFI_IDLE !== undefined ? conf.battery_WIFI_IDLE : (res.battery_wifi_idle ?? 10));
     const plugWifiIdle = Number(conf.plugged_WIFI_IDLE !== undefined ? conf.plugged_WIFI_IDLE : (res.plugged_wifi_idle || 0));
+    const saverWifiIdle = Number(conf.saver_WIFI_IDLE ?? 5);
     const autoDrain = res.auto_drain_enabled !== false;
-    const hizNow = !!(res.hiz_active || (window._lastBatState && window._lastBatState.hiz_active));
-    window._powerConfState = { chargeTo, resumeAt, saverBelow, fullOnce, paused, powerOnCharger, batWifiIdle, plugWifiIdle, autoDrain, hizNow };
+    const hizNow = !!(res.hiz_stop_pending || res.hiz_active);
+    window._powerConfState = { chargeTo, resumeAt, saverBelow, fullOnce, paused, powerOnCharger, batWifiIdle, plugWifiIdle, saverWifiIdle, autoDrain, hizNow };
 
     const chkDrain = document.getElementById('chk-auto-drain');
     if (chkDrain) chkDrain.checked = autoDrain;
@@ -119,7 +124,7 @@ async function loadPowerTab() {
     const hintHiz = document.getElementById('hiz-drain-hint');
     if (btnHiz) {
       if (hizNow) {
-        btnHiz.innerText = '停止放电恢复直供';
+        btnHiz.innerText = '停止 HIZ 放电';
         btnHiz.className = 'px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 text-[11px] font-semibold transition';
       } else {
         btnHiz.innerText = '立即回落';
@@ -127,13 +132,17 @@ async function loadPowerTab() {
       }
     }
     if (hintHiz) {
-      if (hizNow) {
+      if (res.hiz_stop_pending) {
+        hintHiz.innerText = '停止放电尚未确认，等待守护重试';
+      } else if (res.hiz_active == null) {
+        hintHiz.innerText = '硬件状态未知，请检查电源服务';
+      } else if (hizNow) {
         const curCap = (window._lastBatState && window._lastBatState.capacity != null) ? `${window._lastBatState.capacity}%` : '当前电量';
-        hintHiz.innerText = `正在免拔线内部放电：${curCap} → ${chargeTo}%，达标后自动切回 0mA 直供`;
+        hintHiz.innerText = `正在免拔线内部放电：${curCap} → ${chargeTo}%，达标后自动停止放电`;
       } else if (autoDrain) {
-        hintHiz.innerText = `已开启：插电电量高于 ${chargeTo}% 达 3% 时自动内部放电回落，达标恢复 0mA`;
+        hintHiz.innerText = `已开启：插电电量高于 ${chargeTo}% 达 3% 时自动内部放电回落，达标后停止放电`;
       } else {
-        hintHiz.innerText = '已关闭：插电超出上限时仅切断充电保持 0mA 悬空，不主动放电';
+        hintHiz.innerText = '已关闭：插电超出上限时仅暂停充电，不主动放电';
       }
     }
 
@@ -145,16 +154,21 @@ async function loadPowerTab() {
     }
     if (document.getElementById('range-resume-cap')) {
       document.getElementById('range-resume-cap').value = resumeAt;
-      document.getElementById('txt-resume-cap').innerText = (chargeTo >= 100 ? '自动' : resumeAt + '%');
+      document.getElementById('txt-resume-cap').innerText = (chargeTo >= 100 && !rawResume ? '自动' : resumeAt + '%');
     }
     if (document.getElementById('range-saver-cap')) {
       document.getElementById('range-saver-cap').value = saverBelow;
       document.getElementById('txt-saver-cap').innerText = saverBelow + '%';
     }
+    // 范围滑杆可能把原生配置限制到其上下限。只提交本次真正改过的值。
+    window._powerConfState.sliders = {};
+    for (const key of ['charge', 'resume', 'saver']) {
+      window._powerConfState.sliders[key] = document.getElementById('range-' + key + '-cap')?.value;
+    }
     const btn60 = document.getElementById('btn-preset-60');
     const btn80 = document.getElementById('btn-preset-80');
     if (btn60) btn60.className = 'p-2.5 rounded-xl text-left transition border ' + (chargeTo === 60 && resumeAt === 50 && !paused ? 'bg-emerald-500/15 border-emerald-500/60' : 'bg-slate-900/80 hover:bg-emerald-500/15 border-slate-800 hover:border-emerald-500/40');
-    if (btn80) btn80.className = 'p-2.5 rounded-xl text-left transition border ' + (chargeTo === 80 && (resumeAt === 70 || rawResume === 0) && !paused ? 'bg-cyan-500/15 border-cyan-500/60' : 'bg-slate-900/80 hover:bg-cyan-500/15 border-slate-800 hover:border-cyan-500/40');
+    if (btn80) btn80.className = 'p-2.5 rounded-xl text-left transition border ' + (chargeTo === 80 && resumeAt === 70 && !paused ? 'bg-cyan-500/15 border-cyan-500/60' : 'bg-slate-900/80 hover:bg-cyan-500/15 border-slate-800 hover:border-cyan-500/40');
 
     const btnFull = document.getElementById('btn-full-once');
     if (btnFull) {
@@ -182,21 +196,17 @@ async function loadPowerTab() {
 
   const ledRes = await apiCall('led.get');
   if (ledRes && ledRes.ok && document.getElementById('pwr-led-mode')) {
-    const l = ledRes.settings || ledRes.led || ledRes;
-    const modeVal = (l.network === false && l.wifi === false && l.battery === false)
-      ? 'off'
-      : (Number(l.timeout || ledRes.timeout || 0) > 0 ? 'breath' : 'on');
-    document.getElementById('pwr-led-mode').value = modeVal;
+    setLedControl('pwr-led-mode', ledRes);
   }
 }
 
 function renderPerfAndIdleControls(perf, pwrState) {
   if (perf) {
-    const eco = !!perf.cpu_eco_active;
+    const eco = perf.cpu_eco_active;
     const btnFull = document.getElementById('btn-cpu-full');
     const btnEco = document.getElementById('btn-cpu-eco');
     if (btnFull) {
-      btnFull.className = 'p-2.5 rounded-xl text-left transition border ' + (!eco ? 'bg-cyan-500/15 border-cyan-500/60' : 'bg-slate-900/80 hover:bg-cyan-500/15 border-slate-800 hover:border-cyan-500/40');
+      btnFull.className = 'p-2.5 rounded-xl text-left transition border ' + (eco === false ? 'bg-cyan-500/15 border-cyan-500/60' : 'bg-slate-900/80 hover:bg-cyan-500/15 border-slate-800 hover:border-cyan-500/40');
     }
     if (btnEco) {
       btnEco.className = 'p-2.5 rounded-xl text-left transition border ' + (eco ? 'bg-emerald-500/15 border-emerald-500/60' : 'bg-slate-900/80 hover:bg-emerald-500/15 border-slate-800 hover:border-emerald-500/40');
@@ -204,7 +214,7 @@ function renderPerfAndIdleControls(perf, pwrState) {
     const hint = document.getElementById('cpu-eco-live-hint');
     if (hint) {
       const rssTxt = perf.mihomo_rss_mb ? ` (${perf.mihomo_rss_mb}MB 精简模式)` : '';
-      hint.innerText = `CPU7 ${perf.cpu7_online ? '在线' : '已下线省电'} · A76 上限 ${perf.big_cluster_max_mhz || '--'}MHz · Mihomo 绑核 ${perf.mihomo_cpus || '4-7'}${rssTxt}`;
+      hint.innerText = `目标 ${perf.cpu_eco_requested ? 'Eco' : '均衡'} · ${eco == null ? '实际档位未确认 · ' : ''}CPU7 ${perf.cpu7_online == null ? '未知' : (perf.cpu7_online ? '在线' : '已下线')} · A76 上限 ${perf.big_cluster_max_mhz || '--'}MHz · Mihomo 绑核 ${perf.mihomo_cpus || '4-7'}${rssTxt}`;
     }
     const chkRps = document.getElementById('chk-rps-enable');
     if (chkRps) chkRps.checked = perf.rps_enabled !== false;
@@ -234,6 +244,7 @@ function renderPerfAndIdleControls(perf, pwrState) {
     };
     setSelectWithCustom('sel-bat-wifi-idle', pwrState.batWifiIdle);
     setSelectWithCustom('sel-plug-wifi-idle', pwrState.plugWifiIdle);
+    setSelectWithCustom('sel-saver-wifi-idle', pwrState.saverWifiIdle);
   }
 }
 
@@ -245,6 +256,7 @@ async function toggleCpuEcoMode(enableEco) {
     renderPerfAndIdleControls(res.perf || null, window._powerConfState || null);
     await loadPowerTab();
   } else {
+    if (res?.perf) renderPerfAndIdleControls(res.perf, null);
     showToast('切换失败: ' + ((res && res.error) || ''), false);
   }
 }
@@ -261,7 +273,7 @@ async function toggleRpsAccel(enabled) {
 }
 
 async function toggleAutoHizDrain(enabled) {
-  showToast(enabled ? '正在开启插电超限免拔线自动放电回落...' : '正在关闭免拔线自动放电并恢复 USB 直供...');
+  showToast(enabled ? '正在开启插电超限免拔线自动放电回落...' : '正在关闭自动放电并核实硬件状态...');
   const res = await apiCall('power.control', { action: enabled ? 'auto_drain_on' : 'auto_drain_off' });
   if (res && res.ok) {
     showToast(res.msg || '配置已更新');
@@ -269,13 +281,14 @@ async function toggleAutoHizDrain(enabled) {
     fetchOverview(true);
   } else {
     showToast('设置失败: ' + ((res && res.error) || ''), false);
+    await loadPowerTab();
   }
 }
 
 async function triggerHizDrainAction() {
   const st = window._powerConfState || {};
   const act = st.hizNow ? 'hiz_drain_stop' : 'hiz_drain_now';
-  showToast(st.hizNow ? '正在停止免拔线放电并恢复 USB 0mA 直供...' : '正在启动免拔线 HIZ 内部放电回落...');
+  showToast(st.hizNow ? '正在停止 HIZ 放电并核实硬件状态...' : '正在启动免拔线 HIZ 内部放电回落...');
   const res = await apiCall('power.control', { action: act });
   if (res && res.ok) {
     showToast(res.msg || '操作已生效');
@@ -283,6 +296,7 @@ async function triggerHizDrainAction() {
     fetchOverview(true);
   } else {
     showToast('操作失败: ' + ((res && res.error) || ''), false);
+    await loadPowerTab();
   }
 }
 
@@ -299,14 +313,19 @@ async function togglePowerOnCharger() {
 }
 
 async function saveWifiIdlePolicy() {
-  const batMin = parseInt(document.getElementById('sel-bat-wifi-idle')?.value || '0', 10) || 0;
-  const plugMin = parseInt(document.getElementById('sel-plug-wifi-idle')?.value || '0', 10) || 0;
-  showToast('正在保存 Wi-Fi 空闲自动休眠策略...');
-  const res = await apiCall('power.control', {
-    battery_wifi_idle: batMin,
-    plugged_wifi_idle: plugMin,
-    idle_only_save: true
-  });
+  const state = window._powerConfState;
+  if (!state) return showToast('请先读取当前电源策略', false);
+  const changes = {};
+  for (const [id, key, current] of [
+    ['sel-bat-wifi-idle', 'battery_wifi_idle', state.batWifiIdle],
+    ['sel-plug-wifi-idle', 'plugged_wifi_idle', state.plugWifiIdle],
+    ['sel-saver-wifi-idle', 'saver_wifi_idle', state.saverWifiIdle]
+  ]) {
+    const value = document.getElementById(id)?.value;
+    if (value != null && /^\d{1,4}$/.test(value) && Number(value) !== current) changes[key] = Number(value);
+  }
+  if (!Object.keys(changes).length) return showToast('Wi-Fi 空闲策略没有变化');
+  const res = await apiCall('power.control', { ...changes, idle_only_save: true });
   if (res && res.ok) {
     showToast(res.msg || 'Wi-Fi 空闲省电休眠策略已生效');
     await loadPowerTab();
@@ -316,6 +335,7 @@ async function saveWifiIdlePolicy() {
 }
 
 async function quickSetLedMode(mode) {
+  if (!['off', 'on', 'breath'].includes(mode)) return;
   const isOn = mode !== 'off';
   showToast(mode === 'off' ? '正在关闭全机状态指示灯 (零光污染)...' : '正在更新机身指示灯策略...');
   const res = await apiCall('led.set', {
@@ -326,6 +346,7 @@ async function quickSetLedMode(mode) {
   });
   if (res && res.ok) {
     if (document.getElementById('sys-led')) document.getElementById('sys-led').value = mode;
+    sysLoaded.led = mode;
     showToast(mode === 'off' ? '机身指示灯已全部熄灭' : (mode === 'breath' ? '已设为亮 60 秒后自动熄灭' : '已恢复常亮状态指示'));
   } else {
     showToast('设置指示灯失败: ' + ((res && (res.detail || res.error)) || ''), false);
@@ -387,11 +408,17 @@ async function toggleManualChargePause() {
 }
 
 async function savePowerConfig() {
-  const chargeTo = parseInt(document.getElementById('range-charge-cap').value) || 80;
-  const resumeAt = chargeTo >= 100 ? 0 : (parseInt(document.getElementById('range-resume-cap').value) || Math.max(40, chargeTo - 10));
-  const saverBelow = parseInt(document.getElementById('range-saver-cap').value) || 20;
+  const saved = window._powerConfState?.sliders;
+  if (!saved) return showToast('请先读取电池保护策略', false);
+  const changes = {};
+  for (const [key, field] of [['charge','charge_to'], ['resume','resume_at'], ['saver','saver_below']]) {
+    const value = document.getElementById('range-' + key + '-cap')?.value;
+    if (saved[key] != null && value !== saved[key] && /^\d+$/.test(value)) changes[field] = Number(value);
+  }
+  if (changes.charge_to === 100) changes.resume_at = 0;
+  if (!Object.keys(changes).length) return showToast('电池保护策略没有变化');
   showToast('正在保存电池保护与滞回策略...');
-  const res = await apiCall('power.control', { charge_to: chargeTo, resume_at: resumeAt, saver_below: saverBelow });
+  const res = await apiCall('power.control', changes);
   if (res && res.ok) {
     showToast('电池保护与滞回阈值已生效');
     await loadPowerTab();
@@ -539,10 +566,10 @@ async function saveLogPolicy() {
       body: JSON.stringify(payload)
     });
     if (res && res.ok) {
-      showToast('日志守护策略已生效');
+      showToast('日志策略已保存，Mihomo 将在下次加载配置时使用新等级');
       loadLogStatus();
     } else {
-      showToast('保存策略失败: ' + ((res && (res.error || res.detail)) || ''), false);
+      showToast((res?.saved ? '' : '保存策略失败: ') + ((res && (res.error || res.detail)) || ''), false);
     }
   }, '保存中...', 'logs.policy');
 }
@@ -566,51 +593,79 @@ async function importBackupFile() {
   }
 }
 
+let sysLoaded = {};
+
+function setSysChoice(id, value, label) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  if (label && !Array.from(el.options || []).some(opt => opt.value === value)) {
+    el.add(new Option(label, value));
+  }
+  el.value = value;
+  return value;
+}
+
+function setLedControl(id, res) {
+  const l = res.settings || res.led || res;
+  const flags = [l.network, l.wifi, l.battery];
+  if (!flags.every(v => typeof v === 'boolean')) return;
+  const timeout = Number(l.timeout ?? res.timeout);
+  const all = flags.every(Boolean);
+  const mode = flags.every(v => !v) && timeout === 0 ? 'off' :
+    (all && timeout === 0 ? 'on' : (all && timeout === 60 ? 'breath' : 'custom'));
+  return setSysChoice(id, mode, mode === 'custom' ? '自定义灯光（保留当前设置）' : null);
+}
+
 async function loadSysTab() {
-  const res = await apiCall('system.get');
-  if (res && res.ok) {
-    if (res.hostname && document.getElementById('sys-hostname')) {
-      document.getElementById('sys-hostname').value = res.hostname;
+  const loaded = sysLoaded = {};
+  const [system, ttl, led] = await Promise.all(['system.get', 'ttl.get', 'led.get'].map(
+    async method => { try { return await apiCall(method); } catch { return null; } }
+  ));
+  if (loaded !== sysLoaded) return;
+  const hn = document.getElementById('sys-hostname');
+  if (system?.ok && system.hostname && hn) hn.value = loaded.hostname = system.hostname;
+  if (ttl?.ok) {
+    const value = ttl.enabled === false || ttl.value === 'off' ? 0 : Number(ttl.ttl ?? ttl.value);
+    if (Number.isInteger(value) && value >= 0 && value <= 255) {
+      loaded.ttl = setSysChoice('sys-ttl', String(value), `${value}（自定义）`);
     }
   }
-  const ttlRes = await apiCall('ttl.get');
-  if (ttlRes && ttlRes.ok && document.getElementById('sys-ttl')) {
-    const curTtl = ttlRes.ttl || ttlRes.value || '0';
-    document.getElementById('sys-ttl').value = (curTtl === 'off' || !curTtl) ? '0' : String(curTtl);
-  }
-  const ledRes = await apiCall('led.get');
-  if (ledRes && ledRes.ok && document.getElementById('sys-led')) {
-    const l = ledRes.settings || ledRes.led || ledRes;
-    if (l.network === false && l.wifi === false && l.battery === false) {
-      document.getElementById('sys-led').value = 'off';
-    } else if (Number(l.timeout) > 0) {
-      document.getElementById('sys-led').value = 'breath';
-    } else {
-      document.getElementById('sys-led').value = 'on';
-    }
+  if (led?.ok) loaded.led = setLedControl('sys-led', led);
+  for (const [key, id] of [['hostname', 'sys-hostname'], ['ttl', 'sys-ttl'], ['led', 'sys-led']]) {
+    const el = document.getElementById(id);
+    if (el) el.disabled = loaded[key] == null;
   }
 }
 
 async function saveSysBasic() {
-  const hn = document.getElementById('sys-hostname').value.trim();
-  const ttl = document.getElementById('sys-ttl').value;
-  const led = document.getElementById('sys-led').value;
-  showToast('正在应用系统设定...');
-  if (hn) await apiCall('system.hostname', { name: hn });
-  if (ttl !== undefined) {
-    await apiCall('ttl.set', { value: (ttl === '0' || ttl === '') ? 'off' : String(ttl) });
+  const loaded = sysLoaded;
+  const hostname = document.getElementById('sys-hostname')?.value?.trim();
+  const ttl = document.getElementById('sys-ttl')?.value;
+  const led = document.getElementById('sys-led')?.value;
+  const failed = [];
+  let saved = 0;
+  async function save(key, value, method, payload, label) {
+    if (loaded[key] == null || value === loaded[key]) return;
+    try {
+      const response = await apiCall(method, payload);
+      if (!response?.ok) throw new Error(response?.detail || response?.error || '没有响应');
+      loaded[key] = value;
+      saved++;
+    } catch (err) {
+      failed.push(`${label}（${err.message}）`);
+    }
   }
-  if (led) {
-    const isOn = led !== 'off';
-    await apiCall('led.set', {
-      network: isOn,
-      wifi: isOn,
-      battery: isOn,
-      timeout: led === 'breath' ? 60 : 0
-    });
+  if (hostname) await save('hostname', hostname, 'system.hostname', { name: hostname }, '主机名');
+  else if (loaded.hostname) failed.push('主机名不能为空');
+  if (ttl) await save('ttl', ttl, 'ttl.set', { value: ttl === '0' ? 'off' : ttl }, 'TTL');
+  if (['on', 'breath', 'off'].includes(led)) {
+    const on = led !== 'off';
+    await save('led', led, 'led.set', { network: on, wifi: on, battery: on, timeout: led === 'breath' ? 60 : 0 }, '灯光');
   }
-  showToast('系统基础设定已保存');
-  fetchOverview();
+  if (failed.length) showToast(`${saved ? '部分已保存，' : ''}保存失败：${failed.join('、')}`, false);
+  else if (saved) showToast('系统基础设定已保存');
+  else showToast('没有已加载且已更改的设置', false);
+  if (saved) fetchOverview();
 }
 
 async function fetchSysLogs() {
@@ -626,40 +681,46 @@ async function fetchSysLogs() {
 }
 
 async function checkUpdate() {
-  const btn = document.getElementById('btn-check-update') || (window.event ? window.event.target : null);
+  const btn = document.getElementById('btn-check-update') || window.event?.target;
   if (btn) {
     btn.disabled = true;
-    btn.innerText = '正在联网检查...';
+    btn.innerText = '正在检查更新...';
   }
-  showToast('正在向 GitHub 检测最新版本与更新日志...');
   try {
-    await apiCall('update.check');
-    setTimeout(async () => {
-      const res = await apiCall('update.status');
-      if (btn) {
-        btn.disabled = false;
-        btn.innerText = '检查新版更新';
+    const started = await apiCall('update.check');
+    if (!started?.ok || started.job !== 'update-check') throw new Error(started?.detail || started?.error || '未启动检查任务');
+    let jobStart;
+    for (let n = 0; n < 60; n++) {
+      const result = await apiCall('job.status');
+      const job = result?.job;
+      if (!result?.ok || job?.kind !== started.job || (jobStart != null && job.started !== jobStart)) {
+        throw new Error('检查任务已变化或无法读取');
       }
-      if (res && res.status) {
-        const cur = res.status.installed || 'v2026.10.26.1';
-        const notice = res.status.notice || '';
-        const elCur = document.getElementById('upd-cur-ver');
-        if (elCur) elCur.innerText = cur;
-        if (notice && notice !== cur) {
-          showToast(`发现新版本 ${notice}（当前 ${cur}）`);
-        } else {
-          showToast(`检测完成：当前已是最新稳定版本 (${cur})`);
-        }
-      } else {
-        showToast('检测完成：当前已是最新版本');
+      jobStart = job.started;
+      if (job.state === 'running') {
+        await new Promise(resolve => setTimeout(resolve, 1000));
+        continue;
       }
-    }, 2500);
+      if (/LOCKED:/.test(job.text || '')) throw new Error('独立维护版本已锁定，在线升级不可用');
+      const latest = /^newest release\s+(\S+)/m.exec(job.text || '')?.[1];
+      if (job.state !== 'done' || job.rc !== 0 || !latest) throw new Error('检查未完成或未能获取发布版本');
+      const status = await apiCall('update.status');
+      const current = status?.status?.installed;
+      if (!status?.ok || !current) throw new Error('无法确认已安装版本');
+      const el = document.getElementById('upd-cur-ver');
+      if (el) el.innerText = current;
+      const at = new Date(job.ended ? Number(job.ended) * 1000 : Date.now()).toLocaleString();
+      showToast(`GitHub · ${at} · ${current === latest ? '当前已是最新版本 ' + current : '已安装 ' + current + '，最新发布 ' + latest}`);
+      return;
+    }
+    throw new Error('检查超时，请稍后重试');
   } catch (e) {
+    showToast('无法确认更新：' + e.message, false);
+  } finally {
     if (btn) {
       btn.disabled = false;
       btn.innerText = '检查新版更新';
     }
-    showToast('检查更新异常: ' + e.message, false);
   }
 }
 

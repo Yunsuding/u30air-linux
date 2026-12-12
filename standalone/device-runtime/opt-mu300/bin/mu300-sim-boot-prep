@@ -15,12 +15,9 @@ is_u30air() {
 }
 
 read_slot() {
-    _s=0
-    if [ -r /etc/mu300-sim-slot ]; then
-        _v=$(tr -d ' \r\n\t' </etc/mu300-sim-slot 2>/dev/null || true)
-        case $_v in 0|1) _s=$_v ;; esac
-    fi
-    printf '%s\n' "$_s"
+    SIM_CONFIG_U30=1
+    . "${MU300_SIM_CONFIG_LIB:-/opt/mu300/lib/sim-config.sh}"
+    sim_cfg_default || printf '0\n'
 }
 
 read_hot() {

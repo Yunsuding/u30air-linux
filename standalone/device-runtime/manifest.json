@@ -3,7 +3,7 @@
   "source_image_version": "v2026.10.27.2",
   "kernel": "5.4.254-gb50db5b6224c",
   "captured_at": "20261112-003720",
-  "entry_count": 290,
+  "entry_count": 306,
   "entries": [
     {
       "device_path": "/etc/mu300/bluetooth.conf.example",
@@ -112,8 +112,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 2011,
-      "sha256": "9fe9887e5fad132dbffad3ebcc3940d3cf4c27ac5b7f5189eb2ff39080a67871"
+      "size": 423,
+      "sha256": "19ada87af78fbcb509f328713dc971d36e5eda41a0b982bfed043a33383f99bf"
     },
     {
       "device_path": "/etc/mu300/vpn.conf.example",
@@ -630,8 +630,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 163,
-      "sha256": "8574f01a0e2330adb6f9580e8ae6e4283f749d19a347ae139edd62e91f520375"
+      "size": 578,
+      "sha256": "60f7018b877be445120fcb7494961898ad5df9875e75b5a7cd45722fc2bb16d6"
     },
     {
       "device_path": "/etc/systemd/system/mu300-vpn-subscriptions.timer",
@@ -658,8 +658,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 44,
-      "sha256": "43efad0614d0336bd607e1159bcdf8e605a9f5fda20205633330aa57557b8685"
+      "size": 137,
+      "sha256": "cd41435cf2456be2567d9821ef1b29109919c73fafd6344937fb294e7225ecaf"
     },
     {
       "device_path": "/etc/systemd/system/mu300-vpn.service",
@@ -1311,8 +1311,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 161216,
-      "sha256": "0aa1aecbcb149390877bb71f5401d0db4d0fc451777af8a2fa9704b5550abe72"
+      "size": 154766,
+      "sha256": "6dbfdda89942eac43a1ca137ef37fd0c390d066b075b9e7db6d369bfcee84626"
     },
     {
       "device_path": "/mnt/mu300-disk/extra/vpn/components",
@@ -1484,7 +1484,7 @@
       "gid": 0,
       "type": "file",
       "size": 1902,
-      "sha256": "309a4c754b003231435d2e7c6dfd52868c604a591da37ce82a43cc6744160507"
+      "sha256": "68ad02bf66a68162b04b4d4c23558be218eaf7bee25e8d0a14108d13309cbe3d"
     },
     {
       "device_path": "/mnt/mu300-disk/extra/vpn/name",
@@ -1745,8 +1745,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 119048,
-      "sha256": "2ed8b3f0e42c4860974eed3e5bf072e1ac53809feea589f14ee217cd5f3ff752"
+      "size": 123895,
+      "sha256": "4317670b7db938a333ae22a98598a247c57eb627f422bdb351a381274078c62d"
     },
     {
       "device_path": "/opt/mu300/bin/modem-log-drain",
@@ -1755,8 +1755,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 1243,
-      "sha256": "6c36deeb201ad8e4008853a8924ef47e99d02f7319382038dac0ac9a14f45dd5"
+      "size": 3121,
+      "sha256": "bad3a33c1b0cf2be1de57d3557317d6728b2f7dc5cdfc1f5fef45cba03e78ba4"
     },
     {
       "device_path": "/opt/mu300/bin/mu300-adbd",
@@ -1775,8 +1775,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 99025,
-      "sha256": "188a52672313d5719b911b4340898b5b60280b0af6687d6ed04c8b4edf62b347"
+      "size": 99145,
+      "sha256": "c104630b327bf2b181b2fad9e93f82cfaefafc26f00f5fbccb775ca2f071c777"
     },
     {
       "device_path": "/opt/mu300/bin/mu300-at",
@@ -1805,8 +1805,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 51922,
-      "sha256": "ed98ca7cb7e9162312df2255a499b7009c53a86c34acb6672d9cc68603f59da8"
+      "size": 55653,
+      "sha256": "93e27243879fdcc955ed5ad045a7d36a1f97b6d6c5d0927b7062eb68c1288f1c"
     },
     {
       "device_path": "/opt/mu300/bin/mu300-bt-init",
@@ -1875,8 +1875,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 56707,
-      "sha256": "105d6c72ed6b64a1a77016316fe1d8863cad988eef9cdb835db5834b2d99e5e3"
+      "size": 59201,
+      "sha256": "0bb9d69e09855bff6afd1db6754b55947a762017197b747a1735cb459d01ba4a"
     },
     {
       "device_path": "/opt/mu300/bin/mu300-extra",
@@ -1885,8 +1885,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 28318,
-      "sha256": "ae31686d79ed93e5642a6ab789db516bc2dda3730e8db4b928a7116d88562a41"
+      "size": 27370,
+      "sha256": "e6eb2c3224123f7744fabeb7210ca4272549f0a066836c62977b6133054544e1"
     },
     {
       "device_path": "/opt/mu300/bin/mu300-ipa-dump",
@@ -1945,8 +1945,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 4456,
-      "sha256": "2039b1f5a74e9c0cd69b93edf2ca476d8207a7df0ee99382e03f55ae1c510ade"
+      "size": 4594,
+      "sha256": "56446b9395e39cc17bfa348f2d5b740a616f0f4c2fc0a58bc1b0d0f93a400755"
     },
     {
       "device_path": "/opt/mu300/bin/mu300-modprobe-guard",
@@ -1995,8 +1995,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 56350,
-      "sha256": "b8715e980ee92a799e16a251fd3351623cf290d3524c5f7988031551d8bc8025"
+      "size": 58692,
+      "sha256": "3662300c127505ebb7c877a7da4399b46a1dd9d153a707ac2110ec9bc67032cb"
     },
     {
       "device_path": "/opt/mu300/bin/mu300-sim",
@@ -2015,8 +2015,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 4150,
-      "sha256": "99bed7e67d2ede21fe171a87bb9205150e1eaf354ea9665b4e2bd64a383eb9d5"
+      "size": 4078,
+      "sha256": "50845553c90ad440ca1cb129ea67c91f6fd876540ba5e0c772772d0261d3b79c"
     },
     {
       "device_path": "/opt/mu300/bin/mu300-sim-radio",
@@ -2045,8 +2045,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 26111,
-      "sha256": "c8050d636bc45e1015dbd4d94c23561f94dfe9ce2bdfe256808cc5d8f24857e3"
+      "size": 26400,
+      "sha256": "5c94f0a8171e22b6ec2453bcda3628d8a030e65beab4e7375c1b351234e16ab6"
     },
     {
       "device_path": "/opt/mu300/bin/mu300-sim2-start",
@@ -2105,8 +2105,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 58062,
-      "sha256": "7159866827ebe3425b1e83b40d7ffa03b2ffdbba3217a4b50a0ea127844d3b7d"
+      "size": 57346,
+      "sha256": "62b6fe8b5b91a97e372a84b6660daef3e91d007500a620a63f97c8c250c8b2f1"
     },
     {
       "device_path": "/opt/mu300/bin/mu300-traffic",
@@ -2115,8 +2115,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 32889,
-      "sha256": "18b12239efe1edcf8d8c6ecc1998fb552df050ea7592383a8901a151edc02e99"
+      "size": 51807,
+      "sha256": "740c467dbbcadfdf6298ace75afaf268b66a4a8a1fb90d14243b78a41340b2dd"
     },
     {
       "device_path": "/opt/mu300/bin/mu300-ttl",
@@ -2135,8 +2135,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 285708,
-      "sha256": "8f08b574183eb27c29516cd2a3705776ab40cd213c0035cb5a6584dc1b23b1b7"
+      "size": 281844,
+      "sha256": "8ba4a22e4582acb424a984f51e4f55d5153e5f0ddda6672970a0f3e0b22ed7e6"
     },
     {
       "device_path": "/opt/mu300/bin/mu300-usb",
@@ -2274,8 +2274,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 17328,
-      "sha256": "3d10a609893eb51634526d7ff13952c6a39a6a61f98d5191934beca7ed877ed2"
+      "size": 17632,
+      "sha256": "97b0f32c5373645b27cabec4273e72bd6e123ff6e88049c8ab88b12ea1f8ffac"
     },
     {
       "device_path": "/opt/mu300/bin/thermal-guard",
@@ -2324,8 +2324,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 55926,
-      "sha256": "ce29c211e9daf90f91d4056bb26bfefd0d4f51c19fd9ee2baf9ed4b753f4743d"
+      "size": 57210,
+      "sha256": "8ff82a7b3a38afeeef51054289252719309696371d52bb5d340abd0b75e953ea"
     },
     {
       "device_path": "/opt/mu300/bin/wifi-start",
@@ -2460,8 +2460,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 10391,
-      "sha256": "7430200f0ba9bcfce860f1f2e9416c52f1b222aedaf17a9dcec1fcc02bf864a9"
+      "size": 11023,
+      "sha256": "79a5af344e53ddc5811797fdfbba0bbb6a7e79eb82164dd86244ef1644d5abec"
     },
     {
       "device_path": "/opt/mu300/lib/sms-forward-http.sh",
@@ -2802,6 +2802,166 @@
       "gid": 0,
       "type": "symlink",
       "linkname": "/opt/mu300/bin/wifi-client"
+    },
+    {
+      "device_path": "/opt/mu300/bin/mu300-vowifi",
+      "repo_path": "opt-mu300/bin/mu300-vowifi",
+      "mode": "0o755",
+      "uid": 0,
+      "gid": 0,
+      "type": "file",
+      "size": 99478,
+      "sha256": "0c8696fd56494beb1f598af8a4120eb1c5f8d44be36c381193d2efe3688a9fad"
+    },
+    {
+      "device_path": "/opt/mu300/lib/vowifi/__init__.py",
+      "repo_path": "opt-mu300/lib/vowifi/__init__.py",
+      "mode": "0o644",
+      "uid": 0,
+      "gid": 0,
+      "type": "file",
+      "size": 228,
+      "sha256": "a078c0efbd732517f8d598c627677f8f2e6503cffeff3c0775dd4d21f7013f06"
+    },
+    {
+      "device_path": "/opt/mu300/lib/vowifi/crypto.py",
+      "repo_path": "opt-mu300/lib/vowifi/crypto.py",
+      "mode": "0o644",
+      "uid": 0,
+      "gid": 0,
+      "type": "file",
+      "size": 31039,
+      "sha256": "9c99251e9e2736eb87fcdcbc9d514cf911534faec093add897fa2fa1aab2ac14"
+    },
+    {
+      "device_path": "/opt/mu300/lib/vowifi/gemini_asr.py",
+      "repo_path": "opt-mu300/lib/vowifi/gemini_asr.py",
+      "mode": "0o644",
+      "uid": 0,
+      "gid": 0,
+      "type": "file",
+      "size": 10574,
+      "sha256": "47f2ad10a6bc536ed655074725c5313d1572f9e72aa2da59e7a1b87a5f88c64d"
+    },
+    {
+      "device_path": "/opt/mu300/lib/vowifi/ikev2_esp.py",
+      "repo_path": "opt-mu300/lib/vowifi/ikev2_esp.py",
+      "mode": "0o644",
+      "uid": 0,
+      "gid": 0,
+      "type": "file",
+      "size": 81926,
+      "sha256": "f3648ac4d500a859a3d40d0e6af0d5ae9acd91e4e30f3dac8f32d9882ddcade9"
+    },
+    {
+      "device_path": "/opt/mu300/lib/vowifi/ims_sip.py",
+      "repo_path": "opt-mu300/lib/vowifi/ims_sip.py",
+      "mode": "0o644",
+      "uid": 0,
+      "gid": 0,
+      "type": "file",
+      "size": 62296,
+      "sha256": "8d22ee2b0f1fc8643f07dc9ff6900614015f1f92266dd95ee371780f0dd36375"
+    },
+    {
+      "device_path": "/opt/mu300/lib/vowifi/presets.py",
+      "repo_path": "opt-mu300/lib/vowifi/presets.py",
+      "mode": "0o644",
+      "uid": 0,
+      "gid": 0,
+      "type": "file",
+      "size": 18638,
+      "sha256": "03ca6e3931676cd19349cfd0d247848f6c592f8925c6ac0b7a59a56de88d06b4"
+    },
+    {
+      "device_path": "/opt/mu300/lib/vowifi/push_extra.py",
+      "repo_path": "opt-mu300/lib/vowifi/push_extra.py",
+      "mode": "0o644",
+      "uid": 0,
+      "gid": 0,
+      "type": "file",
+      "size": 14909,
+      "sha256": "9f34ab7a5c60837414be02987395332aa51ecfb0183ef62ab4b79315bb3244a7"
+    },
+    {
+      "device_path": "/opt/mu300/lib/vowifi/sim_aka.py",
+      "repo_path": "opt-mu300/lib/vowifi/sim_aka.py",
+      "mode": "0o644",
+      "uid": 0,
+      "gid": 0,
+      "type": "file",
+      "size": 26545,
+      "sha256": "768988b07c8bf298906f8c4693fe27722d7699a8dc77867c78a9d61f588a87a0"
+    },
+    {
+      "device_path": "/opt/mu300/lib/vowifi/sms_pdu.py",
+      "repo_path": "opt-mu300/lib/vowifi/sms_pdu.py",
+      "mode": "0o644",
+      "uid": 0,
+      "gid": 0,
+      "type": "file",
+      "size": 16005,
+      "sha256": "8be5de659804595d1deae458e95ca4a578994add477784181cbb22003de6dfd0"
+    },
+    {
+      "device_path": "/opt/mu300/lib/vowifi/sms_store.py",
+      "repo_path": "opt-mu300/lib/vowifi/sms_store.py",
+      "mode": "0o644",
+      "uid": 0,
+      "gid": 0,
+      "type": "file",
+      "size": 30365,
+      "sha256": "b171f43c7a31ff9b7c8283fff04be48b4cf4d80865dd1c6f67cd8e0ddcf7a61a"
+    },
+    {
+      "device_path": "/opt/mu300/lib/vowifi/tg_bot.py",
+      "repo_path": "opt-mu300/lib/vowifi/tg_bot.py",
+      "mode": "0o644",
+      "uid": 0,
+      "gid": 0,
+      "type": "file",
+      "size": 44545,
+      "sha256": "f59eb92f3a1ca04090b281ca80ecaf8905841a253a0d513e5b18a1820b05dcfa"
+    },
+    {
+      "device_path": "/opt/mu300/lib/vowifi/transport.py",
+      "repo_path": "opt-mu300/lib/vowifi/transport.py",
+      "mode": "0o644",
+      "uid": 0,
+      "gid": 0,
+      "type": "file",
+      "size": 11213,
+      "sha256": "6dfd95ea497cdaf1b3fa8909ebf3bb50fe7f541d68d8a8a89fc3da247e866016"
+    },
+    {
+      "device_path": "/opt/mu300/lib/vowifi/tun.py",
+      "repo_path": "opt-mu300/lib/vowifi/tun.py",
+      "mode": "0o644",
+      "uid": 0,
+      "gid": 0,
+      "type": "file",
+      "size": 4942,
+      "sha256": "8262ddc936545940f4e64701e59b129ed6948b896585e7eed355e9d3d0d71e0c"
+    },
+    {
+      "device_path": "/opt/mu300/lib/vowifi/voice_media.py",
+      "repo_path": "opt-mu300/lib/vowifi/voice_media.py",
+      "mode": "0o644",
+      "uid": 0,
+      "gid": 0,
+      "type": "file",
+      "size": 31172,
+      "sha256": "6748ae2ef8233913001f4cdb1cc678a5bda9e72c5266e3c24e9982b1a5d6d9d9"
+    },
+    {
+      "device_path": "/etc/systemd/system/mu300-vowifi.service",
+      "repo_path": "systemd/mu300-vowifi.service",
+      "mode": "0o644",
+      "uid": 0,
+      "gid": 0,
+      "type": "file",
+      "size": 382,
+      "sha256": "d2d20ae59c89529d0e529b51445c85238603e35f6ff74c3a80fd7030f7efe1e5"
     }
   ]
 }

@@ -123,7 +123,7 @@ fi
 echo "[1/6] Installing u30air-webui files to ${INSTALL_DIR} ..."
 mkdir -p "${INSTALL_DIR}/web" "${INSTALL_DIR}/modules" "${INSTALL_DIR}/web/modules" "${INSTALL_DIR}/bin" "${INSTALL_DIR}/service"
 cp -f "${SRC_DIR}/server.py" "${INSTALL_DIR}/server.py"
-rm -f "${INSTALL_DIR}/modules/"*.py "${INSTALL_DIR}/vpn_overlay.json"
+rm -f "${INSTALL_DIR}/modules/"*.py
 if [[ -d "${SRC_DIR}/modules" ]] && compgen -G "${SRC_DIR}/modules/*.py" >/dev/null; then
   cp -f "${SRC_DIR}/modules/"*.py "${INSTALL_DIR}/modules/"
   chmod 644 "${INSTALL_DIR}/modules/"*.py
@@ -247,21 +247,15 @@ fi
 echo "[6/6] Enabling Dual-SIM AT brokers (if standalone runtime is present) and starting u30air-webui.service on port 8080 ..."
 RT_DIR="${SCRIPT_DIR}/standalone/device-runtime"
 if [[ -d "${RT_DIR}" ]]; then
-  install -D -o root -g root -m 644 "${RT_DIR}/opt-mu300/lib/sim-config.sh" /opt/mu300/lib/sim-config.sh
-  for b in mu300-api mu300-nfc mu300-sim mu300-sim-u30 mu300-sim2-start mu300-sim2-warmup mu300-sim-boot-prep mobile-data sms mu300-ussd; do
-    if [[ -f "${RT_DIR}/opt-mu300/bin/${b}" ]]; then
-      install -D -o root -g root -m 755 "${RT_DIR}/opt-mu300/bin/${b}" "/opt/mu300/bin/${b}"
-    fi
-  done
-  ln -sf /opt/mu300/bin/mu300-nfc /usr/local/bin/mu300-nfc 2>/dev/null || true
-  for u in mu300-atd4.service mu300-atd5.service mu300-sim-prepare.service mu300-sim-warmup.service; do
-    if [[ -f "${RT_DIR}/systemd/${u}" ]]; then
-      install -D -o root -g root -m 644 "${RT_DIR}/systemd/${u}" "/etc/systemd/system/${u}"
-    fi
-  done
-  install -D -o root -g root -m 644 "${RT_DIR}/systemd/mu300-atd.service.d/u30air-slot0.conf" /etc/systemd/system/mu300-atd.service.d/u30air-slot0.conf
-  install -D -o root -g root -m 644 "${RT_DIR}/systemd/mu300-atd2.service.d/u30air-slot0.conf" /etc/systemd/system/mu300-atd2.service.d/u30air-slot0.conf
-  install -D -o root -g root -m 644 "${RT_DIR}/systemd/mu300-mobile-data.service.d/fast-redial.conf" /etc/systemd/system/mu300-mobile-data.service.d/fast-redial.conf
+  targets=$(python3 "${SCRIPT_DIR}/standalone/runtime_files.py")
+  while read -r source dest mode; do
+    case "$dest" in
+      /mnt/mu300-disk/extra/vpn/*) [[ -d "$(dirname "$dest")" ]] || continue ;;
+      /opt/mu300/bin/mu300-power|/opt/mu300/bin/mu300-sqc-charge) [[ "$OPT_BATTERY" == 1 ]] || continue ;;
+    esac
+    install -D -o root -g root -m "$mode" "$RT_DIR/$source" "$dest"
+  done <<< "$targets"
+  ln -sf /opt/mu300/bin/mu300-nfc /usr/local/bin/mu300-nfc
 fi
 mkdir -p /etc/modules-load.d
 printf 'i2c-dev\n' > /etc/modules-load.d/mu300-i2c.conf
@@ -271,6 +265,9 @@ if [[ -x /opt/mu300/bin/mu300-nfc ]] && /opt/mu300/bin/mu300-nfc supported 2>/de
 fi
 cp -f "${SRC_DIR}/service/u30air-webui.service" /etc/systemd/system/u30air-webui.service
 systemctl daemon-reload
+if [[ -d "$RT_DIR" ]] && systemctl is-active --quiet mu300-vpn-subscriptions.timer; then
+  systemctl restart mu300-vpn-subscriptions.timer
+fi
 systemctl enable mu300-atd4.service mu300-atd5.service mu300-sim-prepare.service mu300-sim-warmup.service 2>/dev/null || true
 if [[ -x /opt/mu300/bin/mu300-sim-boot-prep ]]; then
   /opt/mu300/bin/mu300-sim-boot-prep enable-live || true
@@ -279,15 +276,18 @@ systemctl enable u30air-webui.service
 systemctl restart u30air-webui.service
 
 if [[ "${POWER_CONF_CHANGED}" -eq 1 ]] && systemctl is-active --quiet mu300-power.service 2>/dev/null; then
-  systemctl restart mu300-power.service || true
+  systemctl restart mu300-power.service
+  systemctl is-active --quiet mu300-power.service
 fi
 
 if systemctl is-active --quiet mu300-vpn.service 2>/dev/null; then
-  systemctl restart mu300-vpn.service || true
+  systemctl restart mu300-vpn.service
+  systemctl is-active --quiet mu300-vpn.service
 fi
 
 if systemctl is-active --quiet mu300-vowifi.service 2>/dev/null; then
-  systemctl restart mu300-vowifi.service || true
+  systemctl restart mu300-vowifi.service
+  systemctl is-active --quiet mu300-vowifi.service
 fi
 
 LAN_IP="$(ip -4 addr show br-lan 2>/dev/null | awk '/inet / {split($2,a,"/"); print a[1]; exit}')"

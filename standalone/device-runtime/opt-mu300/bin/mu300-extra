@@ -1,12 +1,8 @@
 #!/bin/sh
-# Optional parts that are not in the images, downloaded when you want them (Ubuntu and OpenWrt).
+# Optional parts that are not in the images, installed locally (Ubuntu and OpenWrt).
 #   mu300-extra list              what there is, and what is installed
 #   mu300-extra status [NAME]     the installed extras: release, size, commands
-#   mu300-extra install NAME      download it, check it against its release's SHA256SUMS, install it and put its
-#                                 commands on the PATH (lang: from the release of this system; vpn and its engines
-#                                 vpn-xray, vpn-singbox, vpn-mihomo, vpn-dae: the latest release of the VPN module,
-#                                 github.com/dikeckaan/mu300-linux-vpn). vpn brings the engines the profiles need
-#                                 along (and, the first time, MU300_VPN_ENGINES, default vpn-xray), all or nothing
+#   Standalone releases never download VPN components. Supply local files and their SHA256SUMS.
 #   mu300-extra install vpn|vpn-ENGINE --from FILE|DIR   offline: the module's tarball copied onto the device, or a
 #                                 directory with the tarballs and their SHA256SUMS (then they are verified)
 #   mu300-extra install panel --from FILE|DIR   offline: mu300-extra-panel-offline.tar.gz of the release (Cockpit's
@@ -27,23 +23,19 @@
 # Extras live on the Linux partition (/mnt/mu300-disk/extra/NAME), not in a system: Ubuntu and OpenWrt share one
 # copy, and an update or reinstall of a system keeps it. mu300-update apply brings them up to date.
 # There are:
-#   vpn         the VPN toolkit: mu300-vpn, the module of github.com/dikeckaan/mu300-linux-vpn. Installing it links it
+#   vpn         the VPN toolkit: mu300-vpn, installed from an offline archive. Installing it links it
 #               into every installed system (the images have no mu300-vpn); removing it takes it out of them again.
 #   lang        LuCI's own catalogs in every language of the OpenWrt feed, and the MU300 panel's (OpenWrt only:
 #               Ubuntu has no LuCI). install enables every language; which ones a system offers is its own
 #               (/etc/mu300/languages, kept by updates; no file: all of them).
 #   vpn-xray, vpn-singbox, vpn-mihomo, vpn-dae   the VPN's engines (Xray-core with hev-socks5-tunnel, sing-box,
-#               mihomo, dae), each on its own, from the same module repository (mu300-vpn engine install NAME)
+#               mihomo, dae), each on its own, installed offline (mu300-vpn engine install NAME --from DIR)
 #   panel       the web panel for Ubuntu: Cockpit (Ubuntu's web console) and the MU300 page in it, on the LAN only
 #               (https://LAN-ADDRESS:9090, the Ubuntu account's password). Its command, mu300-panel, installs Cockpit's
 #               packages into the system (from the extra when it carries them, else from Ubuntu's archive) and, after
 #               an update replaced the system, again in the background at its first boot (mu300-extra link).
 #
-# MU300_RELEASE=TAG takes another release, MU300_RELEASE_URL=URL another server with the same files and SHA256SUMS,
-# MU300_VPN_URL=URL another place for the VPN module (a pinned tag: .../releases/download/v1.0.0), MU300_VPN_MODULE
-# the same as --from, MU300_EXTRA_FILE=FILE a
-# mu300-extra-NAME.tar.gz on this device (not checked: you chose it).
-# The download, the checks and the installation are mu300-update's own (fetch_verified, module_get, extra_unpack).
+# MU300_VPN_MODULE is the same as --from. MU300_EXTRA_FILE=FILE names a local archive you trust.
 BIN=${MU300_BIN:-/opt/mu300/bin}
 _lib=${MU300_LIB:-}
 MU300_LIB=1
@@ -232,37 +224,36 @@ dae_kernel_ok() {
     return 1
 }
 
-# install vpn|vpn-ENGINE [FROM]: the module, from FROM (a file, or a directory with SHA256SUMS) or its latest release.
+# install vpn|vpn-ENGINE [FROM]: the module, from FROM (a file, or a directory with SHA256SUMS).
 # vpn is the core with the engines the device needs (vpn_module_get): the engines first, the core last, and nothing
 # of the core changes when an engine cannot be had or installed.
 do_install_module() {
     name=$1
     from=${2:-${MU300_VPN_MODULE:-}}
+    [ -n "$from" ] || die "LOCKED: VPN 组件由本项目离线维护，请使用 mu300-extra install $name --from DIR"
     # dae is 33 MB of program and 25 MB of geodata that the 5.4 vendor kernel, and any kernel without BTF, cannot run:
     # said before anything is downloaded (MU300_DAE_ANY_KERNEL=1: for a kernel this device is about to boot)
     if [ "$name" = vpn-dae ] && [ "${MU300_DAE_ANY_KERNEL:-}" != 1 ] && ! why_=$(dae_kernel_ok); then
         die "vpn-dae was not installed: $why_ (MU300_DAE_ANY_KERNEL=1 installs it anyway, for a kernel this device is about to boot)"
     fi
     if [ "$name" != vpn ]; then
-        [ -n "$from" ] || say "downloading $(module_asset "$name") from $VPN_URL"
         module_get "$name" "$STAGE" "$from"; r=$?
         case $r in
             0) set_="$name $MODULE_FILE $MODULE_SHA" ;;
             3) set_= ;;
-            1) rm -rf "$STAGE"; die "$name was not installed: the VPN module could not be downloaded ($(offline_why); offline: mu300-extra install $name --from DIR, a directory with $(module_asset "$name") and the release's SHA256SUMS copied onto the device)" ;;
+            1) rm -rf "$STAGE"; die "$name was not installed: check the local packages and SHA256SUMS ( mu300-extra install $name --from DIR, a directory with $(module_asset "$name") and the release's SHA256SUMS copied onto the device)" ;;
             *) rm -rf "$STAGE"; die "$name was not installed" ;;
         esac
     else
-        [ -n "$from" ] || say "downloading the VPN module and the engines it needs ($(vpn_engines_wanted | tr '\n' ' ' | sed 's/ $//')) from $VPN_URL"
         vpn_module_get "$STAGE" "$from"; r=$?
         case $r in
             0) set_=$VPN_SET ;;
-            1) rm -rf "$STAGE"; die "vpn was not installed: the VPN module could not be downloaded ($(offline_why); offline: mu300-extra install vpn --from DIR, a directory with the module's tarballs and SHA256SUMS)" ;;
+            1) rm -rf "$STAGE"; die "vpn was not installed: check the local packages and SHA256SUMS ( mu300-extra install vpn --from DIR, a directory with the module's tarballs and SHA256SUMS)" ;;
             4) rm -rf "$STAGE"; die "vpn was not installed, and nothing was changed: the engines this device runs on must come with it (see above; offline: the engine tarballs, or mu300-linux-vpn.tar.gz, next to the core)" ;;
             *) rm -rf "$STAGE"; die "vpn was not installed" ;;
         esac
     fi
-    [ -n "$set_" ] || echo "$name $(extra_release "$name") is the latest release already"
+    [ -n "$set_" ] || echo "$name $(extra_release "$name") already matches the local package"
     done_=; bad_=
     while read -r n_ f_ s_; do
         [ -n "$n_" ] || continue
@@ -364,6 +355,7 @@ do_install() {
         extra_unpack "$name" "$MU300_EXTRA_FILE" "$(system_release)" || die "$name was not installed"
         rm -f "$EXTRA/.$name.sha256"
     else
+        release_online || die "LOCKED: 独立维护模式，请提供本地组件安装包"
         tag=${MU300_RELEASE:-$(system_release)}
         [ -n "$tag" ] || tag=$(latest_release)
         [ -n "$tag" ] || die "could not reach GitHub ($(offline_why))"
@@ -420,7 +412,7 @@ do_remove() {
         return 1
     fi
     # an engine the VPN runs on now: the kill switch would stay up with nothing behind it (it fails closed, and the
-    # service would fetch the engine again)
+    # service cannot restore missing engines by itself)
     if [ "$1" != vpn ] && extra_is_module "$1" && [ "${2:-}" != --force ] && vpn_engine_in_use "$1"; then
         echo "the VPN is on with a profile that runs on $1: turn it off or use another profile first (mu300-vpn off), or: mu300-extra remove $1 --force" >&2
         return 1

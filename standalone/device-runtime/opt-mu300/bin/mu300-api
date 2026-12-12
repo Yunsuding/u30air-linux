@@ -1576,6 +1576,7 @@ m_ussd_cancel() {
     only
     [ -x "$BIN/mu300-ussd" ] || refuse unsupported mu300-ussd
     tool 30 "$BIN/mu300-ussd" --cancel </dev/null || refuse failed "$ERR"
+    printf '%s\n' "$OUT" | tr -d '\r' | grep -qx OK || refuse failed "USSD cancellation not confirmed"
     ok
 }
 # network recovery: the dial again, from the radio up (Ubuntu: the mobile-data service; OpenWrt: the WAN)
@@ -1995,7 +1996,7 @@ m_job_clear() {
 
 # ------------------------------------------------------------------ the settings as one file (mu300-backup, FINDINGS 155)
 BACKUP=${MU300_BACKUP:-${SELF%/*}/mu300-backup}
-SECTION_LIST='(wifi|data|sim|locks|vpn|sms_forward|lan|system|ssh_keys|password)(,(wifi|data|sim|locks|vpn|sms_forward|lan|system|ssh_keys|password)){0,9}'
+SECTION_LIST='(wifi|data|sim|locks|vpn|sms_forward|traffic|lan|system|ssh_keys|password)(,(wifi|data|sim|locks|vpn|sms_forward|traffic|lan|system|ssh_keys|password)){0,10}'
 # pass_field: PASS the passphrase of the request (8-256 characters on one line), or empty
 pass_field() {
     PASS=

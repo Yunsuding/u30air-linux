@@ -70,6 +70,13 @@ def exec_remote(ssh: paramiko.SSHClient, cmd: str, password: str = "", use_sudo:
     stdin.channel.shutdown_write()
     out = stdout.read().decode(errors="replace")
     err = stderr.read().decode(errors="replace")
+    code = stdout.channel.recv_exit_status()
+    if code:
+        if out:
+            print(out, end="")
+        print(err.strip() or f"远端命令执行失败（退出码 {code}）", file=sys.stderr)
+        ssh.close()
+        raise SystemExit(code if 0 < code < 256 else 1)
     return out, err
 
 
@@ -97,6 +104,7 @@ def cmd_status(config: dict):
         ssh.close()
     except Exception as e:
         print(f"[-] 连接失败: {e}")
+        raise SystemExit(1) from e
 
 
 def cmd_run(config: dict, command: str, use_sudo: bool = False):
@@ -118,6 +126,7 @@ def cmd_run(config: dict, command: str, use_sudo: bool = False):
         ssh.close()
     except Exception as e:
         print(f"[-] 执行失败: {e}")
+        raise SystemExit(1) from e
 
 
 def cmd_reboot(config: dict, assume_yes: bool = False):
@@ -135,6 +144,7 @@ def cmd_reboot(config: dict, assume_yes: bool = False):
         print("[+] 重启指令已发送。")
     except Exception as e:
         print(f"[-] 发送重启指令失败: {e}")
+        raise SystemExit(1) from e
 
 
 def cmd_webui_restart(config: dict):
@@ -149,6 +159,7 @@ def cmd_webui_restart(config: dict):
         ssh.close()
     except Exception as e:
         print(f"[-] 重启服务失败: {e}")
+        raise SystemExit(1) from e
 
 
 def main():

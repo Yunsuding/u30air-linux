@@ -100,7 +100,7 @@ status() {
     fi
     case "$result" in failed|no_data|no_data_kept|reboot_required|restarting|rolled_back) error="\"$result\"";; esac
     [ "$busy" = 0 ] || can=0
-    printf '{"version":1,"ok":1,"supported":1,"slot1_supported":1,"active":%s,"default":%s,"hot":%s,"available":%s,"busy":%s,"phase":"%s","result":"%s","error":%s,"fallback":%s,"boot_check":%s,"boot_check_left":%s,"capabilities":{"boot_selection":true,"live_switch":true},"radio_ready":%s,"registered":null,"wan_up":%s}\n' \
+    printf '{"version":1,"ok":1,"supported":1,"slot1_supported":1,"active":%s,"default":%s,"hot":%s,"available":%s,"busy":%s,"phase":"%s","result":"%s","error":%s,"fallback":%s,"boot_check":%s,"boot_check_left":%s,"capabilities":{"boot_selection":true,"live_switch":true,"temporary_switch":true},"radio_ready":%s,"registered":null,"wan_up":%s}\n' \
         "$slot" "$boot" "$hot" "$can" "$busy" "$phase" "$result" "$error" "$fallback" "$check" "$left" "$radio" "$wan"
 }
 # raw DIRECTORY COMMAND: one command through a persistent owner; prints the answer whatever its result code.
@@ -318,6 +318,11 @@ wan_back() {
         systemctl restart --no-block mu300-mobile-data.service
     fi
 }
+# CLI keeps the historical default. WebUI explicitly opts out for temporary switches.
+save_switch_default() {
+    [ "${MU300_SIM_PERSIST:-1}" = 1 ] || return 0
+    sim_cfg_save_default "$1"
+}
 live_switch() {
     local target=$1 old had_data=0 rc=0 held=0
     old=$(active); case "$old" in 0|1) ;; *) fail 'Unknown active SIM; reboot first'; return 1;; esac
@@ -332,10 +337,10 @@ live_switch() {
     [ ! -d "$R/sim-radio.lock" ] || { fail 'A SIM radio change is running; try again'; return 1; }
     # Mobile data switched off on purpose? Then it stays off, whichever card ends up in use, and there is no bearer
     # to wait for before the choice is saved.
-    if sim_wan_held_down; then held=1; fi
+    if sim_wan_held_down || [ "${MU300_SIM_RADIO_ONLY:-0}" = 1 ]; then held=1; fi
     if [ "$old" = "$target" ]; then
         [ "$held" = 1 ] || wan_wait || { atomic "$R/sim-result" no_data; fail 'Active SIM has no data; use default for next-boot selection'; return 1; }
-        sim_cfg_save_default "$target" || return 1
+        save_switch_default "$target" || return 1
         [ "$held" = 1 ] || sim_seen_add "$target" || true
         atomic "$R/sim-result" switched
         rm -f "$FALLBACK"; status; return 0
@@ -391,7 +396,7 @@ live_switch() {
     # Mobile data off: the card is in use and, as the user chose it, the boot default. Nothing proves it has data, as
     # nothing would at the next boot either: a second card whose connection was off is kept there (mu300-sim2-warmup).
     if [ "$held" = 1 ]; then
-        sim_cfg_save_default "$target" || {
+        save_switch_default "$target" || {
             atomic "$R/sim-result" failed; fail 'SIM switched but the boot default could not be saved'; return 1; }
         rm -f "$FALLBACK"
         atomic "$R/sim-result" switched
@@ -400,7 +405,7 @@ live_switch() {
     fi
     atomic "$R/sim-phase" waiting_for_data
     if wan_back && wan_wait; then
-        if ! sim_cfg_save_default "$target"; then
+        if ! save_switch_default "$target"; then
             atomic "$R/sim-result" failed
             fail 'SIM switched but the boot default could not be saved'; return 1
         fi
@@ -452,6 +457,7 @@ case $1 in
     default) sim_cfg_save_default "$(( $2-1 ))"; rm -f "$FALLBACK"; status;;
     hot) sim_cfg_save_hot "$2"; rm -f "$FALLBACK"; status;;
     switch)
+        atomic "$R/sim-result" idle
         # The whole operation is bounded: switch (about 15 s of AT), the wait for a bearer (60 s), one rollback
         # (15 s) and two dials fit in 300 s; past it the switch is ended and the radio state declared unknown.
         # The same guard watches this process: killed outright (SIGKILL, out of memory) it can clean nothing up -

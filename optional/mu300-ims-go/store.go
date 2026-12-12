@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -15,13 +16,13 @@ import (
 )
 
 const (
-	maxMessagesStore = 200
+	maxMessagesStore = 500
 	maxLogEvents     = 40
 )
 
 var (
-	reNonDigits = regexp.MustCompile(`[^0-9]`)
-	reNonHex    = regexp.MustCompile(`[^0-9A-Fa-f]`)
+	reNonDigits   = regexp.MustCompile(`[^0-9]`)
+	reNonHex      = regexp.MustCompile(`[^0-9A-Fa-f]`)
 	reOTPPatterns = []*regexp.Regexp{
 		regexp.MustCompile(`(?i)\b(?:OTP|code|passcode|pin|verification(?:\s+code)?)\b(?:\s+for\s+[^:.\n]{1,40})?\s*(?:is|=|:|：)\s*['"]?([A-Za-z0-9]{4,10})['"]?`),
 		regexp.MustCompile(`(?:验证码|动态码|校验码|安全码|一次性密码)\s*(?:是|为|:|：|【|\[)?\s*['"]?([A-Za-z0-9]{4,10})['"]?`),
@@ -171,14 +172,59 @@ func extractOTPCode(text string) string {
 	return ""
 }
 
-func loadMessages(path string) []MessageRecord {
+// Keep the original fields, including Python-only audio and translation metadata.
+func readMessageStore(path string, writing bool) (map[string]json.RawMessage, []json.RawMessage, error) {
+	doc := make(map[string]json.RawMessage)
 	raw, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return doc, nil, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	rows := bytes.TrimSpace(raw)
+	if len(rows) > 0 && rows[0] == '{' {
+		if err := json.Unmarshal(rows, &doc); err != nil {
+			return nil, nil, err
+		}
+		rows = bytes.TrimSpace(doc["items"])
+	}
+	if v, ok := doc["version"]; ok && string(v) != "1" {
+		return nil, nil, fmt.Errorf("unsupported message store version")
+	}
+	var items []json.RawMessage
+	if len(rows) == 0 || rows[0] != '[' || json.Unmarshal(rows, &items) != nil {
+		return nil, nil, fmt.Errorf("invalid message store")
+	}
+	for _, item := range items {
+		if len(item) == 0 || item[0] != '{' {
+			return nil, nil, fmt.Errorf("invalid message record")
+		}
+	}
+	if writing && doc["version"] == nil {
+		backup := path + ".pre-v1"
+		if _, err := os.Stat(backup); os.IsNotExist(err) {
+			if err := atomicWriteFile(backup, raw, 0o600); err != nil {
+				return nil, nil, err
+			}
+		} else if err != nil {
+			return nil, nil, err
+		}
+	}
+	return doc, items, nil
+}
+
+func loadMessages(path string) []MessageRecord {
+	_, rows, err := readMessageStore(path, false)
 	if err != nil {
 		return nil
 	}
-	var items []MessageRecord
-	if err := json.Unmarshal(raw, &items); err != nil {
-		return nil
+	items := make([]MessageRecord, 0, len(rows))
+	for _, row := range rows {
+		var item MessageRecord
+		if err := json.Unmarshal(row, &item); err == nil {
+			items = append(items, item)
+		}
 	}
 	return items
 }
@@ -196,14 +242,35 @@ func appendMessage(path string, rec MessageRecord) error {
 	if rec.Channel == "" {
 		rec.Channel = "vowifi"
 	}
-	items := loadMessages(path)
-	out := make([]MessageRecord, 0, min(maxMessagesStore, len(items)+1))
-	out = append(out, rec)
-	out = append(out, items...)
-	if len(out) > maxMessagesStore {
-		out = out[:maxMessagesStore]
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
 	}
-	return atomicWriteJSON(path, out, 0o600)
+	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := lockMessageFile(lock.Fd()); err != nil {
+		return err
+	}
+	doc, items, err := readMessageStore(path, true)
+	if err != nil {
+		return err
+	}
+	row, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+	items = append([]json.RawMessage{row}, items...)
+	if len(items) > maxMessagesStore {
+		items = items[:maxMessagesStore]
+	}
+	doc["version"] = json.RawMessage("1")
+	doc["items"], err = json.Marshal(items)
+	if err != nil {
+		return err
+	}
+	return atomicWriteJSON(path, doc, 0o600)
 }
 
 func appendEventJSONL(path string, ev PushEventRecord) error {

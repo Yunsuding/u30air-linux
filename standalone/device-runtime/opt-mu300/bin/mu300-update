@@ -1,33 +1,21 @@
 #!/bin/sh
-# Update the installed systems from a published release, on the device itself.
-#   mu300-update check            what is installed, what is the newest release
-#   mu300-update version          what is installed (no network needed)
-#   mu300-update apply [OS...]    download, unpack and switch (default: every installed system), then the kernel and
-#                                 the boot image (MU300_UBUNTU=24.04|26.04: move Ubuntu to that release). Everything
-#                                 you added to the system or changed in it is carried over; packages installed on the
-#                                 device are installed again at the first boot (--no-reinstall: not). --no-rollback:
-#                                 the previous system is not kept, which needs no room for a copy of your files
-#   mu300-update report           what the last updates carried over, set aside or put back (/etc/mu300/update-report)
-#   mu300-update boot             only the kernel and the boot image
-#   mu300-update rollback [OS]    go back to the previous version kept as <os>.old
-#   mu300-update rollback-boot    go back to the previous boot image
-#   mu300-update kernel [5.4|6.18|7.2|7.3]  show, or change, the kernel (vendor 5.4, mainline 6.18 LTS, 7.2 stable or
-#                                 7.3, the newest mainline release) and install it
-#   mu300-update clean            delete the kept <os>.old copies
-#   mu300-update notice           only look: a note for the login message and mu300-toolkit when a newer release is
-#                                 out (at boot and every 6 hours; nothing is installed without apply)
-#   mu300-update source [URL|off]  show where the release files come from (the environment, /etc/mu300/update-source,
-#                                 or GitHub), put a mirror of them in that file (URL), or take it out (off). A mirror
-#                                 that cannot be reached is said once, and the rest of that run comes from GitHub
+# Standalone U30 Air: local maintenance. The timer never queries a release server.
+#   mu300-update version|status   installed versions and local state
+#   mu300-update check            explain local mode unless a release repository is explicitly selected
+#   mu300-update report           what the last update carried over
+#   mu300-update rollback [OS]    return to a previously retained system
+#   mu300-update rollback-boot    return to a previously retained boot image
+#   mu300-update kernel           show the selected kernel
+#   mu300-update clean            delete retained systems
+#   mu300-update source           show the active maintenance mode
+# Offline apply also requires the existing MU300_ALLOW_UPSTREAM_UPDATE=1 opt-in.
 #   mu300-update apply --from FILE|DIR   the same update without the network: from a Magisk zip of a release, or a
 #                                 directory with a release's files and their SHA256SUMS (--unsigned: one the project's
 #                                 release key cannot vouch for)
 #   mu300-update apply --downgrade   go to a release older than what is installed (online or --from): never by itself
 #   mu300-update status|releases|inspect FILE   JSON for a panel (see "for a panel" below)
-# Installed extras (mu300-extra: LuCI's languages) are updated with the release, the VPN module (mu300-vpn and its
-# engines, from github.com/dikeckaan/mu300-linux-vpn) to its latest release. A device that uses the VPN is never left
-# without it or its engines: when they cannot be had, apply stops before it changes anything (MU300_VPN_MODULE=FILE|DIR,
-# or the module's tarballs and SHA256SUMS copied to /mnt/mu300-disk/.mu300-update/vpn/, serve them offline).
+# VPN modules stay local: use MU300_VPN_MODULE=FILE|DIR or stage the tarballs and SHA256SUMS in
+# /mnt/mu300-disk/.mu300-update/vpn/. The checked local updater handles the whole offline transaction.
 #
 # How it works: the new filesystem is unpacked next to the old one as <os>.new on the Linux partition, everything
 # that is yours in the old one (what its image did not bring, or brought and you changed: the carry block) and the
@@ -39,7 +27,11 @@
 # boot_update). An mu300-update from before that installs the new system, which brings the new mu300-update: after
 # a reboot (the running system is still the old one until then), "mu300-update apply" updates the boot image too.
 export PATH="$PATH:/opt/mu300/bin:/opt/mu300/busybox-bin:/usr/sbin:/sbin"
-REPO=${MU300_REPO:-dikeckaan/mu300-linux}
+# No default repository. The compatibility switch by itself never enables network access,
+# including when mu300-extra sources this file with MU300_LIB=1.
+REPO=${MU300_REPO:-}
+release_online() { [ "${MU300_ALLOW_UPSTREAM_UPDATE:-0}" = 1 ] && [ -n "$REPO" ] && [ -z "${MU300_FROM:-}" ]; }
+local_notice() { echo "LOCKED: U30 Air 独立维护模式。请使用本项目离线升级包，未查询在线版本。" >&2; }
 DISK=${MU300_DISK:-/mnt/mu300-disk}
 CONF=/etc/mu300
 VERSION_FILE=$CONF/image-version
@@ -187,6 +179,7 @@ fetch_base() {
     printf '%s\n' "${MU300_RELEASE_URL:-${MU300_DOWNLOAD_URL:-https://github.com/$REPO/releases/download}/$1}"
 }
 fetch_stdout() {  # fetch_stdout URL (exit 9: the mirror of this run could not be reached)
+    release_online || return 1
     _try=1
     while :; do
         if have curl; then _out=$(curl -fsSL --connect-timeout 30 --max-time 120 --retry 3 "$1"); _rc=$?
@@ -203,6 +196,7 @@ fetch_stdout() {  # fetch_stdout URL (exit 9: the mirror of this run could not b
     done
 }
 fetch_file() {  # fetch_file URL OUT (resumes a partial OUT; exit 9: the mirror of this run could not be reached)
+    release_online || return 1
     # what the file holds before the attempt: a transfer that arrived and then failed wrote bytes, and that is a
     # source that answered - the loop resumes it here rather than moving the run to github.com
     _had=$(wc -c 2>/dev/null < "$2" || printf '0\n')
@@ -225,6 +219,7 @@ fetch_verified() {
     progress file "$2"
     # (apply --from: the release is a file or a directory, see from_verified)
     [ -z "${MU300_FROM:-}" ] || { from_verified "$@"; return; }
+    release_online || { local_notice; return 1; }
     # the release source of this run (MU300_RELEASE_URL: another server with the same files and SHA256SUMS, as for
     # install.sh - fetch_base knows the three of them)
     base=$(fetch_base "$1")
@@ -447,9 +442,7 @@ mounted_disk() {
     die "the Linux partition is not mounted at $DISK"
 }
 
-# notice: the note that a newer release is out. It is shown at login (Ubuntu: the motd, OpenWrt: /etc/profile.d)
-# and at the top of mu300-toolkit. Nothing is ever installed by itself: an update that went wrong on a device
-# nobody is watching could leave it unreachable.
+# The legacy timer may still exist after an upgrade. Keep the local report, drop stale release hints.
 NOTICE=${MU300_NOTICE:-/run/mu300/update-available}
 MOTD_DIR=${MU300_MOTD_DIR:-/run/motd.d}
 notice() {
@@ -463,20 +456,8 @@ notice() {
             rm -f "$MOTD_DIR/61-mu300-update-report"
         fi
     fi
-    latest=$(latest_release)
-    [ -n "$latest" ] || return 1   # offline: the note stays as it was, the next round asks again
-    inst=$(installed_version)
-    mkdir -p "${NOTICE%/*}"
-    # (newer: the release tags, docs/FINDINGS.md 125) a test release newer than the newest is no reason to note; a
-    # system that is no release (unknown, a build of one's own) hears of every one
-    if newer "$latest" "$inst" || { tag_ok "$latest" && ! tag_ok "$inst"; }; then
-        printf 'mu300-linux %s is out (this is %s): sudo mu300-update apply\n' "$latest" "$inst" > "$NOTICE"
-    else
-        rm -f "$NOTICE"
-    fi
-    [ -e /etc/openwrt_release ] && [ -z "${MU300_MOTD_DIR:-}" ] && return 0
-    mkdir -p "$MOTD_DIR" && chmod 755 "$MOTD_DIR"
-    if [ -s "$NOTICE" ]; then cp "$NOTICE" "$MOTD_DIR/60-mu300-update"; else rm -f "$MOTD_DIR/60-mu300-update"; fi
+    # Remove a stale update prompt left by an older image, even if the old timer is still enabled.
+    rm -f "$NOTICE" "$MOTD_DIR/60-mu300-update" 2>/dev/null || :
 }
 
 # version: what is installed, without the network (mu300-toolkit's summary shows it)
@@ -1835,6 +1816,7 @@ asset_kb() {
     if [ -n "${MU300_FROM:-}" ]; then
         _as=$(from_member "$2" 2>/dev/null | wc -c | tr -d ' ')
     else
+        release_online || return 1
         if [ -z "${ASSET_JSON+x}" ]; then
             _aa=${MU300_API_URL:-https://api.github.com/repos/$REPO}/releases/tags/$1
             if have curl; then ASSET_JSON=$(curl -fsSL --connect-timeout 15 --max-time 30 "$_aa" 2>/dev/null) || ASSET_JSON=
@@ -2074,8 +2056,8 @@ apply_one() {  # apply_one OS TAG
 # that has mu300-extra exists. Two kinds:
 #   lang         a release asset of mu300-linux, mu300-extra-lang.tar.gz (tools/make-extra.sh: ./name, ./release,
 #                ./components, ./languages, ./manifest, ./i18n/<catalogs>), for the release it was published with
-#   vpn, vpn-xray, vpn-singbox, vpn-mihomo, vpn-dae   the VPN module, released on its own by
-#                github.com/dikeckaan/mu300-linux-vpn under fixed names (mu300-linux-vpn-core.tar.gz for vpn - the
+#   vpn, vpn-xray, vpn-singbox, vpn-mihomo, vpn-dae   the VPN module, packaged in
+#                local archives under fixed names (mu300-linux-vpn-core.tar.gz for vpn - the
 #                core, mu300-vpn without an engine - and mu300-linux-vpn-ENGINE.tar.gz for the engines, SHA256SUMS):
 #                ./VERSION, ./components, ./requires ("mu300-linux vYYYY.MM.DD", the oldest system it works with),
 #                ./bin/<programs>, ./hooks/link, ./hooks/unlink - which make one system use it (sh hooks/link SYSROOT,
@@ -2087,15 +2069,11 @@ EXTRA=$DISK/extra
 EXTRAS="vpn lang vpn-mihomo panel vpn-xray vpn-singbox vpn-dae"
 # the engines, each an extra of the VPN module
 VPN_ENGINE_EXTRAS="vpn-xray vpn-singbox vpn-mihomo vpn-dae"
-VPN_REPO=dikeckaan/mu300-linux-vpn
-# MU300_VPN_URL: another place with the module's files and SHA256SUMS (a pinned tag: .../releases/download/v1.0.0,
-# or a local server)
-VPN_URL=${MU300_VPN_URL:-https://github.com/$VPN_REPO/releases/latest/download}
 # where an update looks for a module copied onto the device by hand (the tarball and its SHA256SUMS)
 VPN_STAGED=$DISK/.mu300-update/vpn
 extra_desc() {
     case $1 in
-        vpn) echo "the VPN toolkit (mu300-vpn: profiles, kill switch), the module of github.com/$VPN_REPO; the engines are the vpn-* extras, the ones the profiles need come along (about 0.1 MB, with xray 15 MB)" ;;
+        vpn) echo "the VPN toolkit (mu300-vpn: profiles, kill switch), installed offline with --from DIR; the engines are the vpn-* extras, the ones the profiles need come along (about 0.1 MB, with xray 15 MB)" ;;
         lang) echo "LuCI (the web interface) in 40 more languages, the MU300 panel in 29 of them; OpenWrt only (about 2 MB to download, 6 MB installed)" ;;
         vpn-xray) echo "Xray-core and hev-socks5-tunnel, the engine of mu300-vpn's VLESS, VMess, Trojan, Shadowsocks and Xray JSON profiles (about 15 MB to download, 40 MB installed)" ;;
         vpn-singbox) echo "sing-box, the engine of mu300-vpn's sing-box JSON profiles, and of VLESS links behind the kill switch (about 15 MB to download, 40 MB installed)" ;;
@@ -2113,10 +2091,7 @@ module_asset() {
         vpn-mihomo|vpn-xray|vpn-singbox|vpn-dae) echo "mu300-linux-$1.tar.gz" ;;
     esac
 }
-# module_url NAME: where the VPN module's release files are
-module_url() { echo "$VPN_URL"; }
-# module_what NAME: what the messages call it
-module_what() { echo "the VPN module ($VPN_URL)"; }
+
 extra_known() { case " $EXTRAS " in *" $1 "*) return 0 ;; esac; return 1; }
 # extra_own NAME: NAME can be an extra of the user's own - one that is not in this list, installed from a file the user
 # copied onto the device (mu300-extra install NAME --from FILE). It is never downloaded, never updated by mu300-update,
@@ -2430,57 +2405,28 @@ module_from() {
     [ -n "$_w" ] || echo "note: $1 is installed unverified ($_uv=1)" >&2
     MODULE_FILE=$_c
 }
-# module_download NAME DIR [ASSET]: the module's latest release (VPN_URL) into DIR, checked against that release's
-# SHA256SUMS (fetched every time: under releases/latest the same name is a new file with every release)
-module_download() {
-    _a=${3:-$(module_asset "$1")}
-    module_asset_ok "$_a" || { echo "not a file name of a module: refused" >&2; return 1; }
-    module_vdir || { echo "cannot create a private directory under $EXTRA" >&2; return 1; }
-    mkdir -p "$2" || return 1
-    _mu=$(module_url "$1")
-    _s=$(fetch_stdout "$_mu/SHA256SUMS") && [ -n "$_s" ] ||
-        { echo "cannot download SHA256SUMS of $(module_what "$1")" >&2; return 1; }
-    _w=$(printf '%s\n' "$_s" | awk -v f="$_a" '$2 == f || $2 == "*" f {print $1; exit}')
-    sha_ok "$_w" || { echo "$_a is not part of the release of $(module_what "$1"), or its SHA256SUMS line is no hash" >&2; return 1; }
-    MODULE_SHA=$_w
-    # the installed one is this release's: nothing to download
-    [ -d "$EXTRA/$1/bin" ] && [ "$(cat "$EXTRA/.$1.sha256" 2>/dev/null)" = "$_w" ] && return 3
-    for _try in 1 2 3; do
-        if [ -s "$2/$_a" ] || { rm -f "$2/$_a"; fetch_file "$_mu/$_a" "$2/$_a"; }; then
-            if _c=$(module_copy "$2/$_a" "$_a") && [ "$(sha_of "$_c")" = "$_w" ]; then
-                rm -f "$2/$_a"; MODULE_FILE=$_c; return 0
-            fi
-            [ -z "${_c:-}" ] || rm -f "$_c"
-        fi
-        rm -f "$2/$_a"
-    done
-    echo "downloading $_a failed" >&2
-    return 1
-}
-
-# module_get NAME DIR [FROM]: FROM (a file or a directory) when given, else the download into DIR. For vpn, the core
+# module_get NAME DIR FROM: only files supplied locally, even in library mode. For vpn, the core
 # (mu300-linux-vpn-core.tar.gz), else the bundle (mu300-linux-vpn.tar.gz: a release or a copy from before the
 # engine extras); MODULE_BUNDLE=1 when what it got (or what is installed, status 3) carries xray and sing-box.
 # module_get vpn-bundle DIR [FROM]: the bundle alone, as the vpn extra (FROM a directory)
 module_get() {
     MODULE_FILE= MODULE_SHA= MODULE_BUNDLE=
+    [ -n "${3:-}" ] || { echo "LOCKED: VPN 组件仅接受本地安装包，请使用 mu300-extra install $1 --from DIR" >&2; return 1; }
     if [ "$1" = vpn-bundle ]; then
         _mg=0
-        if [ -n "${3:-}" ]; then module_from "$3" vpn "$(module_asset vpn-bundle)" || _mg=$?
-        else module_download vpn "$2" "$(module_asset vpn-bundle)" || _mg=$?; fi
+        module_from "$3" vpn "$(module_asset vpn-bundle)" || _mg=$?
         case $_mg in 0) MODULE_BUNDLE=1 ;; 3) [ ! -x "$EXTRA/vpn/bin/xray" ] || MODULE_BUNDLE=1 ;; esac
         return "$_mg"
     fi
-    if [ "$1" != vpn ] || { [ -n "${3:-}" ] && [ ! -d "$3" ]; }; then
-        if [ -n "${3:-}" ]; then module_from "$3" "$1"; else module_download "$1" "$2"; fi
-        _mg=$?
+    if [ "$1" != vpn ] || [ ! -d "$3" ]; then
+        _mg=0
+        module_from "$3" "$1" || _mg=$?
     else
         _mg=0
-        if [ -n "${3:-}" ]; then module_from "$3" vpn 2>/dev/null || _mg=$?; else module_download vpn "$2" 2>/dev/null || _mg=$?; fi
+        module_from "$3" vpn 2>/dev/null || _mg=$?
         if [ "$_mg" != 0 ] && [ "$_mg" != 3 ]; then
             _mg2=0
-            if [ -n "${3:-}" ]; then module_from "$3" vpn "$(module_asset vpn-bundle)" || _mg2=$?
-            else module_download vpn "$2" "$(module_asset vpn-bundle)" || _mg2=$?; fi
+            module_from "$3" vpn "$(module_asset vpn-bundle)" || _mg2=$?
             # (the core's status when neither is to be had: offline stays offline)
             case $_mg2 in 0|3) _mg=$_mg2 ;; esac
         fi
@@ -2676,9 +2622,7 @@ vpn_stage_hint() {
     _eng=$(vpn_engines_wanted | sed 's/^vpn-//' | tr '\n' ' ')
     printf '\nCopy SHA256SUMS and mu300-linux-vpn-core.tar.gz with the engines this device needs (%s:\n' "${_eng% }" >&2
     printf 'mu300-linux-vpn-ENGINE.tar.gz each) - or mu300-linux-vpn.tar.gz, the core with xray and sing-box - from\n' >&2
-    printf 'https://github.com/%s/releases/latest into %s/ on this device\n' "$VPN_REPO" "$VPN_STAGED" >&2
-    printf '(or: MU300_VPN_MODULE=/path/to/that/directory mu300-update apply), or get the device online, and run\n' >&2
-    printf 'mu300-update apply again.\n' >&2
+    printf 'your local release into %s/ on this device, or specify MU300_VPN_MODULE=DIR.\n' "$VPN_STAGED" >&2
 }
 
 # extras_to_fetch TAG: the extras of the mu300-linux release an update to TAG downloads - the installed ones that are
@@ -2694,7 +2638,7 @@ extras_to_fetch() {
 
 # modules_fetch TAG "OS...": before anything is changed, the VPN module the device will have after the update (the core
 # and the engines, vpn_module_get): MODULES_NEW gets its "NAME FILE SHA" lines for modules_install. MU300_VPN_MODULE
-# (a file or a directory), else the copies in VPN_STAGED, else the download. When the VPN is in use, the update
+# (a file or a directory), else the copies in VPN_STAGED, else retain installed modules. When the VPN is in use, the update
 # replaces a system and there is no module, it stops here: the new systems have no mu300-vpn, and a VPN with its kill
 # switch would leave the device with no connection after the reboot. An installed module whose set cannot be had
 # stays as it is, engines and all.
@@ -2705,8 +2649,16 @@ modules_fetch() {
     if [ -z "$_from" ] && { [ -s "$VPN_STAGED/$(module_asset vpn)" ] || [ -s "$VPN_STAGED/$(module_asset vpn-bundle)" ]; }; then
         _from=$VPN_STAGED
     fi
+    if [ -z "$_from" ]; then
+        # No module in this local release. Keep the installed core and engines in place.
+        if [ -n "$2" ] && vpn_in_use "$2" && ! vpn_module_in "$EXTRA/vpn"; then
+            vpn_stage_hint
+            die "VPN module missing from the device and the release: nothing was changed"
+        fi
+        return 0
+    fi
     if ! vpn_in_use "$2"; then
-        # engines without the core (it was removed): each follows its latest release, never fatal
+        # Engines without the core can be updated from separate local archives.
         _ef=$_from; [ -z "$_from" ] || [ -d "$_from" ] || _ef=$(dirname "$_from")
         for _x in $VPN_ENGINE_EXTRAS; do
             [ -d "$EXTRA/$_x/bin" ] || continue
@@ -2729,7 +2681,7 @@ modules_fetch() {
                vpn_stage_hint
                die "this device uses the VPN, whose toolkit (mu300-vpn) is a module of its own now that the new systems do not carry, and it could not be had: nothing was changed"
            else
-               echo "extra vpn: the VPN module could not be had; once the device is online: mu300-extra install vpn" >&2
+               echo "extra vpn: the VPN module could not be had; use mu300-extra install vpn --from DIR" >&2
            fi ;;
     esac
     return 0
@@ -3543,7 +3495,8 @@ apply() {
     # $0 is usually the link in /usr/local/bin: the file it points to is replaced, never the link (a file there
     # would be kept by every later update, with usr/local, and hide the updater of the system)
     self=$(readlink -f "$0" 2>/dev/null || echo "$0")
-    if [ -z "${MU300_SELF_UPDATED:-}" ] && fetch_verified "$tag" mu300-update 2>/dev/null &&
+    # An offline bundle may contain an older updater with online defaults. Keep this local updater in control.
+    if release_online && [ -z "${MU300_SELF_UPDATED:-}" ] && fetch_verified "$tag" mu300-update 2>/dev/null &&
         ! cmp -s "$STAGE/mu300-update" "$self" && sh -n "$STAGE/mu300-update" && from_handover "$STAGE/mu300-update"; then
         printf 'continuing with the mu300-update of %s\n' "$tag"
         keepalive_stop
@@ -4309,7 +4262,7 @@ status_json() {
         "$([ -n "$_lh" ] && jstr "$({ tr '\0' ' ' < "/proc/$_lh/cmdline"; } 2>/dev/null | sed 's/ *$//')" || printf null)"
     # the note of a newer release (notice, at boot and every 6 hours): its tag
     _nt=$(sed -n 's/^mu300-linux \(v[0-9.]*\) is out .*/\1/p' "$NOTICE" 2>/dev/null | head -n1)
-    tag_ok "$_nt" || _nt=
+    release_online && tag_ok "$_nt" || _nt=
     _vt=none; if have usign; then _vt=usign; elif have openssl; then _vt=openssl; fi
     printf '"notice":%s,"signing":{"key":%d,"tool":"%s"},"source":%s}\n' "$(jstr "$_nt")" "$([ "$(key_state)" = none ] && echo 0 || echo 1)" "$_vt" "$(source_json)"
 }
@@ -4414,6 +4367,7 @@ source_state() {
 # source_json: the release source of this run, for a panel (status_json). Only the file and GitHub can be in force
 # there: the adapter clears every environment variable that names a source before it runs the updater.
 source_json() {
+    release_online || { printf '{"files":null,"from":"local"}\n'; return; }
     _st=$(source_state MU300_DOWNLOAD_URL); _so=${_st%% *}; _sv=${_st#* }
     case $_so in
         github) printf '{"files":null,"from":"github"}\n' ;;
@@ -4421,6 +4375,7 @@ source_json() {
     esac
 }
 source_show() {
+    release_online || { echo "U30 Air 独立维护模式，更新源为本地离线包"; return; }
     _st=$(source_state MU300_DOWNLOAD_URL); _so=${_st%% *}; _sv=${_st#* }
     case $_so in
         env) if [ -n "${MU300_RELEASE_URL:-}" ]; then
@@ -4486,34 +4441,31 @@ esac
 
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 1; }
 # ---- U30 Air Standalone Self-Maintained Safety Guard ----
-if [ "${MU300_ALLOW_UPSTREAM_UPDATE:-0}" != "1" ]; then
-    case ${1:-check} in
-        notice)
-            rm -f "${NOTICE:-/etc/mu300/update-notice}" /run/mu300-update-notice 2>/dev/null || :
-            exit 0 ;;
-        apply|boot|check|releases)
-            echo "LOCKED: U30 Air 已处于独立自主维护模式 (Ubuntu 24.04 LTS + Linux 5.4.254, v2026.10.27.2)。" >&2
-            echo "上游已转向维护 OpenWrt，在线更新已锁定以保护定制电源与分流底座。" >&2
-            echo "如需使用本地离线镜像包恢复，请显式指定: sudo MU300_ALLOW_UPSTREAM_UPDATE=1 mu300-update ..." >&2
-            exit 1 ;;
-        kernel)
-            if [ $# -gt 1 ]; then
-                echo "LOCKED: 内核切换已锁定在厂商 5.4.254 驱动底座 (保障 SQC 0mA 零循环旁路充电与展锐基带驱动)。" >&2
-                exit 1
-            fi ;;
-    esac
-fi
+case ${1:-check} in
+    notice) notice; exit $? ;;
+    check|boot|releases) release_online || { local_notice; exit 1; } ;;
+    kernel) [ "$#" -eq 1 ] || release_online || { local_notice; exit 1; } ;;
+    source) case ${2:-} in ''|off) ;; *) release_online || { local_notice; exit 1; } ;; esac ;;
+    apply)
+        [ "${MU300_ALLOW_UPSTREAM_UPDATE:-0}" = 1 ] || { local_notice; exit 1; }
+        shift
+        apply_options "$@"
+        [ -n "${MU300_FROM:-}" ] || release_online || { local_notice; exit 1; }
+        set -- apply ;;
+esac
 case ${1:-check} in
     apply|boot|kernel|rollback|rollback-boot|clean|accounts)
         lock_take; trap 'unpack_abort; keepalive_stop; resume_data; lock_drop' EXIT; trap 'exit 130' INT TERM HUP ;;
 esac
-source_conf
-case ${1:-check} in apply|boot|kernel) keepalive_start ;; esac
+if release_online; then
+    source_conf
+    case ${1:-check} in apply|boot) keepalive_start ;; kernel) [ "$#" -eq 1 ] || keepalive_start ;; esac
+fi
 case ${1:-check} in
     check) check ;;
     version) version ;;
     # (apply_options: --from FILE|DIR, --unsigned, --downgrade, the offline source; the rest is apply's, as words)
-    apply) shift; apply_options "$@"; apply $APPLY_ARGS ;;
+    apply) apply $APPLY_ARGS ;;
     status) shift; status_json "$@" ;;
     releases) mounted_disk; releases_json ;;
     inspect) mounted_disk; inspect_json "${2:-}" ;;
@@ -4525,9 +4477,8 @@ case ${1:-check} in
     kernel) shift; kernel_cmd "$@" ;;
     accounts) accounts ;;
     clean) clean ;;
-    notice) notice ;;
     report) report ;;
     source) shift; source_cmd "$@" ;;
-    -h|--help|help) sed -n '2,30s/^# \{0,1\}//p' "$0" ;;
+    -h|--help|help) sed -n '2,/^# How it works:/{ /^# How it works:/q; s/^# \{0,1\}//p; }' "$0" ;;
     *) echo "usage: mu300-update check|version|apply [--no-reinstall] [--no-rollback] [ubuntu|openwrt|openwrt-luci ...]|boot|kernel [5.4|6.18|7.2|7.3]|rollback [os]|rollback-boot|clean|report|notice|source [URL|off]|status|releases|inspect FILE" >&2; exit 2 ;;
 esac

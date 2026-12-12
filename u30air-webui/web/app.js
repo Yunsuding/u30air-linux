@@ -1,7 +1,7 @@
 // U30 Air WebUI — Core Shell, Global Event Delegation & Lazy ES Module Loader
 // Strict CSP compatible (script-src 'self', zero inline event attributes, zero personal strings)
 
-const MODULE_VERSIONS = {"cellular_sim.js": "bb0acd83", "esim_vowifi.js": "e583a184", "lan_wifi.js": "71c56b93", "power_system.js": "91b3d4d1", "sms_comm.js": "d439a483", "vpn.js": "ccc35890"};
+const MODULE_VERSIONS = {"cellular_sim.js": "7711178d", "esim_vowifi.js": "3940de68", "lan_wifi.js": "c3438f5e", "power_system.js": "fdd6be96", "sms_comm.js": "0fc00b7e", "vpn.js": "0ecbd63a"};
 
 const TAB_MODULES = {
   overview: [],
@@ -121,6 +121,8 @@ const ACTION_MODULE_MAP = {
   refreshSingleSub: 'vpn.js',
   deleteSingleSub: 'vpn.js',
   addSubscription: 'vpn.js',
+  editSubscription: 'vpn.js',
+  cancelSubscriptionEdit: 'vpn.js',
   loadVpnProfiles: 'vpn.js',
   addProfileDirect: 'vpn.js',
   removeVpnProfile: 'vpn.js',
@@ -168,6 +170,11 @@ const ACTION_MODULE_MAP = {
   renderVowifiStatus: 'esim_vowifi.js',
   onVowifiPresetChange: 'esim_vowifi.js',
   onVowifiRouteModeChange: 'esim_vowifi.js',
+  onVowifiTargetLangChange: 'esim_vowifi.js',
+  armVowifiVoiceOtp: 'esim_vowifi.js',
+  disarmVowifiVoiceOtp: 'esim_vowifi.js',
+  testVowifiGemini: 'esim_vowifi.js',
+  retranscribeVowifiVoice: 'esim_vowifi.js',
   saveCurrentVowifiPolicy: 'esim_vowifi.js',
   deleteVowifiPolicy: 'esim_vowifi.js',
   saveVowifiConfig: 'esim_vowifi.js',
@@ -935,9 +942,8 @@ async function doLogin() {
       document.getElementById('top-user-name').innerText = res.username || u;
       showToast('登录成功，欢迎回来');
       fetchOverview();
-      fetchRealtimeNet();
       startPolling();
-      requestAnimationFrame(renderTrafficChart);
+      await switchTab(currentActiveTab);
     } else {
       errEl.innerText = (res && (res.error || res.detail)) || '用户名或密码不正确';
       errEl.classList.remove('hidden');
@@ -1164,6 +1170,7 @@ async function switchTab(tabId) {
 
   if (targetTab === 'network') invokeAction('loadNetworkTab');
   else if (targetTab === 'esim') {
+    window.resumeEsimDownload?.();
     invokeAction('loadEsimOverview', false);
     invokeAction('loadVowifiStatus', false);
     invokeAction('loadCommPushConfig');
@@ -1206,6 +1213,21 @@ let txHistory = new Array(25).fill(0);
 let _hasRealtimeSample = false;
 let _throughputSampleCount = 0;
 
+// Two independent feeds. A successful overview must not mask a failed speed poll.
+const overviewSamples = new Map();
+function markOverviewSample(feed, ok) {
+  const el = document.getElementById('overview-stale');
+  if (!el) return;
+  const last = ok ? new Date().toLocaleTimeString() : overviewSamples.get(feed)?.last;
+  overviewSamples.set(feed, { ok, last });
+  const stale = [];
+  overviewSamples.forEach((sample, name) => {
+    if (!sample.ok) stale.push(name + (sample.last ? '数据已过期，上次成功 ' + sample.last : '暂时不可用'));
+  });
+  el.textContent = stale.join(' · ');
+  el.classList.toggle('hidden', !stale.length);
+}
+
 async function fetchOverview(manual = false) {
   while (_overviewInFlight) {
     if (!manual) return;
@@ -1219,6 +1241,9 @@ async function fetchOverview(manual = false) {
   } finally {
     _overviewInFlight = null;
   }
+  if (!isAuthed) return;
+  markOverviewSample('概览', Boolean(data && data.ok));
+  if (manual && !(data && data.ok)) showToast('刷新失败，请检查设备连接', false);
   if (data && data.ok) {
     if (data.device) document.getElementById('top-dev-name').innerText = data.device.toUpperCase();
     if (data.hostname) document.getElementById('top-host').innerText = data.hostname;
@@ -1482,8 +1507,8 @@ async function fetchOverview(manual = false) {
       }
       const tBadge = document.getElementById('ov-temp-badge');
       if (tBadge) {
-        if (!hasSocTemp && !thm.level_text) {
-          tBadge.innerText = '--';
+        if (!hasSocTemp || thm.level === 'unknown') {
+          tBadge.innerText = '未知';
           tBadge.className = 'text-[10px] text-slate-400 font-semibold px-2 py-0.5 bg-slate-800 border border-slate-700 rounded-full';
         } else {
           tBadge.innerText = thm.level_text || '正常';
@@ -1576,6 +1601,8 @@ async function fetchRealtimeNet() {
   _netInFlight = true;
   try {
     const res = await fetchJson('/api/realtime_net', {}, { timeout: 8000 });
+    if (!isAuthed) return;
+    markOverviewSample('实时速率', Boolean(res && res.ok));
     if (res && res.ok) {
       _hasRealtimeSample = true;
       updateThroughput(res.rx_rate || 0, res.tx_rate || 0, true);

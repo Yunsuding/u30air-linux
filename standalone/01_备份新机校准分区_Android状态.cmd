@@ -8,5 +8,7 @@ echo   请确认设备当前处于【已 Root 的原厂 Android 系统】且已�
 echo ============================================================================
 echo.
 python standalone\backup_nv_windows.py
+set "RESULT=%ERRORLEVEL%"
 echo.
 pause
+exit /b %RESULT%

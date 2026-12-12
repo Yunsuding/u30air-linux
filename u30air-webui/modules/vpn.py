@@ -6,9 +6,9 @@ MIHOMO_RUNTIME_YAML = "/run/mu300-vpn/mihomo.yaml"
 MIHOMO_LOCK_PATH = "/run/mu300-vpn/panel-selection.lock"
 VPN_BASE_DIR = "/etc/mu300/vpn"
 VPN_CONF_PATH = "/etc/mu300/vpn.conf"
-_RESERVED_VPN_SUB_IDS = {"mihomo"}  # profiles/mihomo 专用于融合配置
+_RESERVED_VPN_SUB_IDS = {"mihomo", "all"}  # profiles/mihomo 专用于融合配置
 SUB_AUTO_REFRESH_STATE_FILE = "/etc/mu300/vpn/sub-auto-refresh.json"
-SUB_AUTO_REFRESH_INTERVAL_SEC = 86400
+SUB_RETRY_SEC = 900
 VPN_SUB_REFRESH_LOCK = threading.Lock()
 VPN_CONFIG_LOCK = threading.RLock()
 _VPN_FLOCK_TLS = threading.local()
@@ -824,6 +824,29 @@ def _finish_vpn_files(backups, restore=False):
         print("[VPN] 清理临时备份失败：" + "，".join(errors))
 
 
+def _active_vpn_profile():
+    try:
+        with open(os.path.join(VPN_BASE_DIR, "active"), encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def _merged_profile_active():
+    return _active_vpn_profile() == "mihomo"
+
+
+def _active_engine_is_mihomo():
+    active = _active_vpn_profile()
+    if not active or active == "mihomo":
+        return True
+    if not _valid_vpn_profile_id(active):
+        return False
+    folder = f"{VPN_BASE_DIR}/profiles/{active}"
+    kind = _read_kv_meta(os.path.join(folder, "meta")).get("TYPE", "").lower()
+    return kind == "mihomo" if kind else os.path.isfile(os.path.join(folder, "config.yaml"))
+
+
 def _vpn_enabled():
     """只读最后一条 ENABLE 赋值，仅明确关闭时跳过控制器检查。"""
     enabled = True
@@ -892,6 +915,16 @@ def _restart_mihomo(profile=None, *, wait_ready=True):
         _wait_mihomo_ready(old_pids, attempts=20, delay=1.0)
 
 
+def _merge_input_digest():
+    """正文另用节点指纹比对。此处覆盖影响合成的有序元数据，不含令牌和刷新时间。"""
+    inputs = {
+        "sources": [(s["id"], s["name"], s["group"]) for s in discover_vpn_sources()],
+        "overlay": load_vpn_overlay(),
+        "policies": _load_json_dict(CLIENT_POLICIES_FILE),
+    }
+    return hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
+
+
 def _save_merged_mihomo_config(merged_yaml, out, name, selection, apply_live):
     merged_dir = os.path.dirname(merged_yaml)
     meta_path = os.path.join(merged_dir, "meta")
@@ -915,7 +948,7 @@ def _save_merged_mihomo_config(merged_yaml, out, name, selection, apply_live):
         _write_text_safe(merged_yaml, "".join(out))
         _write_text_safe(sel_path, json.dumps(selection, ensure_ascii=False, indent=2))
         _write_kv_meta(meta_path, {
-            "NAME": name, "TYPE": "mihomo", "SOURCE": "merged",
+            "NAME": name, "TYPE": "mihomo", "SOURCE": "merged", "INPUT_SHA256": _merge_input_digest(),
             "ADDED": _read_kv_meta(meta_path).get("ADDED") or str(int(time.time())),
         })
         if apply_live:
@@ -944,6 +977,9 @@ def _save_merged_mihomo_config(merged_yaml, out, name, selection, apply_live):
 
 
 def _emit_merged_mihomo_yaml(all_proxy_lines, built_groups, final_rules):
+    level = load_log_policy().get("mihomo_log_level")
+    if level not in ("silent", "error", "warning", "info"):
+        level = "warning"
     out = []
     out.append(
         "mixed-port: 7890\n"
@@ -952,7 +988,7 @@ def _emit_merged_mihomo_yaml(all_proxy_lines, built_groups, final_rules):
         "allow-lan: true\n"
         "bind-address: '*'\n"
         "mode: rule\n"
-        "log-level: warning\n"
+        f"log-level: {level}\n"
         "ipv6: true\n"
         "unified-delay: true\n"
         "tcp-concurrent: true\n"
@@ -999,6 +1035,31 @@ def build_merged_vpn_config(apply_live=True):
             result.setdefault("stage", "generate")
             result["applied"] = False
         return result
+
+
+def _client_rule_targets(policies):
+    clients = policies.get("clients", [])
+    owners = _validate_client_owners(clients)
+    live = get_mac_to_live_ips()
+    for client in clients:
+        mac = str(client.get("mac") or "").strip().lower()
+        ip = str(client.get("ip") or "").strip()
+        key = _policy_key(client)
+        candidates = [ip] if ip else []
+        if mac:
+            candidates.extend(live.get(mac, []))
+        targets = []
+        for addr in candidates:
+            try:
+                parsed = ipaddress.ip_address(addr)
+            except ValueError:
+                continue
+            if parsed.is_link_local or owners.get(addr, key) != key:
+                continue
+            owners[addr] = key
+            if addr not in targets:
+                targets.append(addr)
+        yield client, targets
 
 
 def _build_merged_vpn_config_locked(apply_live=True):
@@ -1270,32 +1331,12 @@ def _build_merged_vpn_config_locked(apply_live=True):
                     if rewritten not in proxy_rule_list:
                         proxy_rule_list.append(rewritten)
 
-        mac_live_ips = get_mac_to_live_ips()
-        bound_ip_owner = {}
-        for c_item in policies.get("clients", []):
-            b_ip = str(c_item.get("ip", "")).strip()
-            b_mac = str(c_item.get("mac", "")).lower().strip()
-            if b_ip and b_mac:
-                bound_ip_owner[b_ip] = b_mac
-
         client_pure_direct_rules = []
         client_rules_by_group = {gn: [] for gn in group_names}
         active_group_set = set(group_names)
 
-        for c in policies.get("clients", []):
-            ip = str(c.get("ip", "")).strip()
-            mac = str(c.get("mac", "")).lower().strip()
+        for c, target_ips in _client_rule_targets(policies):
             grp = str(c.get("group") or default_group).strip()
-            target_ips = []
-            if re.match(r"^\d+\.\d+\.\d+\.\d+$", ip) or (":" in ip and not ip.startswith("fe80:")):
-                target_ips.append(ip)
-            if mac and mac in mac_live_ips:
-                for l_ip in mac_live_ips[mac]:
-                    owner_mac = bound_ip_owner.get(l_ip)
-                    if owner_mac and owner_mac != mac:
-                        continue
-                    if l_ip not in target_ips:
-                        target_ips.append(l_ip)
             for tip in target_ips:
                 cidr_suffix = "/128" if ":" in tip else "/32"
                 if grp == "DIRECT":
@@ -1445,32 +1486,12 @@ def _build_merged_vpn_config_locked(apply_live=True):
                 if rewritten not in proxy_rule_list:
                     proxy_rule_list.append(rewritten)
 
-    mac_live_ips = get_mac_to_live_ips()
-    bound_ip_owner = {}
-    for c_item in policies.get("clients", []):
-        b_ip = str(c_item.get("ip", "")).strip()
-        b_mac = str(c_item.get("mac", "")).lower().strip()
-        if b_ip and b_mac:
-            bound_ip_owner[b_ip] = b_mac
-
     client_pure_direct_rules = []
     client_proxy_rules = []
-    for c in policies.get("clients", []):
-        ip = str(c.get("ip", "")).strip()
-        mac = str(c.get("mac", "")).lower().strip()
+    for c, target_ips in _client_rule_targets(policies):
         grp = str(c.get("group", default_group)).strip()
         if grp not in group_names and grp != "DIRECT":
             grp = default_group
-        target_ips = []
-        if re.match(r"^\d+\.\d+\.\d+\.\d+$", ip) or (":" in ip and not ip.startswith("fe80:")):
-            target_ips.append(ip)
-        if mac and mac in mac_live_ips:
-            for l_ip in mac_live_ips[mac]:
-                owner_mac = bound_ip_owner.get(l_ip)
-                if owner_mac and owner_mac != mac:
-                    continue
-                if l_ip not in target_ips:
-                    target_ips.append(l_ip)
         for tip in target_ips:
             cidr_suffix = "/128" if ":" in tip else "/32"
             rule_s = f"SRC-IP-CIDR,{tip}{cidr_suffix},{grp}"
@@ -1620,20 +1641,18 @@ def get_vpn_nodes(profile_id=None):
         return {"ok": 0, "error": "无效的 profile 标识", "groups": [], "ui_meta": get_vpn_ui_meta([])}
 
     merged_cfg = f"{VPN_BASE_DIR}/profiles/{profile_id}/config.yaml"
-    if os.path.exists(merged_cfg):
-        if _merged_config_needs_overlay_sync(merged_cfg):
-            build_merged_vpn_config(apply_live=True)
-    elif sources or _has_any_overlay_profile():
-        build_merged_vpn_config(apply_live=True)
-
-    yaml_path = "/run/mu300-vpn/mihomo.yaml"
-    if VPN_BASE_DIR != "/etc/mu300/vpn" or not os.path.exists(yaml_path) or os.path.getsize(yaml_path) == 0:
-        if os.path.exists(merged_cfg):
-            yaml_path = merged_cfg
-    if not os.path.exists(yaml_path):
+    # 节点查询不得改写活动配置，也不能把其他引擎残留的运行 YAML 当作当前节点。
+    yaml_path = merged_cfg
+    if profile_id == "mihomo" and VPN_BASE_DIR == "/etc/mu300/vpn" and os.path.isfile(MIHOMO_RUNTIME_YAML) and os.path.getsize(MIHOMO_RUNTIME_YAML):
+        yaml_path = MIHOMO_RUNTIME_YAML
+    pending = profile_id == "mihomo" and (
+        _merged_config_needs_overlay_sync(merged_cfg) if os.path.exists(merged_cfg)
+        else bool(sources or _has_any_overlay_profile())
+    )
+    if not os.path.isfile(yaml_path):
         return {
-            "ok": 0,
-            "error": "暂未配置 VPN 订阅，请先在「订阅管理」中添加订阅链接",
+            "ok": 0, "merge_pending": pending,
+            "error": "请在订阅管理中刷新并生成融合配置" if pending else "当前配置没有可显示的 Mihomo 节点",
             "groups": [],
             "ui_meta": get_vpn_ui_meta([]),
         }
@@ -1709,6 +1728,7 @@ def get_vpn_nodes(profile_id=None):
         groups.append({
             "name": g_name,
             "selected": selected,
+            "actual": live_group.get("now"),
             "nodes": g_nodes,
         })
 
@@ -1738,6 +1758,7 @@ def get_vpn_nodes(profile_id=None):
     return {
         "ok": 1,
         "id": profile_id,
+        "merge_pending": pending,
         "groups": groups,
         "policies": pols,
         "ui_meta": ui_meta,
@@ -1899,39 +1920,41 @@ def select_vpn_node(profile_id, group_name, node_name):
             except Exception:
                 saved = {}
         saved[group_name] = node_name
-        try:
-            os.makedirs(os.path.dirname(sel_path), exist_ok=True)
-            _write_text_safe(sel_path, json.dumps(saved, ensure_ascii=False, indent=2))
-        except Exception as e:
-            print(f"[VPN Node Select] 保存选择配置失败: {e}")
-
         target_cfgs = [prof_cfg_path]
         if VPN_BASE_DIR == "/etc/mu300/vpn":
             target_cfgs.append(rt_cfg_path)
-        for cfg_path in target_cfgs:
-            try:
-                _persist_selected_node_in_yaml(cfg_path, group_name, node_name)
-            except Exception as e:
-                print(f"[VPN Node Select] 重排失败: {e}")
-
-    code, _ = mihomo_controller_request(
-        "PUT",
-        f"/proxies/{urllib.parse.quote(group_name, safe='')}",
-        body={"name": node_name},
-        timeout=2.5,
-    )
-    if code not in (200, 204):
-        if isinstance(code, int) and 400 <= code < 500:
-            res = get_vpn_nodes(profile_id)
-            if isinstance(res, dict):
-                res.setdefault("warning", f"Mihomo 拒绝切换 (HTTP {code})，已保存选择但未热生效")
-            return res
+        backups = {}
         try:
-            subprocess.run(["/opt/mu300/bin/mu300-vpn", "restart"], capture_output=True, timeout=12)
-        except Exception as e:
-            print(f"[VPN Restart] 失败: {e}")
-
-    return get_vpn_nodes(profile_id)
+            backups = _backup_vpn_files([sel_path, *target_cfgs])
+            _write_text_safe(sel_path, json.dumps(saved, ensure_ascii=False, indent=2))
+            for cfg_path in target_cfgs:
+                _persist_selected_node_in_yaml(cfg_path, group_name, node_name)
+        except Exception as exc:
+            _finish_vpn_files(backups, restore=True)
+            return {"ok": 0, "saved": False, "applied": False, "error": f"保存节点失败：{exc}"}
+        _finish_vpn_files(backups)
+        error = ""
+        try:
+            if _vpn_enabled():
+                code, _ = mihomo_controller_request(
+                    "PUT", f"/proxies/{urllib.parse.quote(group_name, safe='')}",
+                    body={"name": node_name}, timeout=2.5,
+                )
+                if isinstance(code, int) and 400 <= code < 500:
+                    error = f"Mihomo 拒绝切换 (HTTP {code})"
+                elif code not in (200, 204):
+                    _restart_mihomo()
+            else:
+                error = "VPN 已关闭，开启后生效"
+        except Exception as exc:
+            error = str(exc)
+        res = get_vpn_nodes(profile_id)
+        actual = next((g.get("actual") for g in res.get("groups", []) if g.get("name") == group_name), None)
+        applied = not error and actual == node_name
+        if not applied:
+            res["error"] = "已保存选择，" + (error or "未确认切换成功") + (f"，实际节点：{actual}" if actual else "")
+        res.update(ok=int(applied), saved=True, applied=applied, actual=actual)
+        return res
 
 
 def list_vpn_subscriptions():
@@ -1944,7 +1967,7 @@ def list_vpn_subscriptions():
         proxies, _ = extract_mihomo_sub_data(s["yaml_path"])
         host = ""
         try:
-            host = urllib.parse.urlparse(s["url"]).netloc
+            host = urllib.parse.urlparse(s["url"]).hostname or ""
         except Exception:
             pass
         subs.append({
@@ -1959,42 +1982,58 @@ def list_vpn_subscriptions():
     return {"ok": 1, "subscriptions": subs}
 
 
+@contextlib.contextmanager
+def _vpn_refresh_lock():
+    """面板与 timer 使用同一把持久目录锁，VPN 驱动清空 /run 时也不会失效。"""
+    with VPN_SUB_REFRESH_LOCK:
+        if fcntl is None:
+            yield
+            return
+        os.makedirs(VPN_BASE_DIR, mode=0o700, exist_ok=True)
+        with _ORIG_OPEN(os.path.join(VPN_BASE_DIR, ".panel-refresh.lock"), "a") as handle:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            yield
+
+
 def add_vpn_subscription(req):
-    """新增或更新一条 Clash/Mihomo 订阅并立即拉取合成"""
-    name = str(req.get("name", "")).strip()
-    url = str(req.get("url", "")).strip()
-    group = str(req.get("group", "")).strip() or name
+    """显式编辑按 ID 定位，新增只分配未使用的标识。"""
+    name = str(req.get("name") or "").strip()
+    url = str(req.get("url") or "").strip()
+    group = str(req.get("group") or "").strip() or name
     interval = str(req.get("interval", 24)).strip()
-    sub_id = str(req.get("id", "")).strip().lower()
+    sub_id = str(req.get("id") or "").strip()
+    if not name or any(ord(ch) < 32 for ch in name + group + url) or "," in group or "'" in name + group:
+        return {"ok": 0, "error": "请检查订阅名称和策略组名称，避免控制字符、单引号和策略组逗号"}
+    if not re.fullmatch(r"[0-9]{1,3}", interval) or int(interval) > 720:
+        return {"ok": 0, "error": "刷新间隔必须是 0 至 720 的整数小时"}
+    if sub_id.lower() in _RESERVED_VPN_SUB_IDS or (sub_id and not re.fullmatch(r"[a-zA-Z0-9_-]{1,32}", sub_id)):
+        return {"ok": 0, "error": f"无效或保留的订阅 ID：{sub_id.lower()}"}
 
-    if not name or not url or not url.startswith(("http://", "https://")):
-        return {"ok": 0, "error": "请提供有效的订阅名称和 HTTP/HTTPS 订阅链接"}
-
-    if sub_id in _RESERVED_VPN_SUB_IDS:
-        return {"ok": 0, "error": f"订阅 ID {sub_id} 为内部配置保留，请更换 ID"}
-
-    if not sub_id or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,30}", sub_id):
-        slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
-        if not slug:
-            slug = f"sub-{int(time.time()) % 100000}"
-        sub_id = slug[:24]
-        if sub_id in _RESERVED_VPN_SUB_IDS:
-            sub_id += "-sub"
-
-    s_dir = f"{VPN_BASE_DIR}/subscriptions/{sub_id}"
-    os.makedirs(s_dir, exist_ok=True)
-    _write_text_safe(os.path.join(s_dir, "url"), url + "\n")
-    _write_kv_meta(os.path.join(s_dir, "meta"), {
-        "NAME": name,
-        "GROUP": group,
-        "INTERVAL": interval,
-        "ADDED": str(int(time.time())),
-    })
-
-    ref_res = refresh_vpn_subscription(sub_id)
-    if not ref_res.get("ok"):
-        return ref_res
-    return {"ok": 1, "id": sub_id, "name": name, "group": group, "refresh": ref_res}
+    with _vpn_refresh_lock():
+        sources = discover_vpn_sources()
+        existing = next((s for s in sources if s["id"] == sub_id and s["url"]), None)
+        if req.get("edit") and not existing:
+            return {"ok": 0, "error": "原订阅不存在，请刷新列表"}
+        if any(s["id"] != sub_id and s["name"].casefold() == name.casefold() for s in sources):
+            return {"ok": 0, "error": "订阅名称已存在，请使用编辑或更换名称"}
+        if not sub_id:
+            slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:24]
+            if slug in _RESERVED_VPN_SUB_IDS:
+                slug += "-sub"
+            if not slug or not name.isascii():
+                slug = (slug or "sub")[:18] + "-" + hashlib.sha256(name.encode()).hexdigest()[:12]
+            sub_id = slug
+        if not existing and any(os.path.exists(f"{VPN_BASE_DIR}/{kind}/{sub_id}") for kind in ("subscriptions", "profiles")):
+            return {"ok": 0, "error": "订阅标识已被占用，请更换名称或编辑原订阅"}
+        if existing and not url:
+            url = existing["url"]
+        if not re.match(r"^https?://[^/\s]+", url):
+            return {"ok": 0, "error": "请提供有效的 HTTP/HTTPS 订阅链接"}
+        candidate = {"name": name, "group": group, "url": url, "interval": str(int(interval))}
+        result = _refresh_subscriptions_locked(sub_id, candidate=candidate)
+        if not result.get("ok"):
+            return result
+        return {"ok": 1, "id": sub_id, "name": name, "group": group, "refresh": result}
 
 
 def remove_vpn_subscription(req):
@@ -2003,7 +2042,7 @@ def remove_vpn_subscription(req):
     sub_id = str(req.get("id", "")).strip()
     if sub_id.lower() in _RESERVED_VPN_SUB_IDS or not re.fullmatch(r"[a-zA-Z0-9_-]{1,32}", sub_id):
         return {"ok": 0, "error": "无效的订阅 ID"}
-    with VPN_SUB_REFRESH_LOCK, _vpn_config_file_lock():
+    with _vpn_refresh_lock(), _vpn_config_file_lock():
         sub_dir = f"{VPN_BASE_DIR}/subscriptions/{sub_id}"
         if not os.path.isdir(sub_dir):
             return {"ok": 0, "error": "未找到指定订阅"}
@@ -2021,7 +2060,7 @@ def remove_vpn_subscription(req):
                         dest = os.path.join(tmp, kind)
                         os.replace(src, dest)
                         moved[src] = dest
-                merged = build_merged_vpn_config(apply_live=True)
+                merged = build_merged_vpn_config(apply_live=_merged_profile_active() or not _vpn_enabled())
                 if not merged.get("ok"):
                     return {"ok": 0, "id": sub_id, "merged": merged, "error": merged["error"]}
                 moved.clear()
@@ -2035,10 +2074,10 @@ def remove_vpn_subscription(req):
 
 
 def load_sub_auto_refresh_state():
-    """读取订阅 24 小时自动检测更新状态。"""
+    """读取逐项订阅自动检测状态，兼容原来的全局时间戳。"""
     default_state = {
         "enabled": True,
-        "interval_hours": 24,
+        "checks": {},
         "last_check_ts": 0,
         "last_check_at": "",
         "last_change_ts": 0,
@@ -2063,216 +2102,211 @@ def load_sub_auto_refresh_state():
 
 
 def save_sub_auto_refresh_state(state):
-    """持久化订阅 24 小时自动检测更新状态。"""
-    state_path = _vpn_sub_state_path()
+    _write_text_safe(_vpn_sub_state_path(), json.dumps(state, ensure_ascii=False, indent=2), mode=0o600)
+
+
+def _download_subscription(s_path, url):
+    content = ""
+    # 默认严格校验 TLS 证书；自签名机场可在订阅目录放置 insecure 标记文件显式放行
+    sub_insecure = os.path.exists(os.path.join(s_path, "insecure"))
     try:
-        os.makedirs(os.path.dirname(state_path), exist_ok=True)
-        _write_text_safe(state_path, json.dumps(state, ensure_ascii=False, indent=2))
-    except Exception:
-        pass
+        ctx = _sub_ssl_context(sub_insecure)
+        req = urllib.request.Request(url, headers={"User-Agent": SUB_FETCH_USER_AGENT})
+        with urllib.request.urlopen(req, context=ctx, timeout=10) as resp:
+            content = resp.read(SUB_FETCH_MAX_BYTES).decode("utf-8", errors="ignore")
+    except Exception as fetch_exc:
+        if _is_cert_verify_error(fetch_exc):
+            # 证书校验失败可能是中间人劫持，禁止静默回退到直连通道
+            raise RuntimeError(f"订阅服务器 TLS 证书校验失败: {fetch_exc}")
+        # 当代理节点因改 SNI 全挂导致 1.1.1.1 DNS 超时时，自动打标 0x2d0 绕过隧道直连蜂窝网卡拉取
+        content = _fetch_url_direct_uplink(url, timeout=15, insecure=sub_insecure)
+
+    out_lines = _normalize_subscription_yaml(content)
+    parsed_proxies, _ = _extract_mihomo_sub_data_lines(out_lines)
+    if not parsed_proxies:
+        raise ValueError("订阅内容无效或无可用节点")
+    return "".join(out_lines), len(parsed_proxies)
 
 
-def refresh_vpn_subscription(sub_id="all", only_if_changed=False, force=False, source="manual"):
-    """拉取全部或指定订阅最新节点，按需保存并应用融合配置。"""
-    subs_dir = f"{VPN_BASE_DIR}/subscriptions"
-    if not os.path.exists(subs_dir):
-        return {"ok": 0, "error": "订阅目录不存在"}
+def _next_subscription_check(item, state):
+    """0 表示仅手动，未检查过的自动订阅在首次巡检时处理。"""
+    try:
+        hours = int(item.get("interval", 24))
+    except (TypeError, ValueError):
+        hours = 24
+    if hours <= 0:
+        return None
+    check = state.get("checks", {}).get(item["id"], {})
+    if check.get("failed"):
+        return int(check["ts"]) + SUB_RETRY_SEC
+    last = check.get("ts")
+    if last is None:
+        # 旧版只保存全量检查时间。迁移后新增的源按各自更新时间计算。
+        last = item.get("updated") or 0
+        last = int(last) if str(last).isdigit() else 0
+        if not state.get("checks"):
+            last = max(last, int(state.get("last_check_ts") or 0))
+    return int(last) + hours * 3600 if last else 0
 
-    if isinstance(sub_id, dict):
-        only_if_changed = bool(sub_id.get("only_if_changed", only_if_changed))
-        force = bool(sub_id.get("force", force))
-        sub_id = sub_id.get("id", "all")
 
-    sid_str = str(sub_id or "").strip()
-    if "/" in sid_str or "\\" in sid_str or ".." in sid_str:
+def _refresh_subscriptions_locked(sub_id, force=False, source="manual", candidate=None, now_ts=None):
+    now = int(time.time() if now_ts is None else now_ts)
+    state = load_sub_auto_refresh_state()
+    automatic = source == "auto"
+    if automatic and not state.get("enabled", True):
+        return None
+    sid = str(sub_id or "").strip()
+    if sid and not re.fullmatch(r"[a-zA-Z0-9_-]{1,32}", sid):
         return {"ok": 0, "error": "订阅标识无效"}
-
-    is_all_scope = sid_str in ("all", "mihomo", "")
-    if is_all_scope:
-        targets = sorted(d for d in os.listdir(subs_dir) if os.path.isdir(os.path.join(subs_dir, d)))
+    sources = {s["id"]: s for s in discover_vpn_sources() if s.get("url")}
+    original = sources.get(sid)
+    if candidate:
+        sources[sid] = dict(candidate, id=sid)
+    if automatic:
+        targets = []
+        for key, item in sources.items():
+            due = _next_subscription_check(item, state)
+            if due is not None and due <= now:
+                targets.append(key)
+        if not targets:
+            return None
+    elif sid in ("all", "mihomo", ""):
+        targets = list(sources)
+    elif sid in sources:
+        targets = [sid]
     else:
-        if os.path.isdir(os.path.join(subs_dir, sid_str)):
-            targets = [sid_str]
-        else:
-            return {"ok": 0, "error": f"未找到订阅: {sid_str}"}
-
+        return {"ok": 0, "error": f"未找到订阅: {sid}"}
     if not targets:
         return {"ok": 0, "error": "未找到匹配的订阅"}
 
-    with VPN_SUB_REFRESH_LOCK:
-        results = []
-        changed_ids = []
-        unchanged_ids = []
-        failed_ids = []
+    results, changes, unchanged, failures = [], [], [], []
+    pending_writes = {}
+    for key in targets:
+        s_path = f"{VPN_BASE_DIR}/subscriptions/{key}"
+        cfg = f"{VPN_BASE_DIR}/profiles/{key}/config.yaml"
+        try:
+            text, count = _download_subscription(s_path, sources[key]["url"])
+            different = True
+            if not force and os.path.isfile(cfg):
+                with open(cfg, encoding="utf-8", errors="ignore") as f:
+                    different = _subscription_content_fingerprint(f.read()) != _subscription_content_fingerprint(text)
+            metadata_changed = candidate and (not original or any(
+                original[k] != candidate[k] for k in ("name", "group")))
+            changed = bool(different or metadata_changed)
+            if different or candidate:
+                pending_writes[key] = (s_path, cfg, text if different else None, count)
+            (changes if changed else unchanged).append(key)
+            results.append({"id": key, "ok": 1, "changed": changed, "skipped": not changed, "count": count})
+        except Exception as exc:
+            failures.append(key)
+            error = re.sub(r"https?://\S+", "<REDACTED_URL>", str(exc))
+            results.append({"id": key, "ok": 0, "changed": False, "error": error})
 
-        for sid in targets:
-            s_path = os.path.join(subs_dir, sid)
-            url_file = os.path.join(s_path, "url")
-            if not os.path.exists(url_file):
-                continue
+    if candidate and failures:
+        return {"ok": 0, "error": results[0]["error"], "failed_ids": failures, "results": results}
+
+    merged = {"ok": 1, "skipped": True, "reason": "no_changes"}
+    with _vpn_config_file_lock():
+        # 下载、解析完成后才进入配置临界区，原 URL、元数据、节点和融合结果可一起回退。
+        paths, new_dirs = [], []
+        for s_path, cfg, _, _ in pending_writes.values():
+            paths.extend([cfg, os.path.join(s_path, "meta")])
+            if candidate:
+                paths.append(os.path.join(s_path, "url"))
+            new_dirs.extend(d for d in (s_path, os.path.dirname(cfg)) if not os.path.isdir(d))
+        backups = {}
+        try:
+            backups = _backup_vpn_files(paths)
+            for key, (s_path, cfg, text, count) in pending_writes.items():
+                meta_path = os.path.join(s_path, "meta")
+                meta = _read_kv_meta(meta_path)
+                if candidate:
+                    _write_text_safe(os.path.join(s_path, "url"), candidate["url"] + "\n", mode=0o600)
+                    meta.update(NAME=candidate["name"], GROUP=candidate["group"], INTERVAL=candidate["interval"])
+                    meta.setdefault("ADDED", str(now))
+                if text is not None:
+                    _write_text_safe(cfg, text, mode=0o600)
+                    meta.update(UPDATED=str(now), COUNT=str(count))
+                _write_kv_meta(meta_path, meta)
+            merged_dir = f"{VPN_BASE_DIR}/profiles/mihomo"
+            cfg = os.path.join(merged_dir, "config.yaml")
+            digest = _read_kv_meta(os.path.join(merged_dir, "meta")).get("INPUT_SHA256")
+            stale = ((digest and digest != _merge_input_digest()) or not os.path.isfile(cfg)
+                     or (not digest and _merged_config_needs_overlay_sync(cfg)))
+            if (changes or unchanged) and (changes or stale or state.get("merge_pending")):
+                live = VPN_BASE_DIR == "/etc/mu300/vpn" or MIHOMO_RUNTIME_YAML != "/run/mu300-vpn/mihomo.yaml"
+                if not _merged_profile_active() and (automatic or (_active_vpn_profile() and _vpn_enabled())):
+                    live = False
+                merged = build_merged_vpn_config(apply_live=live)
+                if not merged.get("ok"):
+                    raise RuntimeError(merged.get("error") or "订阅融合失败")
+        except Exception as exc:
+            merged = {**merged, "ok": 0, "skipped": False, "error": str(exc)}
             try:
-                with open(url_file, "r", encoding="utf-8") as f:
-                    url = f.read().strip()
-                if not url:
-                    continue
-
-                content = ""
-                # 默认严格校验 TLS 证书；自签名机场可在订阅目录放置 insecure 标记文件显式放行
-                sub_insecure = os.path.exists(os.path.join(s_path, "insecure"))
-                try:
-                    ctx = _sub_ssl_context(sub_insecure)
-                    req = urllib.request.Request(url, headers={"User-Agent": SUB_FETCH_USER_AGENT})
-                    with urllib.request.urlopen(req, context=ctx, timeout=10) as resp:
-                        content = resp.read(SUB_FETCH_MAX_BYTES).decode("utf-8", errors="ignore")
-                except Exception as fetch_exc:
-                    if _is_cert_verify_error(fetch_exc):
-                        # 证书校验失败可能是中间人劫持，禁止静默回退到直连通道
-                        raise RuntimeError(f"订阅服务器 TLS 证书校验失败: {fetch_exc}")
-                    # 当代理节点因改 SNI 全挂导致 1.1.1.1 DNS 超时时，自动打标 0x2d0 绕过隧道直连蜂窝网卡拉取
-                    content = _fetch_url_direct_uplink(url, timeout=15, insecure=sub_insecure)
-
-                out_lines = _normalize_subscription_yaml(content)
-                parsed_proxies, _ = _extract_mihomo_sub_data_lines(out_lines)
-                if not parsed_proxies:
-                    failed_ids.append(sid)
-                    results.append({"id": sid, "ok": 0, "changed": False, "error": "订阅内容无效或无可用节点"})
-                    continue
-
-                new_text = "".join(out_lines)
-                prof_target_dir = f"{VPN_BASE_DIR}/profiles/{sid}"
-                cfg_target_path = f"{prof_target_dir}/config.yaml"
-                existing_exists = os.path.exists(cfg_target_path)
-                existing_text = ""
-                if existing_exists:
-                    try:
-                        with open(cfg_target_path, "r", encoding="utf-8", errors="ignore") as ef:
-                            existing_text = ef.read()
-                    except Exception:
-                        existing_text = ""
-
-                is_changed = bool(
-                    force
-                    or (not existing_exists)
-                    or (_subscription_content_fingerprint(existing_text) != _subscription_content_fingerprint(new_text))
-                )
-
-                if is_changed:
-                    os.makedirs(prof_target_dir, exist_ok=True)
-                    _write_text_safe(cfg_target_path, new_text)
-
-                    now_ts = str(int(time.time()))
-                    meta_file = os.path.join(s_path, "meta")
-                    if os.path.exists(meta_file):
-                        try:
-                            with open(meta_file, "r", encoding="utf-8") as mf:
-                                m_txt = mf.read()
-                            if "UPDATED=" in m_txt:
-                                m_txt = re.sub(r"UPDATED=.*", f"UPDATED='{now_ts}'", m_txt)
-                            else:
-                                m_txt += f"\nUPDATED='{now_ts}'\n"
-                            if "COUNT=" in m_txt:
-                                m_txt = re.sub(r"COUNT=.*", f"COUNT='{len(parsed_proxies)}'", m_txt)
-                            else:
-                                m_txt += f"COUNT='{len(parsed_proxies)}'\n"
-                            _write_text_safe(meta_file, m_txt)
-                        except Exception:
-                            pass
-
-                    changed_ids.append(sid)
-                    results.append({"id": sid, "ok": 1, "changed": True, "count": len(parsed_proxies)})
-                else:
-                    unchanged_ids.append(sid)
-                    results.append({"id": sid, "ok": 1, "changed": False, "skipped": True, "count": len(parsed_proxies)})
-            except Exception as e:
-                err_s = re.sub(r"https?://\S+", "<REDACTED_URL>", str(e))
-                failed_ids.append(sid)
-                results.append({"id": sid, "ok": 0, "changed": False, "error": err_s})
-
-        any_changed = len(changed_ids) > 0
-        merged_cfg_path = f"{VPN_BASE_DIR}/profiles/mihomo/config.yaml"
-        need_init_merge = False
-        if not only_if_changed:
-            if not os.path.exists(merged_cfg_path):
-                need_init_merge = True
-            elif _merged_config_needs_overlay_sync(merged_cfg_path):
-                need_init_merge = True
-
-        # 原始订阅已更新但上次融合失败时，即使下载内容相同也要重试应用。
-        state = load_sub_auto_refresh_state()
-        pending = state.get("merge_pending", False)
-        if any_changed or force or need_init_merge or pending:
-            # 离线目录只生成文件，避免用另一份订阅改动本机 /run 下的活动配置。
-            live = VPN_BASE_DIR == "/etc/mu300/vpn" or MIHOMO_RUNTIME_YAML != "/run/mu300-vpn/mihomo.yaml"
-            merge_res = build_merged_vpn_config(apply_live=live)
-            state["merge_pending"] = not merge_res.get("ok")
+                _finish_vpn_files(backups, restore=True)
+                for directory in new_dirs:
+                    if os.path.isdir(directory):
+                        os.rmdir(directory)
+            except Exception as rollback:
+                merged["error"] += f"，恢复失败：{rollback}"
+            if candidate:
+                return {"ok": 0, "error": merged["error"], "merged": merged}
         else:
-            merge_res = {"ok": 1, "skipped": True, "reason": "no_changes"}
+            _finish_vpn_files(backups)
 
-        if is_all_scope or source == "auto":
-            now_epoch = int(time.time())
-            now_str = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now_epoch))
-            interval_hours = max(1, int(state.get("interval_hours", 24) or 24))
-            next_epoch = now_epoch + interval_hours * 3600
-            state["last_check_ts"] = now_epoch
-            state["last_check_at"] = now_str
-            if any_changed:
-                state["last_change_ts"] = now_epoch
-                state["last_change_at"] = now_str
-            state["last_source"] = source
-            state["changed_ids"] = list(changed_ids)
-            state["unchanged_ids"] = list(unchanged_ids)
-            state["failed_ids"] = list(failed_ids)
-            state["next_check_ts"] = next_epoch
-            state["next_check_at"] = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(next_epoch))
-            save_sub_auto_refresh_state(state)
-        elif pending != state.get("merge_pending", False):
-            save_sub_auto_refresh_state(state)
+    if changes or unchanged:
+        state["merge_pending"] = not merged.get("ok")
+    checks = state.setdefault("checks", {})
+    for key in targets:
+        checks[key] = {"ts": now, "failed": key in failures or not merged.get("ok")}
+    state["checks"] = {k: v for k, v in checks.items() if k in sources}
+    times = [_next_subscription_check(item, state) for item in sources.values()]
+    next_ts = min((ts for ts in times if ts is not None), default=0)
 
-        any_ok = any(r.get("ok") == 1 for r in results)
-        if not any_ok or not merge_res.get("ok"):
-            err_msg = merge_res.get("error") or (results[0].get("error") if results else "") or "订阅更新失败"
-            return {
-                "ok": 0,
-                "error": err_msg,
-                "changed": False,
-                "changed_ids": changed_ids,
-                "unchanged_ids": unchanged_ids,
-                "failed_ids": failed_ids,
-                "results": results,
-                "merged": merge_res,
-                "auto_refresh": state,
-            }
+    def fmt(ts):
+        return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts)) if ts else ""
 
-        return {
-            "ok": 1,
-            "changed": any_changed or bool(pending),
-            "changed_ids": changed_ids,
-            "unchanged_ids": unchanged_ids,
-            "failed_ids": failed_ids,
-            "results": results,
-            "merged": merge_res,
-            "auto_refresh": state,
-        }
+    changed = not merged.get("skipped") and bool(merged.get("ok"))
+    state.update(last_check_ts=now, last_check_at=fmt(now), last_source=source,
+                 changed_ids=changes, unchanged_ids=unchanged, failed_ids=failures,
+                 next_check_ts=next_ts, next_check_at=fmt(next_ts))
+    if changed:
+        state.update(last_change_ts=now, last_change_at=fmt(now))
+    result = {"ok": int(not failures and bool(merged.get("ok"))), "changed": changed,
+              "changed_ids": changes, "unchanged_ids": unchanged, "failed_ids": failures,
+              "results": results, "merged": merged, "auto_refresh": state}
+    if not result["ok"]:
+        result["error"] = merged.get("error") or next((r["error"] for r in results if not r["ok"]), "订阅更新失败")
+    try:
+        save_sub_auto_refresh_state(state)
+    except OSError as exc:
+        result["warning"] = f"订阅检查时间未保存：{exc}"
+    return result
+
+
+def refresh_vpn_subscription(sub_id="all", only_if_changed=False, force=False, source="manual"):
+    """手动包含所有间隔，自动仅处理到期项。保留 only_if_changed 参数以兼容旧版 RPC。"""
+    if isinstance(sub_id, dict):
+        force = bool(sub_id.get("force", force))
+        sub_id = sub_id.get("id", "all")
+    with _vpn_refresh_lock():
+        return _refresh_subscriptions_locked(sub_id, force=force, source=source)
 
 
 def maybe_auto_refresh_subscriptions(now_ts=None):
-    """每 24 小时检测全部订阅，仅在内容变更或上次融合失败时更新配置。"""
-    state = load_sub_auto_refresh_state()
-    if not state.get("enabled", True):
+    """timer 与 WebUI 在取得同一把锁后重新判断到期，避免并发重复拉取。"""
+    if not os.path.isdir(os.path.join(VPN_BASE_DIR, "subscriptions")):
         return None
-    now_epoch = float(time.time() if now_ts is None else now_ts)
-    interval_sec = max(3600, int(state.get("interval_hours", 24) or 24) * 3600)
-    last_check = float(state.get("last_check_ts") or 0)
-    if (now_epoch - last_check) < interval_sec:
-        return None
-    res = refresh_vpn_subscription("all", only_if_changed=True, force=False, source="auto")
-    if isinstance(res, dict):
-        changed_ids = res.get("changed_ids") or []
-        unchanged_ids = res.get("unchanged_ids") or []
-        failed_ids = res.get("failed_ids") or []
-        print(f"[VPN AutoRefresh] ok={res.get('ok')} changed={changed_ids} unchanged={unchanged_ids} failed={failed_ids}")
-    return res
+    with _vpn_refresh_lock():
+        result = _refresh_subscriptions_locked("all", source="auto", now_ts=now_ts)
+    if result:
+        print(f"[VPN AutoRefresh] ok={result.get('ok')} changed={result.get('changed_ids')} failed={result.get('failed_ids')}")
+    return result
 
+
+def run_subscription_timer():
+    result = maybe_auto_refresh_subscriptions()
+    return 0 if result is None or result.get("ok") else 1
 
 
 def probe_vpn_group_exit_ips():
@@ -2301,15 +2335,7 @@ def probe_vpn_group_exit_ips():
     else:
         active_groups = list(yaml_groups[:3]) or ["PROXY"]
 
-    if VPN_BASE_DIR == "/etc/mu300/vpn" and os.path.exists(rt_yaml):
-        try:
-            with open(rt_yaml, "r", encoding="utf-8", errors="ignore") as f:
-                rt_txt = f.read()
-            if "checkip.amazonaws.com" not in rt_txt or (len(active_groups) >= 3 and "v4.ident.me" not in rt_txt):
-                build_merged_vpn_config(apply_live=True)
-        except Exception:
-            pass
-
+    # A diagnostic query must not rewrite the active profile or restart its engine.
     probe_urls = [
         ["https://checkip.amazonaws.com", "https://api64.ipify.org"],
         ["https://ipv4.icanhazip.com", "https://ident.me"],
@@ -2625,6 +2651,9 @@ def check_mihomo_upstream(force=False):
     now = time.time()
     if (not force) and MIHOMO_UPSTREAM_CACHE["data"] and (now - MIHOMO_UPSTREAM_CACHE["time"] < 300):
         cached = dict(MIHOMO_UPSTREAM_CACHE["data"])
+    elif not force:
+        # Opening the VPN page must work without contacting a software release host.
+        return {"ok": 1, "local_only": True, "local": local_info, "update_state": get_mihomo_update_status()}
     else:
         try:
             rel = _fetch_github_json(MIHOMO_RELEASE_API, timeout=14)
@@ -2793,9 +2822,12 @@ def _install_mihomo_update(staged):
         try:
             for dest, src in staged.items():
                 os.replace(src, dest)
-            _append_mihomo_upd_log("restarting", "正在重启 mu300-vpn 服务并检查进程和控制器...")
-            restarting = True
-            _restart_mihomo()
+            if _vpn_enabled() and _active_engine_is_mihomo():
+                _append_mihomo_upd_log("restarting", "正在重启 mu300-vpn 服务并检查进程和控制器...")
+                restarting = True
+                _restart_mihomo()
+            else:
+                _append_mihomo_upd_log("offline", "当前未启用 Mihomo，已完成离线安装，下次启动时生效")
         except Exception as exc:
             error = str(exc) if restarting else f"升级文件替换失败：{exc}"
             _append_mihomo_upd_log("rollback", f"{error}，正在回滚...")
@@ -2807,6 +2839,7 @@ def _install_mihomo_update(staged):
                 raise RuntimeError(f"{error}，回滚也失败：{rollback_exc}") from rollback_exc
             raise RuntimeError(f"{error}，已回滚到升级前版本") from exc
         _finish_vpn_files(backups)
+        return restarting
 
 
 def start_mihomo_update_job(req_data):
@@ -2923,6 +2956,9 @@ def start_mihomo_update_job(req_data):
                     if p_ver.returncode != 0 or "mihomo" not in (p_ver.stdout or "").lower():
                         raise RuntimeError(f"新内核可执行性自检未通过: {(p_ver.stderr or p_ver.stdout or '').strip()[:120]}")
 
+                    expected = str(up.get("latest_version") or "").lstrip("v")
+                    if expected and not re.search(r"(?i)\bmihomo(?:\s+meta)?\s+v?" + re.escape(expected) + r"(?:\s|$)", p_ver.stdout):
+                        raise RuntimeError("新内核版本与发布信息不符，已中止替换")
                     live_cfg = MIHOMO_RUNTIME_YAML
                     if os.path.isfile(live_cfg) and os.path.isdir(MIHOMO_CACHE_DIR):
                         p_chk = subprocess.run([staged_bin, "-t", "-d", MIHOMO_CACHE_DIR, "-f", live_cfg], capture_output=True, text=True, timeout=12)
@@ -2933,13 +2969,14 @@ def start_mihomo_update_job(req_data):
 
             # 3. 仅在运行验证通过后同步版本及 manifest
             if staged:
-                _install_mihomo_update(staged)
+                restarted = _install_mihomo_update(staged)
             after_info = get_mihomo_local_info()
             _sync_vpn_mihomo_extra_metadata(after_info.get("version") or up.get("latest_version") or "")
 
             MIHOMO_UPSTREAM_CACHE["time"] = 0.0
             if staged:
-                done_msg = f"升级完成！当前运行 Mihomo v{after_info.get('version') or up.get('latest_version')}"
+                status = "当前运行" if restarted else "已离线安装"
+                done_msg = f"升级完成！{status} Mihomo v{after_info.get('version') or up.get('latest_version')}"
             else:
                 # 没有任何文件被替换：如实说明已跳过，不报"升级完成"，也不当作失败
                 done_msg = f"已是最新，无需更新（Mihomo v{after_info.get('version') or local_info.get('version') or '?'}）"

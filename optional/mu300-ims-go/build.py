@@ -2,6 +2,7 @@
 # -*- coding: utf-8 -*-
 """Build static linux/arm64 binary for optional mu300-ims-go (GPL-3.0)."""
 
+import argparse
 import hashlib
 import os
 import pathlib
@@ -29,17 +30,42 @@ def find_go_exe() -> str:
     raise SystemExit("Go toolchain (>= 1.26.3) not found in PATH or ~/sdk/go*")
 
 
-def main():
-    go_exe = find_go_exe()
-    DIST_DIR.mkdir(parents=True, exist_ok=True)
+def offline_env():
+    root = BASE.parents[1]
+    # In the development tree the public sources share standalone/ with the main tree.
+    if root.name == "open-source" and not (root / "standalone").is_dir():
+        root = root.parent
+    proxy = root / "standalone" / "offline-deps" / "go"
+    for line in (BASE / "go.sum").read_text(encoding="utf-8").splitlines():
+        module, version, _ = line.split()
+        if version.endswith("/go.mod"):
+            continue
+        for suffix in ("info", "mod", "zip"):
+            entry = proxy / module / "@v" / f"{version}.{suffix}"
+            if not entry.is_file():
+                raise SystemExit(f"Missing offline Go dependency: {entry}. Restore standalone/offline-deps/go.")
+    # GONOPROXY must override even a host GOPRIVATE=* that would bypass GOPROXY.
+    return dict(os.environ, GOENV="off", GOFLAGS="", GOWORK="off", GO111MODULE="on",
+                GOPROXY=proxy.as_uri(), GONOPROXY="none", GOVCS="*:off",
+                GOSUMDB="off", GOTOOLCHAIN="local", CGO_ENABLED="0")
 
-    env = dict(os.environ)
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--test", action="store_true", help="Run offline tests on the host instead of building")
+    args = parser.parse_args()
+    go_exe = find_go_exe()
+    env = offline_env()
+    if args.test:
+        env.pop("GOOS", None)
+        env.pop("GOARCH", None)
+        sys.exit(subprocess.call([go_exe, "test", "-mod=readonly", "-count=1", "./..."], cwd=BASE, env=env))
+
+    DIST_DIR.mkdir(parents=True, exist_ok=True)
     env["GOOS"] = "linux"
     env["GOARCH"] = "arm64"
-    env["CGO_ENABLED"] = "0"
-    env["GOTOOLCHAIN"] = "local"
 
-    cmd = [go_exe, "build", "-trimpath", "-ldflags=-s -w", "-o", str(OUT_BIN), "."]
+    cmd = [go_exe, "build", "-mod=readonly", "-trimpath", "-ldflags=-s -w", "-o", str(OUT_BIN), "."]
     print("[*] Building:", " ".join(cmd))
     res = subprocess.run(cmd, cwd=str(BASE), env=env)
     if res.returncode != 0:
