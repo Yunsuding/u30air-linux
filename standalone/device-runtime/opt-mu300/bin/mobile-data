@@ -1765,6 +1765,13 @@ downlink_recover() {
     dl_rx=   # a new reference once the step is through
 }
 
+watch_unlock() {
+    # A second cleanup must not remove a successor's lock.
+    [ "$(cat "$1/pid" 2>/dev/null || true)" = "$$" ] || return 0
+    rm -f -- "$1/pid"
+    rmdir -- "$1"
+}
+
 watch() {
     local fails=0 rounds=0 unknown=0 state
     # one watchdog is enough: procd and systemd have both been seen starting a second one
@@ -1780,13 +1787,15 @@ watch() {
         rm -rf "$wlock"
     done
     echo $$ > "$wlock/pid"
-    trap 'rm -rf "$wlock"' EXIT INT TERM
+    # EXIT may run after watch's local variables have gone out of scope.
+    trap "watch_unlock '$wlock'" EXIT
+    trap 'exit 0' INT TERM
     modem_stack || { echo "no modem stack in this kernel ($(uname -r)), not watching" >&2; exit 0; }
     while :; do
         sleep "${MU300_WATCH_INTERVAL:-30}"
         if [ -n "${MU300_WATCH_ROUNDS:-}" ]; then   # tests only: stop after that many rounds
             rounds=$((rounds + 1))
-            if [ "$rounds" -gt "$MU300_WATCH_ROUNDS" ]; then rm -rf "$wlock"; trap - EXIT INT TERM; break; fi
+            if [ "$rounds" -gt "$MU300_WATCH_ROUNDS" ]; then return 0; fi
         fi
         [ -e /run/mu300/sim-switching ] && continue
         [ -e /run/mu300/sim-active-unknown ] && continue
@@ -1797,7 +1806,7 @@ watch() {
         current_slot=$(cat /run/mu300/sim-slot 2>/dev/null || echo "$SIM_SLOT")
         [ ! -e /run/mu300-radio-freeze ] || current_native=1
         if [ "$current_slot" != "$SIM_SLOT" ] || [ "$current_native" != "$SIM_NATIVE" ]; then
-            rm -rf "$wlock"
+            watch_unlock "$wlock"
             trap - EXIT INT TERM
             unset MU300_SIM_SLOT
             exec "$0" watch
