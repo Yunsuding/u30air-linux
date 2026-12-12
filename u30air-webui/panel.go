@@ -1,0 +1,378 @@
+package main
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"embed"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"io/fs"
+	"log"
+	"maps"
+	"mime"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"syscall"
+	"time"
+	"unicode/utf8"
+)
+
+//go:embed web/index.html web/app.js web/app.css web/jsqr.min.js web/modules/*.js
+var assets embed.FS
+
+const policy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self'; connect-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+
+type asset struct {
+	raw, compressed []byte
+	tag             string
+}
+type panel struct {
+	auth    *authStore
+	files   map[string]asset
+	workers chan struct{}
+}
+
+func newPanel(shadow bool) *panel {
+	p := &panel{newAuth(shadow), map[string]asset{}, make(chan struct{}, 32)}
+	err := fs.WalkDir(assets, "web", func(name string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, err := assets.ReadFile(name)
+		if err != nil {
+			return err
+		}
+		var b bytes.Buffer
+		gz, _ := gzip.NewWriterLevel(&b, gzip.BestSpeed)
+		gz.Write(data)
+		gz.Close()
+		p.files[strings.TrimPrefix(name, "web")] = asset{data, b.Bytes(), fmt.Sprintf(`W/"%x"`, sha256.Sum256(data))}
+		return nil
+	})
+	if err != nil {
+		panic(err)
+	}
+	return p
+}
+func response(w http.ResponseWriter, status int, v M) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(v)
+}
+func (p *panel) static(w http.ResponseWriter, r *http.Request) {
+	path := r.URL.Path
+	if path == "/" {
+		path = "/index.html"
+	}
+	f, ok := p.files[path]
+	if !ok {
+		if path == "/favicon.ico" {
+			w.WriteHeader(204)
+			return
+		}
+		http.NotFound(w, r)
+		return
+	}
+	h := w.Header()
+	h.Set("Vary", "Accept-Encoding")
+	h.Set("ETag", f.tag)
+	h.Set("Content-Type", map[string]string{".js": "application/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".html": "text/html; charset=utf-8"}[filepath.Ext(path)])
+	if path != "/index.html" {
+		h.Set("Cache-Control", "public, max-age=0, must-revalidate")
+		if r.URL.Query().Get("v") != "" {
+			h.Set("Cache-Control", "public, max-age=31536000, immutable")
+		}
+	}
+	data := f.raw
+	for _, entry := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
+		if s, _, _ := strings.Cut(strings.TrimSpace(entry), ";"); s == "gzip" && !strings.Contains(entry, "q=0") {
+			data = f.compressed
+			h.Set("Content-Encoding", "gzip")
+			break
+		}
+	}
+	http.ServeContent(w, r, path, time.Time{}, bytes.NewReader(data))
+}
+
+var recID = regexp.MustCompile(`^[A-Za-z0-9_-]{4,80}\.(wav|amr|awb)$`)
+
+func sendFile(w http.ResponseWriter, r *http.Request, recording bool) {
+	var base, key, ctype, disposition, name string
+	if recording {
+		base = os.Getenv("MU300_VOWIFI_VOICEMAIL_DIR")
+		if base == "" {
+			base = "/run/mu300/voicemail"
+		}
+		key = r.URL.Query().Get("id")
+		if !recID.MatchString(key) {
+			response(w, 400, failure("invalid_recording_id"))
+			return
+		}
+		name = key
+		disposition = "inline"
+		ctype = map[string]string{".wav": "audio/wav", ".amr": "audio/amr", ".awb": "audio/amr-wb"}[filepath.Ext(key)]
+	} else {
+		res := muAPI("backup.export", M{})
+		if payload := str(res["file"]); truth(res["ok"]) && json.Valid([]byte(payload)) {
+			name := strings.Replace(filepath.Base(str(res["name"])), "mu300-", "u30air-", 1)
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
+			http.ServeContent(w, r, name, time.Time{}, strings.NewReader(payload))
+			return
+		}
+		base = "/tmp"
+		var err error
+		key, err = filepath.Rel(base, str(res["file"]))
+		if err != nil || !filepath.IsLocal(key) || !strings.HasSuffix(key, ".tar.gz") {
+			response(w, 500, failure("backup_failed"))
+			return
+		}
+		name = filepath.Base(key)
+		if n := str(res["name"]); n != "" {
+			name = filepath.Base(n)
+		}
+		name = strings.Replace(name, "mu300-", "u30air-", 1)
+		disposition = "attachment"
+		ctype = "application/gzip"
+	}
+	root, e := os.OpenRoot(pathFor(base))
+	if e != nil {
+		response(w, 404, failure("not_found"))
+		return
+	}
+	defer root.Close()
+	f, e := root.Open(key)
+	if e != nil {
+		response(w, 404, failure("not_found"))
+		return
+	}
+	if !recording {
+		defer root.Remove(key)
+	}
+	defer f.Close()
+	st, e := f.Stat()
+	if e != nil || !st.Mode().IsRegular() {
+		response(w, 404, failure("not_found"))
+		return
+	}
+	w.Header().Set("Content-Type", ctype)
+	w.Header().Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": name}))
+	http.ServeContent(w, r, name, time.Time{}, f)
+}
+func (p *panel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h := w.Header()
+	h.Set("Content-Security-Policy", policy)
+	h.Set("Referrer-Policy", "same-origin")
+	h.Set("X-Frame-Options", "DENY")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Cache-Control", "no-store")
+	if !allowedHost(r.Host) {
+		response(w, 403, failure("invalid_host"))
+		return
+	}
+	select {
+	case p.workers <- struct{}{}:
+		defer func() { <-p.workers }()
+	default:
+		response(w, 503, failure("busy"))
+		return
+	}
+	defer func() {
+		if e := recover(); e != nil {
+			log.Printf("panel request failed (%T)", e)
+			response(w, 500, failure("internal_error"))
+		}
+	}()
+	path := r.URL.Path
+	switch r.Method {
+	case "OPTIONS":
+		h.Set("Allow", "GET, HEAD, OPTIONS, POST")
+		w.WriteHeader(204)
+		return
+	case "HEAD", "GET":
+		if !strings.HasPrefix(path, "/api/") {
+			p.static(w, r)
+			return
+		}
+		if path == "/api/ping" {
+			response(w, 200, M{"ok": 1, "service": "u30air-webui", "status": "online"})
+			return
+		}
+		user := p.auth.user(requestToken(r))
+		if path == "/api/auth/status" {
+			var name any
+			if user != "" {
+				name = user
+			}
+			response(w, 200, M{"ok": 1, "authenticated": user != "", "username": name})
+			return
+		}
+		if user == "" {
+			response(w, 401, failure("unauthorized"))
+			return
+		}
+		q := M{}
+		for k := range r.URL.Query() {
+			q[k] = r.URL.Query().Get(k)
+		}
+		if p.auth.shadow {
+			switch path {
+			case "/api/realtime_net", "/api/overview", "/api/cellular_ip", "/api/cellular/ip", "/api/cellular_qos", "/api/battery", "/api/cockpit/status", "/api/bluetooth/status", "/api/logs/status", "/api/lan/policies", "/api/vowifi/recording":
+			default:
+				response(w, 403, failure("read_only"))
+				return
+			}
+		}
+		switch path {
+		case "/api/backup/download", "/api/vowifi/recording":
+			sendFile(w, r, path == "/api/vowifi/recording")
+			return
+		case "/api/wifi/clients", "/api/lan/policies", "/api/vpn/exit_ip", "/api/realtime_net", "/api/overview", "/api/cellular_ip", "/api/cellular/ip", "/api/cellular_qos", "/api/battery", "/api/cockpit/status", "/api/bluetooth/status", "/api/logs/status":
+			response(w, 200, dispatch(path, q))
+			return
+		}
+	case "POST":
+		if !sameOrigin(r) {
+			response(w, 403, failure("csrf_blocked"))
+			return
+		}
+		const maxBody = 2 << 20
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			response(w, 413, failure("payload_too_large"))
+			return
+		}
+		q := M{}
+		if err != nil || !utf8.Valid(body) || (len(bytes.TrimSpace(body)) > 0 && (json.Unmarshal(body, &q) != nil || q == nil)) {
+			response(w, 400, failure("bad_request"))
+			return
+		}
+		if path == "/api/login" || path == "/api/logout" || path == "/api/auth/password" {
+			status, v := p.auth.auth(w, r, q)
+			response(w, status, v)
+			return
+		}
+		if p.auth.user(requestToken(r)) == "" {
+			response(w, 401, failure("unauthorized"))
+			return
+		}
+		if p.auth.shadow {
+			response(w, 403, failure("read_only"))
+			return
+		}
+		switch path {
+		case "/api/call":
+			method, _ := q["method"].(string)
+			if !rpcName.MatchString(method) {
+				response(w, 400, failure("missing_method"))
+				return
+			}
+			response(w, 200, dispatch(method, obj(q["req"])))
+			return
+		case "/api/cockpit/toggle", "/api/bluetooth/toggle", "/api/logs/clean", "/api/logs/policy", "/api/wifi/kick", "/api/wifi/block", "/api/wifi/unblock", "/api/lan/bind", "/api/lan/unbind":
+			response(w, 200, dispatch(path, q))
+			return
+		}
+	default:
+		response(w, 405, failure("method_not_allowed"))
+		return
+	}
+	response(w, 404, failure("not_found"))
+}
+
+var rpcName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9._-]{0,95}$`)
+
+func dispatch(method string, q M) M {
+	for _, name := range []string{"monitor", "power", "vpn", "sim", "comm"} {
+		if res := callBackend(name, method, q); res != nil {
+			return res
+		}
+	}
+	if strings.HasPrefix(method, "/") {
+		return failure("not_found")
+	}
+	if method == "wifi.set" {
+		q = maps.Clone(q)
+		if s, ok := q["country"].(string); ok {
+			q["country"] = strings.ToUpper(strings.TrimSpace(s))
+		}
+	}
+	res := muAPI(method, q)
+	if method == "wifi.set" && truth(res["ok"]) {
+		callBackend("monitor", "_sync_wifi", M{})
+	}
+	if method == "data" || method == "data.get" {
+		if ip := callBackend("monitor", "_ip", M{}); ip != nil {
+			attachIP(res, ip)
+			res["cellular_ip"] = ip
+		}
+	}
+	return res
+}
+func attachIP(data, ip M) {
+	if str(data["address"]) == "" {
+		data["address"] = ip["ipv4"]
+	}
+	for _, k := range []string{"ipv4", "ipv6", "public_ipv4"} {
+		data[k] = ip[k]
+	}
+}
+func main() {
+	if cmd := commands[filepath.Base(os.Args[0])]; cmd != nil {
+		os.Exit(cmd(os.Args[1:]))
+	}
+	if len(os.Args) > 1 {
+		if cmd := commands[os.Args[1]]; cmd != nil {
+			os.Exit(cmd(os.Args[2:]))
+		}
+	}
+	shadow := flag.Bool("shadow", false, "loopback read-only comparison; no background workers or persistent sessions")
+	listen := flag.String("listen", "0.0.0.0:8080", "HTTP address")
+	flag.Parse()
+	if flag.NArg() > 0 {
+		log.Fatal("unknown command")
+	}
+	if *shadow {
+		host, _, err := net.SplitHostPort(*listen)
+		if err != nil || !net.ParseIP(host).IsLoopback() {
+			log.Fatal("shadow requires a loopback address")
+		}
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	defer stop()
+	ln, err := net.Listen("tcp", *listen)
+	if err != nil {
+		log.Fatal(err)
+	}
+	s := http.Server{Handler: newPanel(*shadow), ReadHeaderTimeout: 6 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 180 * time.Second, IdleTimeout: 45 * time.Second, MaxHeaderBytes: 32 << 10}
+	if !*shadow {
+		for _, name := range []string{"vpn", "power", "monitor", "sim", "comm"} {
+			if fn := backends[name].start; fn != nil {
+				fn(ctx)
+			}
+		}
+	}
+	done := make(chan struct{})
+	go func() {
+		<-ctx.Done()
+		timeout, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		s.Shutdown(timeout)
+		close(done)
+	}()
+	if e := s.Serve(ln); e != nil && e != http.ErrServerClosed {
+		log.Fatal(e)
+	}
+	<-done
+}

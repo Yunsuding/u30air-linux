@@ -1,0 +1,61 @@
+# U30 Air 的 Go 面板与电脑工具
+
+适用于已刷入本仓库 Ubuntu 24.04 ARM64、厂商内核 5.4.254-gb50db5b6224c 的 U30 Air。设备保留两个独立服务。管理端使用 Go 内嵌网页，监听 8080。通信端运行自带的 mu300-ims-go，独立处理 IMS 注册、短信和语音。更新面板时，若通信程序和服务文件校验值都相同，工具会跳过这两个文件。
+
+## 从仓库根目录构建
+
+需要本机 Go 1.26.3 或更新版本以及完整仓库。Windows PowerShell 示例
+
+```powershell
+$env:GOTOOLCHAIN="local"
+$env:GOPROXY="off"
+$env:GOWORK="off"
+go -C standalone/u30ctl build -mod=vendor -trimpath -buildvcs=false -o ../../dist/u30ctl.exe .
+.\dist\u30ctl.exe check
+```
+
+Linux 或 macOS 示例
+
+```sh
+export GOTOOLCHAIN=local GOPROXY=off GOWORK=off
+go -C standalone/u30ctl build -mod=vendor -trimpath -buildvcs=false -o ../../dist/u30ctl .
+./dist/u30ctl check
+```
+
+后文用 `u30ctl` 代表本机程序。默认根目录是当前工作目录，可以在子命令前用 `-root` 指向仓库。电脑端应用读取仓库根目录的本地 .env 或环境变量 SSH_HOST、SSH_PORT、SSH_USER、SSH_PASSWORD，兼容 SSH_KEY_PASS。支持密码登录与 sudo。设备的面板和 SSH 使用同一系统账号。管理页面使用 HTTP，请仅限可信管理网络访问。
+
+已有指纹按 SSH_KNOWN_HOSTS_FILE 和 SSH_HOST_KEY_ALIAS 使用，默认是 .ssh_known_hosts 和 u30air-device。新机先在可信本地终端核对 SSH 主机公钥指纹，用 `u30ctl -pin SHA256:已核对的指纹 check` 记录。主机密钥冲突或认证失败立即停止，只有 TCP 无法连接时才回退至 USB 地址。更换设备请使用独立的指纹文件。
+
+## 日常管理和恢复
+
+| 操作 | 实际效果 |
+|---|---|
+| `u30ctl status` | 核对设备型号、内核、系统工具、空间、进程和资源，最后的卡槽索引 0 表示 SIM1 |
+| `u30ctl shadow` | 在设备回环地址 18081 启动有时限的临时实例。登录会话只留在内存，禁用后台任务和业务写入口。比对所有静态文件并读取首页、供电和网络状态 |
+| `u30ctl backup` | 只导出 VPN、DHCP 和终端策略到本机 device-backups/network。包含敏感网络配置，需加密保存，不要公开 |
+| `u30ctl deploy` | 已装定制底座的升级。替换 Go 面板、CLI、订阅定时任务和需要更新的 IMS 文件。保留现有用户数据及本机私有配置 |
+| `u30ctl verify` | 通过 SSH 隧道登录 8080，核对资源、只读接口和常用状态查询，最后注销测试会话 |
+| `u30ctl offline-check` | 仅在电脑上校验离线 VPN 包、ARM64 文件和服务清单，并试组装完整包 |
+| `u30ctl provision` | 已启动到兼容 Ubuntu 的新机，安装定制运行时及离线 VPN，现有电源配置保持不变。缺少引擎时需预备本项目固定离线包 |
+| `u30ctl -restore 备份路径 provision` | 只按白名单恢复网络配置。兼容旧的 tar.gz 和带索引的快照。不会迁移 SSH 身份、Tailscale 身份、消息或会话 |
+
+升级先用 SHA256 验证上传内容和下载到本机 device-backups/go-deploy 的替换前原件。设备端用 flock 串行安装，检查文件没有被并发修改，逐个同目录替换。若正在通话或自动接听窗口未结束会中止。通信文件变化时可能短暂重新注册。设备在后台独立等待面板、原 IMS 注册和电脑验收，电脑失联或拒绝验收会触发回退。若显示回滚未确认，应先核对服务与本机原件。不要混用旧版部署脚本。旧 VPN 库若仍为实体目录，完整安装将中止并保留该目录。
+
+## Android 备份和安装
+
+需要 ADB、设备侧权限和本仓库的离线安装包。NV 备份包含标定与启动链，无法代替个人数据备份。另行保存个人数据，核实目标机和供电后再操作。
+
+```text
+u30ctl nv backup --serial SERIAL --out BACKUP_DIR --include-boot-images
+u30ctl nv verify --serial SERIAL --dir BACKUP_DIR
+u30ctl nv preflight --serial SERIAL --confirm-device SERIAL --dir BACKUP_DIR --package EXTRACTED_PACKAGE
+```
+
+预检将读取真机并可能上传临时检查脚本。正式写入需要在交互终端中将最后一个命令的 preflight 改成 install。程序会验证 19 个校准分区、9 个启动链分区、GPT、备份与实机、内核与根文件系统哈希。手工输入设备序列号后会重新校验，再调用仓内平台安装器，保留安装器自身的确认。刷写可能导致数据丢失，请勿用其他设备的 NV 文件。
+
+## 维护和运行边界
+
+- 面板业务与定时任务无需 Python。系统认证用 perl-base 调用系统 crypt，口令和散列通过标准输入传递。保留 chpasswd、systemd、mu300-api、AT 代理、lpac、Mihomo、ADB 与芯片平台安装器。不卸载 Ubuntu 自带软件。旧 Python 源码、安装器和测试用于旧版本恢复及兼容验证。
+- `standalone/go-runtime` 提供已编译的管理程序、systemd 服务与哈希清单。内嵌资源仅来自 web。设备 /opt/u30air-webui/vpn_overlay.json 独立保存，不随构建复制。通信程序位于 device-runtime/opt-mu300/bin，匹配源代码和许可见 [IMS 模块](../optional/mu300-ims-go/README.md)。
+- PC 的 SSH 依赖由 go.mod、go.sum 与 vendor 固定。包含 golang.org/x/crypto v0.61.0 和 golang.org/x/sys v0.51.0 的构建源码、LICENSE、PATENTS。IMS 依赖由仓内 [离线代理](offline-deps/go/README.md) 提供。生产构建不会从上游源码仓拉取代码。
+- Linux 主机可运行 `sh standalone/check_go.sh`。面板维护者用 `CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go -C u30air-webui build -trimpath -buildvcs=false -ldflags="-s -w" -o ../standalone/go-runtime/u30air-panel .` 重新构建。替换发行文件后须重新核对 checksums.json、设备清单和源码版本。勿在目标设备上编译。

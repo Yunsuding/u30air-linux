@@ -113,7 +113,7 @@ func TestVoiceFilesAndRecognition(t *testing.T) {
 	}))
 	defer srv.Close()
 	m := &DaemonManager{opts: RunOptions{MessagesPath: filepath.Join(dir, "messages"), EventsPath: filepath.Join(dir, "events")}}
-	p := voicePlan{VoiceConfig: VoiceConfig{GeminiEnabled: true, GeminiKey: "fixture", GeminiBase: srv.URL, GeminiModel: "test"}, push: true}
+	p := voicePlan{VoiceConfig: VoiceConfig{GeminiEnabled: true, GeminiKey: "fixture", GeminiBase: srv.URL, GeminiModel: "test"}}
 	rec := MessageRecord{ID: "test", AudioID: "test11.wav", VoiceStatus: "recorded", Kind: "call"}
 	m.persistRecording(context.Background(), p, rec, []byte("wav"))
 	rows := loadMessages(m.opts.MessagesPath)

@@ -403,7 +403,7 @@ func (m *DaemonManager) handleInboundCall(ctx context.Context, ic ims.IncomingCa
 func (m *DaemonManager) receiveCall(ctx context.Context, signal callSignal, caller string, ts time.Time, plan voicePlan) {
 	tsStr := ts.Local().Format("2006-01-02 15:04:05")
 	m.mu.Lock()
-	iccid, slot, push := m.iccidMasked, m.cfg.Slot, m.cfg.PushCalls
+	iccid, slot := m.iccidMasked, m.cfg.Slot
 	code := m.cfg.RejectCode
 	if signal != nil && m.call != nil && m.call.signal == signal {
 		m.mu.Unlock()
@@ -454,12 +454,12 @@ func (m *DaemonManager) receiveCall(ctx context.Context, signal callSignal, call
 		Peer: caller, Text: "VoWiFi " + detail, Time: tsStr,
 	})
 	m.logEvent(level, fmt.Sprintf("收到 VoWiFi 来电 %s，%s", maskedPeer(caller), detail))
-	if push {
-		_ = appendEventJSONL(m.opts.EventsPath, PushEventRecord{
-			Category: "call",
-			Title:    fmt.Sprintf("[SIM %d VoWiFi 来电提醒] %s", slot, caller),
-			Body:     fmt.Sprintf("来电号码: %s\n处理状态: %s\n时间: %s", caller, detail, tsStr),
-			Slot:     slot, ICCIDMasked: iccid, Caller: caller,
-		})
+	if err := appendEventJSONL(m.opts.EventsPath, PushEventRecord{
+		Category: "call",
+		Title:    fmt.Sprintf("[SIM %d VoWiFi 来电提醒] %s", slot, caller),
+		Body:     fmt.Sprintf("来电号码: %s\n处理状态: %s\n时间: %s", caller, detail, tsStr),
+		Slot:     slot, ICCIDMasked: iccid, Caller: caller,
+	}); err != nil {
+		m.logEvent("warn", "来电事件入队失败")
 	}
 }

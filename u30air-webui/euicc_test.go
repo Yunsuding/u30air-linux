@@ -1,0 +1,300 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+const (
+	euTestEID = "89012345678901234567890123456789"
+	euTestA   = "8901234567890123456"
+	euTestB   = "8901234567890123457"
+	euAidA    = "A0000005591010FFFFFFFF8900000100"
+	euAidB    = "A0000005591010FFFFFFFF8900050500"
+)
+
+func simSandbox(t *testing.T) {
+	t.Helper()
+	oldRoot, oldRun, oldOpen := testRoot, commandMock, euOpen
+	testRoot = t.TempDir()
+	oldCache, oldAt, oldJob := euState.view, euState.at, euState.job
+	euState.view = [3]M{}
+	euState.at = [3]time.Time{}
+	euState.job = M{"running": false, "phase": "idle"}
+	oldLive, oldFlash := simState.live, simState.flash
+	simState.live = M{"phase": "idle", "running": false}
+	simState.flash = M{"phase": "idle", "running": false}
+	simClearTraffic()
+	t.Cleanup(func() {
+		testRoot, commandMock, euOpen = oldRoot, oldRun, oldOpen
+		euState.view, euState.at, euState.job = oldCache, oldAt, oldJob
+		simState.live, simState.flash = oldLive, oldFlash
+		simClearTraffic()
+	})
+	simTestWrite(t, "/run/mu300/sim-slot", "0\n")
+	commandMock = func(_ time.Duration, _ []byte, bin string, a ...string) (string, error) {
+		if bin == "systemctl" && len(a) > 0 && a[0] == "is-active" {
+			return "inactive", errors.New("inactive")
+		}
+		return "", fmt.Errorf("unexpected command %s", bin)
+	}
+}
+
+func simTestWrite(t *testing.T, p, data string) {
+	t.Helper()
+	if e := writeAtomic(p, []byte(data), 0600); e != nil {
+		t.Fatal(e)
+	}
+}
+
+type euScript struct {
+	t        *testing.T
+	steps    []M
+	commands []string
+	closed   int
+}
+
+func (s *euScript) run(_ int, args ...string) M {
+	s.t.Helper()
+	s.commands = append(s.commands, strings.Join(args, " "))
+	if len(s.steps) == 0 {
+		s.t.Fatalf("unexpected non-scripted command %q", s.commands)
+	}
+	r := s.steps[0]
+	s.steps = s.steps[1:]
+	return r
+}
+func (s *euScript) close() { s.closed++ }
+func euMock(t *testing.T, steps ...M) *euScript {
+	s := &euScript{t: t, steps: steps}
+	euOpen = func(slot int, p euProgress) (euSession, error) { return s, nil }
+	return s
+}
+func euChip() M { return M{"ok": 1, "data": M{"eidValue": euTestEID}} }
+func euRows(rows ...M) M {
+	data := make([]any, len(rows))
+	for i, r := range rows {
+		data[i] = r
+	}
+	return M{"ok": 1, "data": data}
+}
+func euActiveRow() M { return M{"iccid": euTestA, "isdpAid": euAidA, "profileState": "enabled"} }
+func euIdleRow() M   { return M{"iccid": euTestB, "isdpAid": euAidB, "profileState": "disabled"} }
+func TestEUParseAndMissingIDs(t *testing.T) {
+	simSandbox(t)
+	code := "LPA:1$test.invalid$private$$1"
+	if r := simAPI("euicc.parse_lpa", M{"activation_code": code}); r["confirmation_required"] != true || truth(r["ok"]) {
+		t.Fatal(r)
+	}
+	r := euParse(M{"activation_code": code, "confirmation_code": "123"})
+	if r["lpa_str"] != code || r["matching_id"] != "private" {
+		t.Fatal(r)
+	}
+	for _, q := range []M{{"slot": 3}, {"slot": 1.2}, {"slot": true}, {"eid": "bad"}} {
+		if truth(simAPI("euicc.enable", q)["ok"]) {
+			t.Fatal("invalid slot or EID accepted")
+		}
+	}
+	if truth(euParse(M{"activation_code": "LPA:1$bad host$x"})["ok"]) {
+		t.Fatal("invalid domain accepted")
+	}
+	for _, x := range []M{euRows(euActiveRow(), euActiveRow()), euRows(M{"iccid": euTestA}), {"ok": 1, "data": nil}} {
+		if _, ok := euProfiles(x); ok {
+			t.Fatal("duplicate, incomplete or unknown list accepted")
+		}
+	}
+}
+func TestEUOverviewPartialIsNeverCached(t *testing.T) {
+	simSandbox(t)
+	s := euMock(t, euChip(), failure("timeout"), euRows(), euChip(), euRows(euIdleRow(), euActiveRow()), euRows())
+	r := simAPI("euicc.overview", M{})
+	if r["partial"] != true || r["profiles_ok"] != false || obj(r["chip"])["installed_count"] != nil {
+		t.Fatal(r)
+	}
+	r = simAPI("euicc.overview", M{})
+	if r["partial"] != false || obj(arr(r["profiles"])[0])["iccid"] != euTestA || r["active_data_slot"] != 1 {
+		t.Fatal(r)
+	}
+	if !truth(simAPI("euicc.overview", M{})["ok"]) || s.closed != 2 || len(s.commands) != 6 {
+		t.Fatal("bad lease/cache behavior")
+	}
+}
+func TestEUProfileWrongTargetAndUnknownState(t *testing.T) {
+	simSandbox(t)
+	list := euRows(euActiveRow(), euIdleRow())
+	for _, verb := range []string{"enable", "disable", "delete"} {
+		s := euMock(t, euChip(), list)
+		r := simAPI("euicc."+verb, M{"slot": 2, "iccid": euTestA, "isdp_aid": euAidB, "auto_notify": false})
+		if truth(r["ok"]) || s.closed != 1 || !slices.Equal(s.commands, []string{"chip info", "profile list"}) {
+			t.Fatalf("%s %#v %v", verb, r, s.commands)
+		}
+	}
+	s := euMock(t, euChip())
+	if truth(simAPI("euicc.delete", M{"iccid": euTestA, "eid": strings.Repeat("2", 32)})["ok"]) || len(s.commands) != 1 {
+		t.Fatal("EID mismatch allowed")
+	}
+	s = euMock(t, euChip(), list, failure("timeout"), euChip(), list)
+	r := simAPI("euicc.enable", M{"iccid": euTestB, "auto_notify": false})
+	if r["needs_confirmation"] != true || len(s.commands) != 5 || s.closed != 1 {
+		t.Fatal("ambiguous write replayed", s.commands, r)
+	}
+	if !simChangeLock.TryLock() {
+		t.Fatal("operation lock leaked")
+	}
+	simChangeLock.Unlock()
+}
+func TestEUActiveSlotAndPostDeleteReadback(t *testing.T) {
+	simSandbox(t)
+	euCachePut(1, M{"ok": 1, "profiles_ok": true, "profiles": []any{M{"iccid": euTestA, "enabled": false}}})
+	s := euMock(t, euChip(), euRows(euActiveRow()))
+	r := simAPI("euicc.delete", M{"slot": 1, "iccid": euTestA, "auto_notify": false})
+	if truth(r["ok"]) || len(s.commands) != 2 {
+		t.Fatal("stale cache permitted active-slot disable")
+	}
+	s = euMock(t, euChip(), euRows(euIdleRow()), M{"ok": 1}, euChip(), failure("read"))
+	r = euProfileChange(s, 2, "delete", M{"iccid": euTestB, "auto_notify": false})
+	if truth(r["ok"]) || !truth(r["needs_confirmation"]) {
+		t.Fatal("unknown list interpreted as deletion", r)
+	}
+	s = euMock(t, euChip(), euRows(euIdleRow()), failure("timeout"), euChip(), euRows())
+	r = euProfileChange(s, 2, "delete", M{"iccid": euTestB, "auto_notify": false})
+	if !truth(r["ok"]) || len(s.commands) != 5 {
+		t.Fatal("verified deletion replayed")
+	}
+}
+func TestEUOneRetryOnlyAfterKnownCompatibilityRefusal(t *testing.T) {
+	simSandbox(t)
+	p := euProfile{euTestB, euAidB, "disabled"}
+	enabled := euIdleRow()
+	enabled["profileState"] = "enabled"
+	s := euMock(t, failure("es10c_enable_profile: refresh refused"), euChip(), euRows(euIdleRow()), M{"ok": 1}, euChip(), euRows(enabled))
+	if r := euWrite(s, 2, euTestEID, p, "enable"); !truth(r["ok"]) || len(s.commands) != 6 || !strings.HasSuffix(s.commands[3], " 0") {
+		t.Fatal(s.commands, r)
+	}
+	s = euMock(t, failure("policy rejected"), euChip(), euRows(euIdleRow()))
+	if truth(euWrite(s, 2, euTestEID, p, "enable")["ok"]) || len(s.commands) != 3 {
+		t.Fatal("policy rejection retried")
+	}
+}
+func TestEUNotificationScopeAndVerification(t *testing.T) {
+	simSandbox(t)
+	prev := M{"seqNumber": 1, "profileManagementOperation": "install", "iccid": euTestA}
+	target := M{"seqNumber": 2, "profileManagementOperation": "install", "iccid": euTestB}
+	other := M{"seqNumber": 3, "profileManagementOperation": "delete", "iccid": euTestB}
+	s := euMock(t, euRows(prev, target, other), euChip(), M{"ok": 1}, euRows(prev, other))
+	r := euSync(s, map[int]M{1: prev}, euTestB, euTestEID, []string{"install"}, "2")
+	if r["processed"] != 1 || s.commands[2] != "notification process -r 2" {
+		t.Fatal(s.commands, r)
+	}
+	s = euMock(t, euChip(), euRows(target), M{"ok": 1}, euChip(), euRows(target))
+	if truth(euNotify(s, M{"seq": 2}, false)["ok"]) {
+		t.Fatal("uncleared notification reported removed")
+	}
+	s = euMock(t, euChip(), euRows(M{"seqNumber": 0}))
+	if truth(euNotify(s, M{"seq": 0}, true)["ok"]) || len(s.commands) != 2 {
+		t.Fatal("sequence 0 was processed indiscriminately")
+	}
+}
+func TestEUDownloadUnknownNeverReplaysOrEnables(t *testing.T) {
+	simSandbox(t)
+	q := M{"activation_code": "LPA:1$test.invalid$private", "nickname": "fixture", "auto_enable": true, "auto_notify": false}
+	s := euMock(t, euChip(), euRows(euActiveRow()), failure("timed out"), euChip(), euRows(euActiveRow(), euIdleRow()))
+	r := euStartDownload(2, q, false)
+	status := obj(simAPI("euicc.download_status", nil)["download"])
+	out, _ := json.Marshal(status)
+	if !truth(r["needs_confirmation"]) || status["phase"] != "unconfirmed" || strings.Contains(string(out), "private") || s.closed != 1 || len(s.commands) != 5 {
+		t.Fatal(status, s.commands)
+	}
+	s = euMock(t, euChip(), failure("cannot list"))
+	if truth(euStartDownload(2, q, false)["ok"]) || len(s.commands) != 2 {
+		t.Fatal("activation code submitted before identity check")
+	}
+	s = euMock(t, euChip(), euRows(euActiveRow()), M{"ok": 1, "data": M{"iccid": euTestA}}, euChip(), euRows(euActiveRow(), euIdleRow()))
+	if !truth(euStartDownload(2, q, false)["needs_confirmation"]) || len(s.commands) != 5 {
+		t.Fatal("wrong downloaded identity accepted")
+	}
+}
+func TestEUDownloadAndActivationAreIndependent(t *testing.T) {
+	simSandbox(t)
+	q := M{"activation_code": "LPA:1$test.invalid$private", "auto_enable": true, "auto_notify": false}
+	s := euMock(t, euChip(), euRows(), M{"ok": 1}, euChip(), euRows(euIdleRow()))
+	commandMock = func(_ time.Duration, _ []byte, name string, args ...string) (string, error) { return "active", nil }
+	r := euStartDownload(2, q, false)
+	if !truth(r["ok"]) || r["new_iccid"] != euTestB || truth(obj(r["enable_result"])["ok"]) || r["warning"] == "" || len(s.commands) != 5 {
+		t.Fatal(r, s.commands)
+	}
+}
+func TestEUVoiceGuardAndRecovery(t *testing.T) {
+	simSandbox(t)
+	if e := saveJSON(voState, M{"pid": 123, "active_call": M{"state": "ringing"}}); e != nil {
+		t.Fatal(e)
+	}
+	if e := os.MkdirAll(pathFor("/proc/123"), 0700); e != nil {
+		t.Fatal(e)
+	}
+	s := euMock(t)
+	if truth(simAPI("euicc.enable", M{"iccid": euTestB})["ok"]) || len(s.commands) > 0 {
+		t.Fatal("interrupted a live call")
+	}
+	_ = simRemove(voState)
+	var actions []string
+	commandMock = func(_ time.Duration, _ []byte, name string, args ...string) (string, error) {
+		if name == "systemctl" {
+			actions = append(actions, args[0])
+			return "active", nil
+		}
+		return "", errors.New("unexpected command")
+	}
+	s = euMock(t, euChip(), failure("unknown list"))
+	r := simAPI("euicc.enable", M{"iccid": euTestB, "auto_notify": false})
+	if truth(r["ok"]) || r["vowifi_restored"] != true || !slices.Equal(actions, []string{"is-active", "stop", "start"}) || s.closed != 1 {
+		t.Fatal(actions, r)
+	}
+}
+
+type euPipe struct {
+	r *strings.Reader
+	w bytes.Buffer
+}
+
+func (p *euPipe) Read(b []byte) (int, error)  { return p.r.Read(b) }
+func (p *euPipe) Write(b []byte) (int, error) { return p.w.Write(b) }
+func TestEUBridgeProtocol(t *testing.T) {
+	var calls []string
+	b := &euBridge{send: func(cmd string, _ int) (string, error) {
+		calls = append(calls, cmd)
+		switch {
+		case strings.HasPrefix(cmd, "AT+CCHO="):
+			return "+CCHO: 2\nOK", nil
+		case strings.HasPrefix(cmd, "AT+CGLA="):
+			return "+CGLA: 4,\"9000\"\nOK", nil
+		}
+		return "OK", nil
+	}}
+	p := &euPipe{r: strings.NewReader("AT+CCHC=1\r\nAT+CCHO=\"" + euAidA + "\"\rAT+CGLA=3,4,\"0000\"\nAT+CGLA=2,4,\"00ca\"\r\nAT+CCHC=2\r")}
+	b.serve(p)
+	if len(calls) != 3 || calls[1] != `AT+CGLA=2,4,"00CA"` || calls[2] != "AT+CCHC=2" || len(b.channels) != 0 || b.count.Load() != 1 ||
+		!strings.Contains(p.w.String(), "ERROR\r\n+CGLA: 4,\"9000\"") {
+		t.Fatal(calls, p.w.String())
+	}
+}
+func TestEULPAFragmentedOutput(t *testing.T) {
+	var steps []string
+	b := &euBridge{progress: func(key, msg string, n int) { steps = append(steps, key) }}
+	w := euLPAOutput{bridge: b}
+	raw := "invalid\n" + `{"type":"progress","payload":{"message":"es10x_init"}}` + "\r\n" + `{"type":"lpa","payload":{"code":0,"data":[]}}` + "\n"
+	for i := range []byte(raw) {
+		_, _ = w.Write([]byte{raw[i]})
+	}
+	if !slices.Equal(steps, []string{"es10x_init"}) || !maps.Equal(M{"code": w.result["code"]}, M{"code": float64(0)}) {
+		t.Fatal(w.result, steps)
+	}
+}

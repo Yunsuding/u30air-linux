@@ -1,5 +1,7 @@
 # U30 Air 的离线刷机与维护工具
 
+**Go 新版**　参阅 [Go 工具与部署指南](GO.md)。以下电脑端 Python 操作保留给旧版设备和离线准备。
+
 本目录配合仓库根目录的 `u30air-webui/` 和管理脚本使用，适用于 ZTE U30 Air、Ubuntu 24.04 ARM64 与厂商 5.4 内核（基线 `v2026.10.27.2`）。请保留完整仓库。执行前阅读[刷机与维护手册](../docs/MANUAL_FLASH_AND_MAINTENANCE.md)，并另行备份 Android 用户数据和已有 Linux 配置。
 
 **Windows 的 `01` 和 `02` 之间还要安装 Ubuntu。** `01` 只做本机分区备份，`02` 只在 Ubuntu 启动后通过 SSH 安装运行时和 WebUI。

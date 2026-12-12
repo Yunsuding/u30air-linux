@@ -27,3 +27,6 @@ jobs:
           python -c "import paramiko"
       - name: Run offline syntax, JS, and runtime SHA256 checks
         run: python scripts/check.py
+      - name: Test Go panel, offline CLI and IMS
+        if: matrix.python-version == '3.12'
+        run: sh standalone/check_go.sh

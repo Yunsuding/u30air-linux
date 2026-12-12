@@ -1,5 +1,7 @@
 # U30Air Linux — Standalone Ubuntu 24.04 LTS Distribution, Offline Flasher & Lightweight Web Console for ZTE U30 Air
 
+**Go release**  Use [the Go deployment guide](standalone/GO.md) for the embedded WebUI, Wi-Fi Calling service, offline SSH client, backup and installation commands. The Python installer below is for legacy devices.
+
 **English** | **[简体中文文档（中文用户推荐）](./README_CN.md)**
 
 [![Offline CI](https://github.com/Yunsuding/u30air-linux/actions/workflows/ci.yml/badge.svg)](https://github.com/Yunsuding/u30air-linux/actions/workflows/ci.yml)

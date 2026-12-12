@@ -120,6 +120,7 @@ type MessageRecord struct {
 }
 
 type PushEventRecord struct {
+	CreatedAt   int64  `json:"created_at"`
 	VoiceID     string `json:"voice_msg_id,omitempty"`
 	Category    string `json:"category"`
 	Title       string `json:"title"`
@@ -298,6 +299,8 @@ func editInbox(path string, edit func([]json.RawMessage) ([]json.RawMessage, err
 	return atomicWriteJSON(path, doc, 0o600)
 }
 
+// This private local spool is independent of the startup push settings.
+// The panel checks current per-event permissions before actual delivery.
 func appendEventJSONL(path string, ev PushEventRecord) error {
 	if strings.TrimSpace(path) == "" {
 		return nil
@@ -311,11 +314,22 @@ func appendEventJSONL(path string, ev PushEventRecord) error {
 			return err
 		}
 	}
+	ev.CreatedAt = time.Now().Unix()
 	raw, err := json.Marshal(ev)
 	if err != nil {
 		return err
 	}
 	raw = append(raw, '\n')
+	// Serialize append against the UI's atomic rename to .draining. A
+	// descriptor opened just before rotation must never outlive the handoff.
+	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := lockMessageFile(lock.Fd()); err != nil {
+		return err
+	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return err

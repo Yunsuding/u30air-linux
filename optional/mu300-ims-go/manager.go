@@ -671,7 +671,6 @@ func (m *DaemonManager) handleInboundSMS(s ims.SMS) {
 	m.mu.Lock()
 	iccidM := m.iccidMasked
 	slot := m.cfg.Slot
-	pushSMS := m.cfg.PushSMS
 	m.mu.Unlock()
 
 	rec := MessageRecord{
@@ -694,20 +693,20 @@ func (m *DaemonManager) handleInboundSMS(s ims.SMS) {
 		otpHint = " (已识别验证码)"
 	}
 	m.logEvent("info", fmt.Sprintf("收到 VoWiFi 短信来自 %s%s", maskedPeer(sender), otpHint))
-	if pushSMS {
-		title := fmt.Sprintf("[SIM %d VoWiFi 短信] 来自 %s", slot, sender)
-		if otp != "" {
-			title = fmt.Sprintf("[SIM %d VoWiFi 短信] 验证码 %s", slot, otp)
-		}
-		_ = appendEventJSONL(m.opts.EventsPath, PushEventRecord{
-			Category:    "sms",
-			Title:       title,
-			Body:        fmt.Sprintf("发件人: %s\n通道: VoWiFi IMS\n时间: %s\n内容: %s", sender, tsStr, s.Text),
-			OTPCode:     otp,
-			Slot:        slot,
-			ICCIDMasked: iccidM,
-			Sender:      sender,
-		})
+	title := fmt.Sprintf("[SIM %d VoWiFi 短信] 来自 %s", slot, sender)
+	if otp != "" {
+		title = fmt.Sprintf("[SIM %d VoWiFi 短信] 验证码 %s", slot, otp)
+	}
+	if err := appendEventJSONL(m.opts.EventsPath, PushEventRecord{
+		Category:    "sms",
+		Title:       title,
+		Body:        fmt.Sprintf("发件人: %s\n通道: VoWiFi IMS\n时间: %s\n内容: %s", sender, tsStr, s.Text),
+		OTPCode:     otp,
+		Slot:        slot,
+		ICCIDMasked: iccidM,
+		Sender:      sender,
+	}); err != nil {
+		m.logEvent("warn", "短信事件入队失败")
 	}
 }
 

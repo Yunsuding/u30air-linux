@@ -27,10 +27,10 @@ func defaultVoiceConfig() VoiceConfig {
 
 type voicePlan struct {
 	VoiceConfig
-	reject, record, push bool
-	slot                 int
-	iccid                string
-	armedUntil           int64
+	reject, record bool
+	slot           int
+	iccid          string
+	armedUntil     int64
 }
 
 func (m *DaemonManager) armVoice(seconds int) map[string]any {
@@ -79,7 +79,7 @@ func (m *DaemonManager) inboundPlan(caller string) voicePlan {
 	m.mu.Lock()
 	cfg, until, iccid := m.cfg, m.voiceUntil, m.iccidMasked
 	m.mu.Unlock()
-	p := voicePlan{VoiceConfig: cfg.VoiceConfig, slot: cfg.Slot, iccid: iccid, push: cfg.PushCalls, armedUntil: until}
+	p := voicePlan{VoiceConfig: cfg.VoiceConfig, slot: cfg.Slot, iccid: iccid, armedUntil: until}
 	allowed := callerAllowed(cfg.VoiceWhitelist, caller)
 	p.record = allowed && (until > time.Now().Unix() || cfg.CallMode == "auto_answer")
 	manual := cfg.CallMode == "manual" || (cfg.CallMode == "" && !cfg.RejectCalls)

@@ -1,0 +1,397 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+const simTool = "/opt/mu300/bin/mu300-sim"
+const simFlashMarker = "/run/mu300/sim-flash-pending.json"
+
+var simState = struct {
+	sync.Mutex
+	live, flash M
+	cancel      context.CancelFunc
+	ctx         context.Context
+}{
+	live:  M{"running": false, "phase": "idle", "from_slot": 1, "target_slot": 1, "started_at": 0, "finished_at": 0, "ok": nil, "msg": "", "error": "", "reason": ""},
+	flash: M{"running": false, "phase": "idle", "orig_slot": 1, "target_slot": 2, "duration_sec": 120, "started_at": 0, "finished_at": 0, "deadline": 0, "return_on_sms": true, "radio_only": true, "captured_sms": []any{}, "msg": "", "error": ""},
+	ctx:   context.Background(),
+}
+
+func simStatus() M {
+	simState.Lock()
+	sw, fl := maps.Clone(simState.live), maps.Clone(simState.flash)
+	simState.Unlock()
+	now := int(time.Now().Unix())
+	end := num(sw["finished_at"], 0)
+	if truth(sw["running"]) {
+		end = now
+	}
+	sw["elapsed_s"] = max(0, end-num(sw["started_at"], 0))
+	fl["remaining_s"] = 0
+	if truth(fl["running"]) {
+		fl["remaining_s"] = max(0, num(fl["deadline"], 0)-now)
+	}
+	return M{"ok": 1, "active_slot": simActive(), "switch": sw, "flash": fl}
+}
+func simUpdate(flash bool, fields M) {
+	simState.Lock()
+	defer simState.Unlock()
+	if flash {
+		maps.Copy(simState.flash, fields)
+	} else {
+		maps.Copy(simState.live, fields)
+	}
+}
+func simHeld() bool {
+	return euExists(pathFor("/run/mu300/wan-user-down")) || euExists(pathFor("/run/mu300-mobile-data-down"))
+}
+
+type simObservation struct {
+	slot   int
+	wan    any
+	result string
+}
+
+func simObserve() simObservation {
+	raw, e := runCmd(6*time.Second, simTool, "status", "--json")
+	var state M
+	if e != nil || json.Unmarshal([]byte(raw), &state) != nil || !truth(state["ok"]) || truth(state["busy"]) {
+		return simObservation{result: "unknown"}
+	}
+	if !truth(obj(state["capabilities"])["temporary_switch"]) {
+		return simObservation{result: "runtime_upgrade_required"}
+	}
+	slot := simSlot(M{"slot": state["active"]}, 0)
+	var wan any
+	if up, ok := state["wan_up"].(bool); ok {
+		wan = up
+	}
+	return simObservation{slot, wan, str(state["result"])}
+}
+func (s simObservation) detail() string {
+	label := "当前卡槽未确认"
+	if s.slot > 0 {
+		label = fmt.Sprintf("当前 SIM %d", s.slot)
+	}
+	if s.wan == true {
+		return label + "，数据已连接"
+	}
+	if s.wan == false {
+		return label + "，数据未连接"
+	}
+	return label + "，数据状态未知"
+}
+func (s simObservation) finish(phase, msg, reason string) M {
+	var slot any
+	if s.slot != 0 {
+		slot = s.slot
+	}
+	ok := 0
+	if reason == "" {
+		ok = 1
+	}
+	return M{"running": false, "finished_at": time.Now().Unix(), "ok": ok, "phase": phase, "actual_slot": slot, "result": s.result, "wan_up": s.wan, "msg": msg, "error": reason}
+}
+func simSwitch(slot, wait int, persist, radio bool) error {
+	flag := func(v bool) string {
+		if v {
+			return "1"
+		}
+		return "0"
+	}
+	env := []string{"MU300_SIM_WAN_WAIT=" + strconv.Itoa(wait), "MU300_SIM_PERSIST=" + flag(persist), "MU300_SIM_RADIO_ONLY=" + flag(radio)}
+	_, err := runEnv(time.Duration(wait+95)*time.Second, env, nil, simTool, "switch", strconv.Itoa(slot))
+	return err
+}
+func simReconcile(slot int) bool {
+	simClearTraffic()
+	euCachePut(1, nil)
+	euCachePut(2, nil)
+	if slot == 0 || simActive() != slot {
+		return false
+	}
+	probe := simProbe(slot, false, false)
+	return simCIDRE.MatchString(str(probe["iccid"])) && probe["ledger_ok"] == true
+}
+
+func simOutcome(before, target int, held bool, err error, observed simObservation) M {
+	phase, msg := "failed", "未能确认切换成功"
+	switch {
+	case observed.slot == 0:
+		phase, msg = "unknown", "无线状态未知，请检查卡槽和数据连接"
+	case observed.slot == target && observed.result == "no_data_kept":
+		phase, msg = "no_data_kept", "两张卡均未连上数据，已保留目标卡，开机默认卡未变"
+	case err == nil && observed.slot == target && ((held && observed.wan == false) || (!held && observed.wan == true)):
+		phase, msg = "done", "已完成切换"
+	case observed.slot == before && before != target && (observed.result == "rolled_back" || observed.result == "no_data"):
+		phase, msg = "rolled_back", "切换失败，已回退"
+	}
+	msg += "，" + observed.detail()
+	reason := ""
+	if phase != "done" {
+		reason = msg
+	}
+	return observed.finish(phase, msg, reason)
+}
+func simLiveWorker(original, target, wait int, persist bool) M {
+	fail := func(msg string) M { return simObservation{slot: original}.finish("failed", msg, msg) }
+	if err := simLiveBrokers(true); err != nil {
+		return fail("双卡守护通道未就绪，保持原卡在线")
+	}
+	if euExists(pathFor(simTrafficBin)) {
+		if _, err := runCmd(16*time.Second, simTrafficBin, "save"); err != nil {
+			return fail("流量账本保存失败，保持原卡在线")
+		}
+	}
+	if simObserve().slot != original || simCallsBusy(original) {
+		return fail("原卡状态已变化或正在通话，已停止切换")
+	}
+	simUpdate(false, M{"phase": "switching", "msg": fmt.Sprintf("正在切换至 SIM %d，等待基带确认", target)})
+	held := simHeld()
+	err := simSwitch(target, wait, persist, held)
+	observed := simObserve()
+	result := simOutcome(original, target, held, err, observed)
+	if observed.slot != 0 && !simReconcile(observed.slot) {
+		if result["phase"] == "done" {
+			result["phase"] = "partial"
+		}
+		detail := str(result["msg"]) + "，流量账本未确认"
+		result["ok"], result["msg"], result["error"] = 0, detail, detail
+	}
+	return result
+}
+
+func simRestoreFlash(orig int, held bool) (simObservation, string) {
+	obs := simObserve()
+	for i := 0; i < 2 && obs.slot != orig && obs.result != "reboot_required" && obs.result != "restarting"; i++ {
+		if simVoiceBusy() {
+			return obs, "正在通话，未能确认原卡槽"
+		}
+		_ = simSwitch(orig, 45, false, true)
+		obs = simObserve()
+	}
+	if obs.slot != orig {
+		return obs, "未能确认原卡槽"
+	}
+	if held || euExists(pathFor("/run/mu300/wan-user-down")) {
+		if obs.wan != false {
+			return obs, "未能确认数据已保持关闭"
+		}
+		return obs, ""
+	}
+	if obs.wan != true || euExists(pathFor("/run/mu300-mobile-data-down")) {
+		if _, e := runCmd(10*time.Second, "systemctl", "restart", "--no-block", "mu300-mobile-data.service"); e != nil {
+			return obs, "恢复拨号请求失败"
+		}
+		for i := 0; i < 23; i++ {
+			if testRoot == "" {
+				time.Sleep(2 * time.Second)
+			}
+			obs = simObserve()
+			if obs.slot == orig && obs.wan == true && !simHeld() {
+				return obs, ""
+			}
+			if euExists(pathFor("/run/mu300/wan-user-down")) && obs.slot == orig && obs.wan == false {
+				return obs, ""
+			}
+		}
+		return obs, "未确认原卡数据连接已恢复"
+	}
+	return obs, ""
+}
+func simFlashFinish(orig int, held bool, captured []M, issue string) M {
+	simUpdate(true, M{"phase": "returning", "msg": fmt.Sprintf("正在自动切回主流量卡 SIM %d 并恢复数据连接", orig)})
+	observed, restoreErr := simRestoreFlash(orig, held)
+	if restoreErr == "" {
+		_ = simRemove(simFlashMarker)
+	}
+	if observed.slot > 0 && !simReconcile(observed.slot) {
+		restoreErr = strings.TrimSpace(restoreErr + " 流量账本未确认")
+	}
+	issue = strings.Trim(issue+"；"+restoreErr, "；")
+	phase, msg := "done", fmt.Sprintf("闪切结束，收到 %d 条新短信。", len(captured))
+	if issue != "" {
+		phase = "failed"
+		msg = "闪切异常：" + issue + "。"
+	}
+	result := observed.finish(phase, msg+observed.detail(), issue)
+	result["captured_sms"] = captured
+	return result
+}
+func simFlashWorker(ctx context.Context, orig, target, duration int, early, radio bool) (result M) {
+	held := simHeld()
+	captured := []M{}
+	fail := func(msg string) M { return simObservation{slot: orig}.finish("failed", msg, msg) }
+	if e := simLiveBrokers(true); e != nil {
+		return fail("双卡通道未就绪")
+	}
+	seen := map[string]bool{}
+	read := func(initial bool) bool {
+		messages := callBackend("comm", "sms.list", M{"slot": target})
+		if !truth(messages["ok"]) {
+			return false
+		}
+		for _, raw := range arr(messages["messages"]) {
+			msg := obj(raw)
+			key := str(msg["id"]) + ":" + str(msg["time"])
+			if !initial && !seen[key] {
+				captured = append(captured, msg)
+			}
+			seen[key] = true
+		}
+		return true
+	}
+	if !read(true) {
+		return fail("未读取到备用卡短信列表，已取消闪切")
+	}
+	if ctx.Err() != nil || simObserve().slot != orig || simCallsBusy(orig) {
+		return fail("闪切已取消、正在通话或卡槽状态已变化")
+	}
+	// /run survives a panel restart but not a device reboot. The marker never
+	// contains message text, activation codes or card identifiers.
+	if saveJSON(simFlashMarker, M{"orig_slot": orig, "target_slot": target, "held": held}) != nil {
+		return fail("无法保存闪切恢复信息")
+	}
+	issue := ""
+	defer func() { result = simFlashFinish(orig, held, captured, issue) }()
+	if e := simSwitch(target, 25, false, radio || held); e != nil || simObserve().slot != target {
+		issue = "切往接码卡失败"
+		return
+	}
+	end := time.Now().Add(time.Duration(duration) * time.Second)
+	simUpdate(true, M{"phase": "listening", "deadline": end.Unix(), "msg": fmt.Sprintf("SIM %d 正在驻网监听短信", target)})
+	ticker := time.NewTicker(4500 * time.Millisecond)
+	defer ticker.Stop()
+	timer := time.NewTimer(time.Until(end))
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+			return
+		case <-ticker.C:
+			if !read(false) {
+				issue = "闪切期间短信读取失败"
+				return
+			}
+			if len(captured) > 0 {
+				simUpdate(true, M{"captured_sms": append([]M{}, captured...), "msg": fmt.Sprintf("已捕获 %d 条新短信", len(captured))})
+				if early {
+					return
+				}
+			}
+		}
+	}
+}
+func simFlashPush(target int, result M) {
+	for _, raw := range arr(result["captured_sms"]) {
+		m := obj(raw)
+		sender := simFirst(m["sender"], "未知号码")
+		otp := simFirst(m["otp_code"], commOTP(str(m["text"])))
+		label := "来自 " + sender
+		if otp != "" {
+			label = "验证码 " + otp
+		}
+		commPush(fmt.Sprintf("[SIM %d 闪切接码] %s", target, label), fmt.Sprintf("发件人: %s\n时间: %s\n内容: %s", sender, str(m["time"]), str(m["text"])), "flash_sms", otp, M{"slot": target, "sender": sender}, true)
+	}
+}
+func simBegin(q M, flash bool, reason string) M {
+	def := 1
+	if flash {
+		def = 2
+	}
+	target := simSlot(q, def)
+	if target == 0 {
+		return failure("无效的目标卡槽")
+	}
+	if !simChangeLock.TryLock() {
+		return failure("已有卡片操作在运行，请稍后重试")
+	}
+	started := false
+	defer func() {
+		if !started {
+			simChangeLock.Unlock()
+		}
+	}()
+	initial := simObserve()
+	if initial.result == "runtime_upgrade_required" {
+		return failure("请先更新双卡运行时，当前版本不支持临时切卡")
+	}
+	orig := initial.slot
+	if orig == 0 {
+		return failure("当前卡槽状态未知或正在切换")
+	}
+	if flash && orig == target {
+		return failure("目标卡已在使用，无需闪切")
+	}
+	if simCallsBusy(orig) {
+		return failure("通话期间无法切卡")
+	}
+	now := time.Now()
+	if flash {
+		duration := max(30, min(300, num(q["duration_sec"], 120)))
+		early, radio := simOpt(q, "return_on_sms", true), simOpt(q, "radio_only", true)
+		simState.Lock()
+		ctx, cancel := context.WithCancel(simState.ctx)
+		simState.cancel = cancel
+		simState.flash = M{"running": true, "phase": "switching_out", "orig_slot": orig, "target_slot": target, "duration_sec": duration, "started_at": now.Unix(), "deadline": now.Unix() + int64(duration+35), "finished_at": 0,
+			"ok": nil, "return_on_sms": early, "radio_only": radio, "captured_sms": []M{}, "msg": fmt.Sprintf("正在临时切往 SIM %d 驻网接码", target), "error": ""}
+		simState.Unlock()
+		started = true
+		go func() {
+			res := simFlashWorker(ctx, orig, target, duration, early, radio)
+			cancel()
+			simUpdate(true, res)
+			simChangeLock.Unlock()
+			simFlashPush(target, res)
+		}()
+		return M{"ok": 1, "started": true, "orig_slot": orig, "target_slot": target, "duration_sec": duration}
+	}
+	wait := min(120, max(15, num(q["wan_wait"], 45)))
+	persist := truth(q["make_default"])
+	simState.Lock()
+	simState.live = M{"running": true, "phase": "preparing", "from_slot": orig, "target_slot": target, "started_at": now.Unix(), "finished_at": 0, "ok": nil, "msg": fmt.Sprintf("正在准备切换至 SIM %d", target), "error": "", "reason": reason}
+	simState.Unlock()
+	started = true
+	go func() {
+		defer simChangeLock.Unlock()
+		res := simLiveWorker(orig, target, wait, persist)
+		simUpdate(false, res)
+		if truth(res["ok"]) {
+			_ = simRemove(simFlashMarker)
+		}
+	}()
+	return M{"ok": 1, "started": true, "target_slot": target, "wan_wait": wait, "msg": fmt.Sprintf("已启动切换至 SIM %d", target)}
+}
+func simRecoverFlash() error {
+	if !euExists(pathFor(simFlashMarker)) {
+		return nil
+	}
+	marker := readJSON(simFlashMarker)
+	orig, target := num(marker["orig_slot"], 0), num(marker["target_slot"], 0)
+	held, ok := marker["held"].(bool)
+	if !ok || (orig != 1 && orig != 2) || target != 3-orig {
+		return errors.New("闪切恢复信息无效")
+	}
+	if !simChangeLock.TryLock() {
+		return errors.New("有进行中的卡片操作")
+	}
+	defer simChangeLock.Unlock()
+	simUpdate(true, M{"running": true, "orig_slot": orig, "target_slot": target})
+	res := simFlashFinish(orig, held, []M{}, "")
+	simUpdate(true, res)
+	if !truth(res["ok"]) {
+		return errors.New(str(res["error"]))
+	}
+	return nil
+}

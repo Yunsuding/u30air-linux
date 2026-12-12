@@ -1,0 +1,258 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type M = map[string]any
+type backend struct {
+	handle func(string, M) M
+	start  func(context.Context)
+}
+
+var backends = map[string]backend{}
+var commands = map[string]func([]string) int{}
+
+func registerBackend(name string, handle func(string, M) M, start func(context.Context)) {
+	if _, ok := backends[name]; ok {
+		panic("duplicate backend " + name)
+	}
+	backends[name] = backend{handle, start}
+}
+func registerCLI(name string, fn func([]string) int) {
+	if commands[name] != nil {
+		panic("duplicate command " + name)
+	}
+	commands[name] = fn
+}
+func callBackend(name, method string, q M) M {
+	if b, ok := backends[name]; ok {
+		return b.handle(method, q)
+	}
+	return nil
+}
+func str(v any) string {
+	if v == nil {
+		return ""
+	}
+	if s, ok := v.(string); ok {
+		return s
+	}
+	return fmt.Sprint(v)
+}
+func num(v any, fallback int) int {
+	switch n := v.(type) {
+	case float64:
+		return int(n)
+	case int:
+		return n
+	case bool:
+		if n {
+			return 1
+		}
+		return 0
+	}
+	n, e := strconv.Atoi(strings.TrimSpace(str(v)))
+	if e != nil {
+		return fallback
+	}
+	return n
+}
+func truth(v any) bool {
+	switch strings.ToLower(strings.TrimSpace(str(v))) {
+	case "", "0", "off", "no", "false", "none", "disabled", "null":
+		return false
+	}
+	return true
+}
+func obj(v any) M {
+	if x, ok := v.(M); ok && x != nil {
+		return x
+	}
+	return M{}
+}
+func arr(v any) []any {
+	switch a := v.(type) {
+	case []any:
+		return a
+	case []M:
+		r := make([]any, len(a))
+		for i := range a {
+			r[i] = a[i]
+		}
+		return r
+	case []string:
+		r := make([]any, len(a))
+		for i := range a {
+			r[i] = a[i]
+		}
+		return r
+	}
+	return []any{}
+}
+func failure(msg string) M { return M{"ok": 0, "error": msg} }
+
+// Only set by isolated tests. Never redirect privileged file paths through environment variables.
+var testRoot string
+var commandMock func(time.Duration, []byte, string, ...string) (string, error)
+
+func pathFor(name string) string {
+	if testRoot == "" {
+		return name
+	}
+	name = filepath.Clean(name)
+	if path, err := filepath.Rel(testRoot, name); err == nil && (path == "." || filepath.IsLocal(path)) {
+		return name
+	}
+	return filepath.Join(testRoot, filepath.Clean("/"+strings.TrimPrefix(name, filepath.VolumeName(name))))
+}
+func readText(path string) string {
+	b, _ := os.ReadFile(pathFor(path))
+	return strings.TrimSpace(string(b))
+}
+func readJSON(path string) M {
+	var m M
+	b, err := os.ReadFile(pathFor(path))
+	if err != nil || json.Unmarshal(b, &m) != nil || m == nil {
+		return M{}
+	}
+	return m
+}
+func saveJSON(path string, v any) error {
+	b, e := json.Marshal(v)
+	if e != nil {
+		return e
+	}
+	return writeAtomic(path, append(b, '\n'), 0600)
+}
+func writeAtomic(path string, data []byte, mode os.FileMode) error {
+	path = pathFor(path)
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return err
+	}
+	f, e := os.CreateTemp(dir, ".u30tmp-")
+	if e != nil {
+		return e
+	}
+	defer os.Remove(f.Name())
+	if _, e = f.Write(data); e == nil {
+		e = f.Chmod(mode)
+	}
+	if e == nil {
+		e = f.Sync()
+	}
+	if err := f.Close(); e == nil {
+		e = err
+	}
+	if e != nil {
+		return e
+	}
+	return os.Rename(f.Name(), path)
+}
+func runCmd(t time.Duration, name string, args ...string) (string, error) {
+	return runInput(t, nil, name, args...)
+}
+func runInput(t time.Duration, input []byte, name string, args ...string) (string, error) {
+	return runEnv(t, nil, input, name, args...)
+}
+func runEnv(t time.Duration, env []string, input []byte, name string, args ...string) (string, error) {
+	if commandMock != nil {
+		return commandMock(t, input, name, args...)
+	}
+	if testRoot != "" {
+		return "", errors.New("command disabled under test root")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), t)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.WaitDelay = 2 * time.Second
+	if env != nil {
+		cmd.Env = append(os.Environ(), env...)
+	}
+	if input != nil {
+		cmd.Stdin = bytes.NewReader(input)
+	}
+	b, e := cmd.Output()
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	return strings.TrimSpace(string(b)), e
+}
+func activeSlot() int {
+	if _, err := os.Stat(pathFor("/run/mu300/sim-active-unknown")); err == nil {
+		return 0
+	}
+	for _, p := range []string{"/run/mu300/sim-slot", "/etc/mu300/sim-slot", "/etc/mu300-sim-slot"} {
+		switch readText(p) {
+		case "0":
+			return 1
+		case "1":
+			return 2
+		}
+	}
+	return 0
+}
+func muAPI(method string, q M) M {
+	var env []string
+	if q == nil {
+		q = M{}
+	}
+	group, _, _ := strings.Cut(method, ".")
+	if group == "sms" || group == "ussd" || group == "at" {
+		if slot, ok := q["slot"]; ok {
+			q = maps.Clone(q)
+			delete(q, "slot")
+			if str(slot) != "1" && str(slot) != "2" {
+				return failure("invalid_slot")
+			}
+			dir := "/run/mu300-at"
+			if str(slot) == "2" {
+				_, e := os.Stat(pathFor(dir + "4/cmd"))
+				_, f := os.Stat(pathFor("/run/mu300-radio-freeze"))
+				if e == nil || f == nil {
+					dir += "4"
+				}
+			}
+			env = []string{"MU300_SIM_SLOT=" + strconv.Itoa(num(slot, 1)-1), "MU300_AT_DIR=" + dir}
+		}
+	}
+	timeout := 25 * time.Second
+	switch group {
+	case "ussd", "sms", "radio", "sim", "at":
+		timeout = 95 * time.Second
+	}
+	b, e := json.Marshal(q)
+	if e != nil {
+		return failure("invalid_request")
+	}
+	out, e := runEnv(timeout, env, b, "/usr/local/bin/mu300-api", method)
+	if errors.Is(e, context.DeadlineExceeded) {
+		return failure("timeout")
+	}
+	lines := strings.Split(out, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		var result M
+		if json.Unmarshal([]byte(lines[i]), &result) == nil && result != nil {
+			return result
+		}
+	}
+	if e != nil {
+		return failure(e.Error())
+	}
+	if out != "" {
+		return M{"ok": 1, "text": out}
+	}
+	return failure("empty_response")
+}

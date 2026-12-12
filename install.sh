@@ -91,6 +91,11 @@ if [[ "${EUID}" -ne 0 ]]; then
   exit 1
 fi
 
+if [[ -x /opt/mu300/bin/u30air-panel ]]; then
+  echo "Go panel detected. Use u30ctl deploy or u30ctl provision from the computer."
+  exit 1
+fi
+
 if [[ ! -d "${SRC_DIR}" ]]; then
   echo "[!] Source directory not found: ${SRC_DIR}"
   exit 1

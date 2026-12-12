@@ -1,0 +1,20 @@
+[Unit]
+Description=U30Air Linux Modern Lightweight WebUI Daemon
+After=network.target network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/u30air-webui
+ExecStart=/opt/mu300/bin/u30air-panel
+Environment=GOMEMLIMIT=48MiB
+Restart=always
+RestartSec=5
+MemoryHigh=64M
+MemoryMax=128M
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

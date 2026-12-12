@@ -263,6 +263,7 @@ echo "OS=$(. /etc/os-release && echo "$ID:$VERSION_ID")"
 echo "DEVICE=$(/opt/mu300/bin/mu300-device 2>/dev/null || echo unknown)"
 echo "IMAGE_VER=$(cat /etc/mu300/image-version 2>/dev/null || echo unknown)"
 echo "HAS_MIHOMO=$([ -x /mnt/mu300-disk/extra/vpn-mihomo/bin/mihomo ] && echo 1 || echo 0)"
+echo "HAS_GO_PANEL=$([ -x /opt/mu300/bin/u30air-panel ] && echo 1 || echo 0)"
 echo "HAS_POWER_CONF=$([ -f /etc/mu300/power.conf ] && echo 1 || echo 0)"
 echo "WEBUI_ACTIVE=$(systemctl is-active u30air-webui.service 2>/dev/null || echo inactive)"
 df -h /
@@ -282,6 +283,8 @@ df -h /
         if not info.get("KERNEL", "").startswith("5.4."):
             raise SystemExit(f"拒绝执行：目标内核不是厂商 5.4 内核（实测: {info.get('KERNEL')}），SQC 0mA 硬件旁路仅支持 5.4 驱动栈！")
 
+        if not args.check and info.get("HAS_GO_PANEL") == "1":
+            raise SystemExit("该设备已使用 Go 面板，请运行 u30ctl provision，避免覆盖现有服务。")
         need_vpn_tar = (info.get("HAS_MIHOMO") != "1") or args.force_vpn_bundle
         vpn_bundle_path = Path(args.vpn_bundle).resolve()
         if need_vpn_tar and not vpn_bundle_path.exists():

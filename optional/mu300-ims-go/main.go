@@ -27,8 +27,8 @@ func imsGoDepVersion() string {
 	return "unknown"
 }
 
-func cmdVersion() int {
-	info := map[string]any{
+func engineInfo() map[string]any {
+	return map[string]any{
 		"ok":             1,
 		"engine":         "ims-go",
 		"version":        engineVersion,
@@ -37,7 +37,10 @@ func cmdVersion() int {
 		"license":        "GPL-3.0",
 		"features":       []string{"vowifi_netstack", "sms", "ussi", "ts43", "voice_signal", "voice_record", "call_id", "browser_audio"},
 	}
-	raw, _ := json.Marshal(info)
+}
+
+func cmdVersion() int {
+	raw, _ := json.Marshal(engineInfo())
 	fmt.Println(string(raw))
 	return 0
 }
@@ -82,12 +85,14 @@ func cmdRun(args []string) int {
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "Usage: mu300-ims-go <version|run> [flags]")
+		fmt.Fprintln(os.Stderr, "Usage: mu300-ims-go <version|inspect|run> [flags]")
 		os.Exit(2)
 	}
 	switch os.Args[1] {
 	case "version":
 		os.Exit(cmdVersion())
+	case "inspect":
+		os.Exit(cmdInspect())
 	case "run":
 		os.Exit(cmdRun(os.Args[2:]))
 	default:

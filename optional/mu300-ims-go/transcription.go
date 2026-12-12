@@ -135,10 +135,8 @@ func (m *DaemonManager) persistRecording(ctx context.Context, p voicePlan, rec M
 			return
 		}
 	}
-	if p.push {
-		ev := PushEventRecord{VoiceID: rec.ID, Category: "call", Title: fmt.Sprintf("[SIM %d VoWiFi 语音] %s", p.slot, rec.Peer), Body: rec.Text, OTPCode: rec.OTPCode, Caller: rec.Peer, ICCIDMasked: p.iccid, Slot: p.slot}
-		if err := appendEventJSONL(m.opts.EventsPath, ev); err != nil {
-			m.logEvent("warn", "语音推送入队失败")
-		}
+	ev := PushEventRecord{VoiceID: rec.ID, Category: "call", Title: fmt.Sprintf("[SIM %d VoWiFi 语音] %s", p.slot, rec.Peer), Body: rec.Text, OTPCode: rec.OTPCode, Caller: rec.Peer, ICCIDMasked: p.iccid, Slot: p.slot}
+	if err := appendEventJSONL(m.opts.EventsPath, ev); err != nil {
+		m.logEvent("warn", "语音推送入队失败")
 	}
 }

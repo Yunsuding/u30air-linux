@@ -1,5 +1,7 @@
 # U30Air Linux — ZTE U30 Air Ubuntu 24.04 LTS 独立发行版、全离线刷机套件与极轻量 Web 控制台
 
+**Go 版入口**　请用 [统一部署和恢复工具](standalone/GO.md) 安装 Go 面板和通信服务。下文 Python 安装器仅适用于旧版设备。
+
 **[English](./README.md)** | **简体中文**
 
 [![Offline CI](https://github.com/Yunsuding/u30air-linux/actions/workflows/ci.yml/badge.svg)](https://github.com/Yunsuding/u30air-linux/actions/workflows/ci.yml)

@@ -29,6 +29,28 @@ func smsTestManager(t *testing.T) *DaemonManager {
 	}
 }
 
+func TestLocalEventSpoolIndependentOfStartupSwitches(t *testing.T) {
+	m := smsTestManager(t)
+	m.cfg.PushSMS, m.cfg.PushCalls = false, false
+	m.handleInboundSMS(ims.SMS{From: "mock", Text: "hello"})
+	m.handleInboundCall(t.Context(), ims.IncomingCall{FromNumber: "+12345"})
+	m.persistRecording(t.Context(), m.inboundPlan("+12345"), MessageRecord{ID: "voice", Kind: "call", Peer: "+12345"}, nil)
+	raw, err := os.ReadFile(m.opts.EventsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("missing local events: %d", len(lines))
+	}
+	for i, line := range lines {
+		var event PushEventRecord
+		if json.Unmarshal([]byte(line), &event) != nil || event.CreatedAt <= 0 || i == 2 && event.VoiceID != "voice" {
+			t.Fatalf("invalid local event %d", i)
+		}
+	}
+}
+
 func TestPrivateEvents(t *testing.T) {
 	m := smsTestManager(t)
 	stderr, err := os.CreateTemp(t.TempDir(), "stderr")
