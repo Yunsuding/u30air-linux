@@ -8,6 +8,7 @@ Never holds `/run/mu300/euicc.lock` or `$AT_DIR/lock` across idle periods.
 
 import importlib.machinery
 import importlib.util
+import json
 import os
 import re
 import time
@@ -342,12 +343,27 @@ def parse_usim_auth_response(raw_bytes: bytes) -> dict:
     raise ValueError(f"Unexpected USIM AUTHENTICATE tag: 0x{tag:02x}")
 
 
+def _is_euicc_download_active() -> bool:
+    state_path = os.environ.get("MU300_EUICC_DOWNLOAD_STATE", "/run/mu300/euicc-download.json")
+    if not state_path or not os.path.exists(state_path):
+        return False
+    try:
+        with open(state_path, "r", encoding="utf-8", errors="ignore") as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            return False
+        return bool(data.get("running")) or str(data.get("status") or "").lower() in ("running", "downloading")
+    except Exception:
+        return False
+
+
 class _ShortSimSession:
     """Acquire euicc.lock + AT FIFO lock briefly for SIM APDU commands, then release."""
 
-    def __init__(self, slot=2, wait_sec=25):
+    def __init__(self, slot=2, wait_sec=25, fail_fast_msg: str = ""):
         self.slot = 2 if int(slot) == 2 else 1
-        self.wait_sec = wait_sec
+        self.wait_sec = float(wait_sec)
+        self.fail_fast_msg = str(fail_fast_msg or "")
         self.mod = _get_euicc_module()
         if self.mod is None:
             raise RuntimeError("mu300-euicc AT 桥接组件未安装")
@@ -355,26 +371,32 @@ class _ShortSimSession:
         self.lock_fp = None
 
     def __enter__(self):
-        os.makedirs("/run/mu300", exist_ok=True)
         lock_path = getattr(self.mod, "EUICC_LOCK_FILE", "/run/mu300/euicc.lock")
-        self.lock_fp = open(lock_path, "w", encoding="utf-8")
-        deadline = time.time() + self.wait_sec
+        lock_dir = os.path.dirname(os.path.abspath(lock_path))
+        if lock_dir:
+            os.makedirs(lock_dir, exist_ok=True)
+        self.lock_fp = open(lock_path, "a+", encoding="utf-8")
+        deadline = time.time() + max(0.0, self.wait_sec)
         locked = False
-        while time.time() < deadline:
+        while True:
             try:
                 if fcntl:
                     fcntl.flock(self.lock_fp.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
                 locked = True
                 break
             except BlockingIOError:
-                time.sleep(0.1)
+                if _is_euicc_download_active() or time.time() >= deadline:
+                    break
+                time.sleep(0.05)
         if not locked:
             self.lock_fp.close()
             self.lock_fp = None
-            raise RuntimeError("eSIM / SIM 通道正忙，请稍后重试")
+            if _is_euicc_download_active():
+                raise RuntimeError("eSIM 正在下载写卡中 (euicc.lock 已占用)，请等待写卡完成后重试")
+            raise RuntimeError(self.fail_fast_msg or "eSIM / SIM 通道正忙，请稍后重试")
 
         try:
-            self.bridge.acquire_at_lock(wait_sec=min(20, self.wait_sec))
+            self.bridge.acquire_at_lock(wait_sec=max(1, min(20, int(round(self.wait_sec)) or 1)))
             self.bridge.ensure_sim_powered()
             return self.bridge
         except Exception:
@@ -649,11 +671,19 @@ def read_sim_ims_profile(slot: int = 2, preset_hint: str = "vodafone_nl") -> dic
         return out
 
 
-def usim_authenticate(slot: int, rand_bytes: bytes, autn_bytes: bytes, aid: str = "", expected_iccid: str = "") -> dict:
+def usim_authenticate(
+    slot: int,
+    rand_bytes: bytes,
+    autn_bytes: bytes,
+    aid: str = "",
+    expected_iccid: str = "",
+    lock_wait_sec: float = 1.5,
+) -> dict:
     """
     Execute 3GPP TS 31.102 USIM AUTHENTICATE (3G/IMS AKA context, INS=0x88, P2=0x81)
     on the target slot over a short-lived logical channel session.
     Optionally verifies ICCID has not changed prior to firing AKA challenge.
+    Fails fast when `euicc.lock` is held by an active eSIM download/operation.
     """
     if len(rand_bytes) != 16 or len(autn_bytes) != 16:
         raise ValueError("RAND and AUTN must each be 16 bytes")
@@ -661,7 +691,11 @@ def usim_authenticate(slot: int, rand_bytes: bytes, autn_bytes: bytes, aid: str 
     apdu_data = bytes([16]) + rand_bytes + bytes([16]) + autn_bytes
     exp_iccid = re.sub(r"[^0-9A-Fa-f]", "", str(expected_iccid or "")).upper()
 
-    with _ShortSimSession(slot=s_num, wait_sec=20) as bridge:
+    with _ShortSimSession(
+        slot=s_num,
+        wait_sec=lock_wait_sec,
+        fail_fast_msg="eSIM / SIM 通道正忙 (euicc.lock 被占用)，已快速中止本次 AKA 鉴权",
+    ) as bridge:
         if exp_iccid:
             crsm_chk = bridge.send_at("AT+CRSM=176,12258,0,0,10", timeout_sec=4)
             m_chk = re.search(r'\+CRSM:\s*144\s*,\s*0\s*,\s*"?([0-9A-Fa-f]+)"?', crsm_chk or "")

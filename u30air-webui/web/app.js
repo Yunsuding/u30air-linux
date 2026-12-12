@@ -1,31 +1,297 @@
 let isAuthed = false;
 let pollTimer = null;
+let netTimer = null;
+let currentActiveTab = 'overview';
+let _overviewInFlight = false;
+let _netInFlight = false;
+let _toastTimer = null;
+let _authPromptActive = false;
+let _lastAuthPromptAt = 0;
 
-// 通用 API 调用桥接 (自动处理 401 鉴权)
-async function apiCall(method, req = {}) {
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function escapeJs(str) {
+  return String(str ?? '')
+    .replace(/\\/g, '\\\\')
+    .replace(/'/g, "\\'")
+    .replace(/\r/g, '')
+    .replace(/\n/g, '\\n')
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function escapeAttr(str) {
+  return escapeJs(str);
+}
+
+const LONG_API_TIMEOUTS = {
+  'sim.switch': 120000,
+  'sim.flash_switch': 120000,
+  'euicc.download': 130000,
+  'euicc.enable': 90000,
+  'euicc.disable': 90000,
+  'euicc.delete': 90000,
+  'euicc.notif_process': 90000,
+  'vpn.mihomo_update': 120000,
+  'vpn.sub_refresh': 120000,
+  'vpn.refresh_sub': 120000,
+  'vpn.sub_add': 120000,
+  'vpn.engine_install': 120000,
+  'vowifi.probe': 115000,
+  'ussd.send': 65000,
+  'cellular.redial': 65000,
+  'sim.probe_slot': 60000
+};
+
+// 安全 HTTP JSON 请求封装 (带 AbortController 超时、非 JSON 容错与 401 防抖鉴权)
+async function fetchJson(url, fetchOpts = {}, opts = {}) {
+  const timeoutMs = Number(opts.timeout || opts.timeoutMs || 25000);
+  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = (ctrl && timeoutMs > 0) ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
   try {
-    const resp = await fetch('/api/call', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ method, req })
-    });
-    if (resp.status === 401) {
-      handleAuthRequired();
-      return { ok: 0, error: 'unauthorized' };
+    const reqInit = { ...fetchOpts };
+    if (ctrl && !reqInit.signal) reqInit.signal = ctrl.signal;
+    const resp = await fetch(url, reqInit);
+    if (resp.status === 401 && !opts.skipAuthHandling) {
+      handleAuthRequired(true);
+      return { ok: 0, status: 401, error: 'unauthorized' };
     }
-    return await resp.json();
+    const rawText = await resp.text();
+    let parsed = null;
+    if (rawText) {
+      try {
+        parsed = JSON.parse(rawText);
+      } catch (_e) {
+        parsed = null;
+      }
+    }
+    if (!resp.ok) {
+      if (parsed && typeof parsed === 'object') {
+        if (parsed.ok === undefined) parsed.ok = 0;
+        if (!parsed.error) parsed.error = 'HTTP ' + resp.status;
+        if (parsed.status === undefined) parsed.status = resp.status;
+        return parsed;
+      }
+      const detail = String(rawText || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 180);
+      return {
+        ok: 0,
+        status: resp.status,
+        error: 'HTTP ' + resp.status,
+        detail: detail || resp.statusText || ''
+      };
+    }
+    if (parsed && typeof parsed === 'object') {
+      return parsed;
+    }
+    return {
+      ok: 0,
+      status: resp.status,
+      error: 'HTTP ' + resp.status,
+      detail: String(rawText || '').slice(0, 180) || 'Invalid JSON response'
+    };
   } catch (err) {
-    console.error('API Error:', method, err);
-    return { ok: 0, error: String(err) };
+    if (err && err.name === 'AbortError') {
+      return { ok: 0, error: `请求超时 (${Math.max(1, Math.round(timeoutMs / 1000))}s)` };
+    }
+    return { ok: 0, error: String((err && err.message) || err) };
+  } finally {
+    if (timer) clearTimeout(timer);
   }
+}
+
+// 通用 API 调用桥接 (自动处理超时、非 JSON 响应与 401 鉴权)
+async function apiCall(method, req = {}, opts = {}) {
+  const timeoutMs = Number((opts && (opts.timeout || opts.timeoutMs)) || LONG_API_TIMEOUTS[method] || 25000);
+  const res = await fetchJson('/api/call', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ method, req })
+  }, { ...opts, timeout: timeoutMs });
+  if (!res || (!res.ok && res.status !== 401 && res.error && res.error.startsWith('HTTP '))) {
+    console.warn('API HTTP Error:', method, res);
+  }
+  return res;
+}
+
+// 防双击 / 防重入按钮锁封装
+const _busyLocks = new Set();
+const _busyButtons = new WeakSet();
+
+async function withBusy(btnOrId, asyncFn, busyLabel = '', lockKey = '') {
+  let btn = null;
+  if (typeof btnOrId === 'string' && btnOrId) {
+    btn = document.getElementById(btnOrId);
+  } else if (btnOrId && btnOrId.nodeType === 1) {
+    btn = btnOrId;
+  }
+  if (!btn && document.activeElement && document.activeElement.tagName === 'BUTTON') {
+    btn = document.activeElement;
+  }
+  const resolvedKey = lockKey || (typeof btnOrId === 'string' && btnOrId ? `id:${btnOrId}` : (btn && btn.id ? `id:${btn.id}` : ''));
+  if (resolvedKey && _busyLocks.has(resolvedKey)) return;
+  if (btn && _busyButtons.has(btn)) return;
+
+  if (resolvedKey) _busyLocks.add(resolvedKey);
+  if (btn) _busyButtons.add(btn);
+
+  const prevDisabled = btn ? btn.disabled : false;
+  const prevHtml = (btn && busyLabel) ? btn.innerHTML : null;
+  if (btn) {
+    btn.disabled = true;
+    btn.classList.add('opacity-60', 'cursor-not-allowed');
+    if (busyLabel) btn.innerText = busyLabel;
+  }
+  try {
+    return await asyncFn();
+  } finally {
+    if (resolvedKey) _busyLocks.delete(resolvedKey);
+    if (btn) {
+      _busyButtons.delete(btn);
+      if (btn.dataset.keepBusy !== '1') {
+        btn.disabled = prevDisabled;
+        btn.classList.remove('opacity-60', 'cursor-not-allowed');
+        if (prevHtml !== null) btn.innerHTML = prevHtml;
+      }
+    }
+  }
+}
+
+// 通用受控轮询器 (setTimeout 串行链防并发堆积 + 连续报错指数退避 + maxErrors 自动熔断 + 页面隐藏自动暂停/唤醒)
+const _managedPolls = new Map();
+
+function stopManagedPoll(key) {
+  const entry = _managedPolls.get(key);
+  if (!entry) return;
+  entry.stopped = true;
+  if (entry.timer) {
+    clearTimeout(entry.timer);
+    entry.timer = null;
+  }
+  _managedPolls.delete(key);
+}
+
+function stopAllManagedPolls() {
+  Array.from(_managedPolls.keys()).forEach(stopManagedPoll);
+}
+
+function isManagedPollActive(key) {
+  return _managedPolls.has(key);
+}
+
+function startManagedPoll(key, asyncFn, intervalMs = 1500, opts = {}) {
+  if (_managedPolls.has(key)) return;
+  const maxErrors = opts.maxErrors ?? 12;
+  const maxBackoffMs = opts.maxBackoffMs ?? 30000;
+  const pauseWhenHidden = opts.pauseWhenHidden !== false;
+  const hiddenIntervalMs = opts.hiddenIntervalMs || Math.max(intervalMs * 4, 10000);
+
+  const entry = {
+    key,
+    timer: null,
+    inFlight: false,
+    stopped: false,
+    errorCount: 0,
+    pausedByHidden: false,
+    wake: null
+  };
+  _managedPolls.set(key, entry);
+
+  const scheduleNext = (delayMs) => {
+    if (entry.stopped || !_managedPolls.has(key)) return;
+    if (entry.timer) {
+      clearTimeout(entry.timer);
+      entry.timer = null;
+    }
+    if (document.hidden && pauseWhenHidden) {
+      entry.pausedByHidden = true;
+      return;
+    }
+    entry.pausedByHidden = false;
+    const wait = (document.hidden && !pauseWhenHidden) ? Math.max(delayMs, hiddenIntervalMs) : delayMs;
+    entry.timer = setTimeout(tick, Math.max(0, wait));
+  };
+
+  const tick = async () => {
+    entry.timer = null;
+    if (entry.stopped || !_managedPolls.has(key)) return;
+    if (!isAuthed) {
+      stopManagedPoll(key);
+      return;
+    }
+    if (document.hidden && pauseWhenHidden) {
+      entry.pausedByHidden = true;
+      return;
+    }
+    if (entry.inFlight) return;
+    entry.inFlight = true;
+    try {
+      const outcome = await asyncFn();
+      if (entry.stopped || !_managedPolls.has(key)) return;
+      if (outcome && outcome.stop) {
+        stopManagedPoll(key);
+        return;
+      }
+      if (outcome && outcome.error) {
+        entry.errorCount += 1;
+      } else {
+        entry.errorCount = 0;
+      }
+    } catch (err) {
+      console.warn(`ManagedPoll [${key}] error:`, err);
+      entry.errorCount += 1;
+    } finally {
+      entry.inFlight = false;
+    }
+    if (entry.stopped || !_managedPolls.has(key)) return;
+    if (entry.errorCount >= maxErrors) {
+      stopManagedPoll(key);
+      if (typeof opts.onMaxErrors === 'function') {
+        try { opts.onMaxErrors(entry.errorCount); } catch (_e) {}
+      }
+      showToast(opts.errorToast || '状态轮询连续失败次数过多，已暂停自动刷新，请稍后手动刷新', false);
+      return;
+    }
+    const nextDelay = entry.errorCount > 0
+      ? Math.min(maxBackoffMs, Math.round(intervalMs * Math.pow(1.6, entry.errorCount)))
+      : intervalMs;
+    scheduleNext(nextDelay);
+  };
+
+  entry.wake = () => {
+    if (entry.stopped || !_managedPolls.has(key) || document.hidden) return;
+    if (!entry.inFlight) {
+      scheduleNext(0);
+    }
+  };
+
+  scheduleNext(opts.immediate ? 0 : intervalMs);
 }
 
 function showToast(msg, isSuccess = true) {
   const toast = document.getElementById('toast');
-  document.getElementById('toast-text').innerText = msg;
-  document.getElementById('toast-icon').innerText = isSuccess ? '✅' : '⚠️';
+  const txtEl = document.getElementById('toast-text');
+  const iconEl = document.getElementById('toast-icon');
+  if (txtEl) txtEl.innerText = msg;
+  if (iconEl) iconEl.innerText = isSuccess ? '✅' : '⚠️';
+  if (!toast) return;
+  if (_toastTimer) {
+    clearTimeout(_toastTimer);
+    _toastTimer = null;
+  }
   toast.classList.remove('translate-y-24', 'opacity-0');
-  setTimeout(() => toast.classList.add('translate-y-24', 'opacity-0'), 2800);
+  _toastTimer = setTimeout(() => {
+    toast.classList.add('translate-y-24', 'opacity-0');
+    _toastTimer = null;
+  }, 2800);
 }
 
 function _legacyExecCopy(str) {
@@ -66,30 +332,39 @@ function copyToClipboard(text, label = 'IP 地址') {
 
 // 鉴权系统
 async function checkAuthStatus() {
-  try {
-    const r = await fetch('/api/auth/status');
-    const data = await r.json();
-    if (data.authenticated) {
-      isAuthed = true;
-      document.getElementById('login-modal').classList.add('hidden');
-      document.getElementById('top-user-name').innerText = data.username || 'ubuntu';
-      fetchOverview();
-      pollRealtimeNet();
-      startPolling();
-      requestAnimationFrame(renderTrafficChart);
-    } else {
-      handleAuthRequired();
-    }
-  } catch (e) {
-    handleAuthRequired();
+  const data = await fetchJson('/api/auth/status', {}, { skipAuthHandling: true, timeout: 15000 });
+  if (data && data.authenticated) {
+    isAuthed = true;
+    _authPromptActive = false;
+    document.getElementById('login-modal').classList.add('hidden');
+    document.getElementById('top-user-name').innerText = data.username || 'ubuntu';
+    fetchOverview();
+    fetchRealtimeNet();
+    startPolling();
+    requestAnimationFrame(renderTrafficChart);
+  } else {
+    handleAuthRequired(false);
   }
 }
 
-function handleAuthRequired() {
+function handleAuthRequired(showNotice = false) {
+  const now = Date.now();
+  const wasAuthed = isAuthed;
   isAuthed = false;
   stopPolling();
-  document.getElementById('login-modal').classList.remove('hidden');
-  document.getElementById('login-pass').focus();
+  stopAllManagedPolls();
+  const modal = document.getElementById('login-modal');
+  if (_authPromptActive && modal && !modal.classList.contains('hidden') && (now - _lastAuthPromptAt < 3000 || !wasAuthed)) {
+    return;
+  }
+  _authPromptActive = true;
+  _lastAuthPromptAt = now;
+  if (modal) modal.classList.remove('hidden');
+  if (wasAuthed && showNotice) {
+    showToast('登录会话已失效，请重新登录', false);
+  }
+  const passEl = document.getElementById('login-pass');
+  if (passEl && document.activeElement !== passEl) passEl.focus();
 }
 
 async function doLogin() {
@@ -97,7 +372,6 @@ async function doLogin() {
   const p = document.getElementById('login-pass').value;
   const rem = document.getElementById('login-remember').checked;
   const errEl = document.getElementById('login-error-msg');
-  const btn = document.getElementById('btn-login');
 
   errEl.classList.add('hidden');
   if (!u || !p) {
@@ -106,42 +380,36 @@ async function doLogin() {
     return;
   }
 
-  btn.disabled = true;
-  btn.innerText = '正在验证凭证...';
-
-  try {
-    const resp = await fetch('/api/login', {
+  return withBusy('btn-login', async () => {
+    const res = await fetchJson('/api/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ username: u, password: p, remember: rem })
-    });
-    const res = await resp.json();
-    if (res.ok) {
+    }, { skipAuthHandling: true, timeout: 20000 });
+    if (res && res.ok) {
       isAuthed = true;
+      _authPromptActive = false;
       document.getElementById('login-modal').classList.add('hidden');
       document.getElementById('top-user-name').innerText = res.username || u;
       showToast('登录成功，欢迎回来');
       fetchOverview();
+      fetchRealtimeNet();
       startPolling();
       requestAnimationFrame(renderTrafficChart);
     } else {
-      errEl.innerText = res.error || '用户名或密码不正确';
+      errEl.innerText = (res && (res.error || res.detail)) || '用户名或密码不正确';
       errEl.classList.remove('hidden');
     }
-  } catch (err) {
-    errEl.innerText = '连接服务器失败: ' + String(err);
-    errEl.classList.remove('hidden');
-  } finally {
-    btn.disabled = false;
-    btn.innerText = '立即登录';
-  }
+  }, '正在验证凭证...', 'auth.login');
 }
 
 async function doLogout() {
   if (!confirm('确定退出当前登录状态？')) return;
-  await fetch('/api/logout', { method: 'POST' });
-  showToast('已安全退出登录');
-  handleAuthRequired();
+  return withBusy(null, async () => {
+    await fetchJson('/api/logout', { method: 'POST' }, { skipAuthHandling: true, timeout: 10000 });
+    showToast('已安全退出登录');
+    handleAuthRequired(false);
+  }, '', 'auth.logout');
 }
 
 function togglePwdModalVisibility(show) {
@@ -195,10 +463,8 @@ async function submitPasswordChange() {
   if (newPassword !== confirmPassword) return showErr('两次输入的新密码不一致，请核对');
   if (newPassword === oldPassword) return showErr('新密码不能与当前密码相同');
 
-  btn.disabled = true;
-  btn.innerText = '正在同步修改...';
-  try {
-    const resp = await fetch('/api/auth/password', {
+  return withBusy('btn-pwd-submit', async () => {
+    const res = await fetchJson('/api/auth/password', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -206,46 +472,76 @@ async function submitPasswordChange() {
         new_password: newPassword,
         confirm_password: confirmPassword
       })
-    });
-    if (resp.status === 401) {
+    }, { skipAuthHandling: true, timeout: 25000 });
+    if (res && res.status === 401) {
       closePasswordModal();
-      handleAuthRequired();
+      handleAuthRequired(true);
       return;
     }
-    const res = await resp.json();
-    if (res.ok) {
+    if (res && res.ok) {
       const loginPassEl = document.getElementById('login-pass');
       if (loginPassEl) loginPassEl.value = '';
       closePasswordModal();
       showToast(res.msg || '面板与 SSH 系统密码已同步更新');
     } else {
-      showErr(res.error || '修改密码失败');
+      showErr((res && (res.error || res.detail)) || '修改密码失败');
     }
-  } catch (err) {
-    showErr('请求失败: ' + String(err));
-  } finally {
-    btn.disabled = false;
-    btn.innerText = '确认修改密码';
-  }
+  }, '正在同步修改...', 'auth.password');
 }
 
-let netTimer = null;
+function _getOverviewPollIntervalMs() {
+  return currentActiveTab === 'overview' ? 5000 : 15000;
+}
+
+function _scheduleOverviewPoll(delayMs) {
+  if (pollTimer) {
+    clearTimeout(pollTimer);
+    pollTimer = null;
+  }
+  if (!isAuthed || document.hidden) return;
+  const wait = delayMs !== undefined ? delayMs : _getOverviewPollIntervalMs();
+  pollTimer = setTimeout(async () => {
+    pollTimer = null;
+    if (!isAuthed || document.hidden) return;
+    await fetchOverview(false);
+    if (isAuthed && !document.hidden && !pollTimer) {
+      _scheduleOverviewPoll(_getOverviewPollIntervalMs());
+    }
+  }, wait);
+}
+
+function _scheduleNetPoll(delayMs = 1500) {
+  if (netTimer) {
+    clearTimeout(netTimer);
+    netTimer = null;
+  }
+  if (!isAuthed || document.hidden || currentActiveTab !== 'overview') return;
+  netTimer = setTimeout(async () => {
+    netTimer = null;
+    if (!isAuthed || document.hidden || currentActiveTab !== 'overview') return;
+    await fetchRealtimeNet();
+    if (isAuthed && !document.hidden && currentActiveTab === 'overview' && !netTimer) {
+      _scheduleNetPoll(1500);
+    }
+  }, delayMs);
+}
+
 function startPolling() {
   if (!pollTimer) {
-    pollTimer = setInterval(fetchOverview, 5000);
+    _scheduleOverviewPoll(_getOverviewPollIntervalMs());
   }
-  if (!netTimer) {
-    netTimer = setInterval(pollRealtimeNet, 1500);
+  if (!netTimer && currentActiveTab === 'overview') {
+    _scheduleNetPoll(1500);
   }
 }
 
 function stopPolling() {
   if (pollTimer) {
-    clearInterval(pollTimer);
+    clearTimeout(pollTimer);
     pollTimer = null;
   }
   if (netTimer) {
-    clearInterval(netTimer);
+    clearTimeout(netTimer);
     netTimer = null;
   }
 }
@@ -254,16 +550,29 @@ function stopPolling() {
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     stopPolling();
+    _managedPolls.forEach(entry => {
+      if (entry.timer) {
+        clearTimeout(entry.timer);
+        entry.timer = null;
+        entry.pausedByHidden = true;
+      }
+    });
   } else if (isAuthed) {
     fetchOverview();
-    pollRealtimeNet();
+    if (currentActiveTab === 'overview') {
+      fetchRealtimeNet();
+      requestAnimationFrame(renderTrafficChart);
+    }
     startPolling();
-    requestAnimationFrame(renderTrafficChart);
+    _managedPolls.forEach(entry => {
+      if (typeof entry.wake === 'function') entry.wake();
+    });
   }
 });
 
 // Tab 切换逻辑
 function switchTab(tabId) {
+  currentActiveTab = tabId || 'overview';
   document.querySelectorAll('.tab-panel').forEach(p => p.classList.add('hidden'));
   document.querySelectorAll('.tab-btn').forEach(b => {
     b.classList.remove('nav-tab-active');
@@ -277,6 +586,17 @@ function switchTab(tabId) {
   if (activeBtn) {
     activeBtn.classList.add('nav-tab-active');
     activeBtn.classList.remove('text-slate-400');
+  }
+
+  if (isAuthed && !document.hidden) {
+    _scheduleOverviewPoll(_getOverviewPollIntervalMs());
+    if (tabId === 'overview') {
+      fetchRealtimeNet();
+      _scheduleNetPoll(1500);
+    } else if (netTimer) {
+      clearTimeout(netTimer);
+      netTimer = null;
+    }
   }
 
   if (tabId === 'overview') requestAnimationFrame(renderTrafficChart);
@@ -317,23 +637,28 @@ function formatUptime(seconds) {
 let lastRx = 0, lastTx = 0, lastTime = Date.now();
 let rxHistory = new Array(25).fill(0);
 let txHistory = new Array(25).fill(0);
-let isFetchingOverview = false;
+let _hasRealtimeSample = false;
+let _throughputSampleCount = 0;
 
 async function fetchOverview(manual = false) {
   if (!isAuthed) return;
-  if (isFetchingOverview && !manual) return;
-  isFetchingOverview = true;
+  if (_overviewInFlight) return;
+  _overviewInFlight = true;
   let data = null;
   try {
     data = await apiCall('overview');
   } finally {
-    isFetchingOverview = false;
+    _overviewInFlight = false;
   }
   if (data && data.ok) {
     if (data.device) document.getElementById('top-dev-name').innerText = data.device.toUpperCase();
     if (data.hostname) document.getElementById('top-host').innerText = data.hostname;
+    const elTopIp = document.getElementById('top-ip');
+    if (elTopIp) {
+      elTopIp.innerText = data.tailscale_ip || data.mgmt_ip || data.lan_ip || window.location.hostname || '--';
+    }
 
-    const curVer = data.system_version || data.release || 'v2026.10.26.1';
+    const curVer = data.system_version || data.release || '--';
     const elCurVer = document.getElementById('upd-cur-ver');
     if (elCurVer) elCurVer.innerText = curVer;
     if (data.kernel) {
@@ -343,15 +668,18 @@ async function fetchOverview(manual = false) {
 
     const sig = data.signal || {};
     const qos = data.cellular_qos || {};
-    const opName = qos.operator_name || (sig.operator === '46000' ? '中国移动' : (sig.operator === '46001' ? '中国联通' : (sig.operator === '46011' ? '中国电信' : (sig.operator || '蜂窝网络'))));
-    const ratStr = qos.rat || sig.rat || '5G SA';
-    const bandStr = qos.band || 'n41';
-    const qciStr = qos.qci ? ('QCI: ' + qos.qci) : 'QCI: 8';
-    const dlRate = qos.dl_rate_str || '512 Mbps';
-    const ulRate = qos.ul_rate_str || '60 Mbps';
-    const rsrpStr = (qos.rsrp || sig.rsrp || '--') + ' dBm';
-    const rsrqStr = (qos.rsrq || sig.rsrq || '--') + ' dB';
-    const sinrStr = (qos.sinr !== undefined ? qos.sinr : '8.0') + ' dB';
+    const opName = qos.operator_name || (sig.operator === '46000' ? '中国移动' : (sig.operator === '46001' ? '中国联通' : (sig.operator === '46011' ? '中国电信' : (sig.operator || '--'))));
+    const ratStr = qos.rat || sig.rat || '--';
+    const bandStr = qos.band || sig.band || '--';
+    const qciStr = (qos.qci !== undefined && qos.qci !== null && qos.qci !== '') ? ('QCI: ' + qos.qci) : '--';
+    const dlRate = qos.dl_rate_str || '--';
+    const ulRate = qos.ul_rate_str || '--';
+    const rawRsrp = (qos.rsrp !== undefined && qos.rsrp !== null && qos.rsrp !== '') ? qos.rsrp : ((sig.rsrp !== undefined && sig.rsrp !== null && sig.rsrp !== '') ? sig.rsrp : null);
+    const rawRsrq = (qos.rsrq !== undefined && qos.rsrq !== null && qos.rsrq !== '') ? qos.rsrq : ((sig.rsrq !== undefined && sig.rsrq !== null && sig.rsrq !== '') ? sig.rsrq : null);
+    const rawSinr = (qos.sinr !== undefined && qos.sinr !== null && qos.sinr !== '') ? qos.sinr : ((sig.sinr !== undefined && sig.sinr !== null && sig.sinr !== '') ? sig.sinr : null);
+    const rsrpStr = rawRsrp !== null ? (rawRsrp + ' dBm') : '--';
+    const rsrqStr = rawRsrq !== null ? (rawRsrq + ' dB') : '--';
+    const sinrStr = rawSinr !== null ? (rawSinr + ' dB') : '--';
 
     // 1. 概览卡片更新
     const elOvOp = document.getElementById('ov-operator');
@@ -393,14 +721,16 @@ async function fetchOverview(manual = false) {
     const elNetRsrq = document.getElementById('net-rsrq-val');
     if (elNetRsrq) elNetRsrq.innerText = rsrqStr;
 
-    // 信号格动态显示
-    const rsrpNum = parseInt(qos.rsrp || sig.rsrp || -95);
-    let activeBars = 4;
-    if (rsrpNum >= -80) activeBars = 5;
-    else if (rsrpNum >= -90) activeBars = 4;
-    else if (rsrpNum >= -100) activeBars = 3;
-    else if (rsrpNum >= -112) activeBars = 2;
-    else activeBars = 1;
+    // 信号格动态显示 (无读数时置为 0 格中性条，不伪造默认格数)
+    const rsrpNum = rawRsrp !== null ? parseInt(rawRsrp, 10) : NaN;
+    let activeBars = 0;
+    if (!Number.isNaN(rsrpNum)) {
+      if (rsrpNum >= -80) activeBars = 5;
+      else if (rsrpNum >= -90) activeBars = 4;
+      else if (rsrpNum >= -100) activeBars = 3;
+      else if (rsrpNum >= -112) activeBars = 2;
+      else activeBars = 1;
+    }
 
     const updateBars = (containerId) => {
       const container = document.getElementById(containerId);
@@ -443,14 +773,19 @@ async function fetchOverview(manual = false) {
       if (netIpv6) netIpv6.innerText = ipv6Val;
 
       const netIface = document.getElementById('net-iface');
-      if (netIface) netIface.innerText = cell.iface || dData.iface || 'sipa_eth0';
+      if (netIface) netIface.innerText = cell.iface || dData.iface || '--';
       const netOp = document.getElementById('net-op');
-      if (netOp) netOp.innerText = (sig.operator || '46000') + ' (' + opName + ')';
+      if (netOp) netOp.innerText = sig.operator ? (sig.operator + (opName !== '--' ? ' (' + opName + ')' : '')) : opName;
     }
 
-    // 实时吞吐率更新
+    // 实时吞吐率更新：当 /api/realtime_net 活跃时仅由其驱动等间隔采样，避免 overview 混入不同周期样本
+    const seedOnly = !_hasRealtimeSample && _throughputSampleCount === 0;
     if (data.realtime) {
-      updateThroughput(data.realtime.rx_rate || 0, data.realtime.tx_rate || 0);
+      if (seedOnly) {
+        updateThroughput(data.realtime.rx_rate || 0, data.realtime.tx_rate || 0, true);
+      } else if (!netTimer) {
+        updateThroughput(data.realtime.rx_rate || 0, data.realtime.tx_rate || 0, false);
+      }
     } else {
       const tr = (data.traffic && data.traffic.today) ? data.traffic.today : null;
       if (tr) {
@@ -459,7 +794,8 @@ async function fetchOverview(manual = false) {
         if (lastRx > 0 && dt > 0) {
           const rxRate = Math.max(0, (tr.rx - lastRx) / dt);
           const txRate = Math.max(0, (tr.tx - lastTx) / dt);
-          updateThroughput(rxRate, txRate);
+          if (seedOnly) updateThroughput(rxRate, txRate, true);
+          else if (!netTimer) updateThroughput(rxRate, txRate, false);
         }
         lastRx = tr.rx;
         lastTx = tr.tx;
@@ -522,18 +858,28 @@ async function fetchOverview(manual = false) {
     }
 
     const batDet = data.battery_details || {};
-    const batCap = batDet.capacity !== undefined ? batDet.capacity : (data.battery ? data.battery.capacity : 90);
-    const batVolt = batDet.voltage_v || ((data.battery && data.battery.voltage_uv ? data.battery.voltage_uv / 1000000 : 4.0)).toFixed(2);
+    const rawBatCap = (batDet.capacity !== undefined && batDet.capacity !== null)
+      ? Number(batDet.capacity)
+      : ((data.battery && data.battery.capacity !== undefined && data.battery.capacity !== null) ? Number(data.battery.capacity) : null);
+    const hasBatCap = rawBatCap !== null && Number.isFinite(rawBatCap);
+    const rawBatVolt = (batDet.voltage_v !== undefined && batDet.voltage_v !== null)
+      ? Number(batDet.voltage_v)
+      : ((data.battery && data.battery.voltage_uv) ? (Number(data.battery.voltage_uv) / 1000000) : null);
+    const hasBatVolt = rawBatVolt !== null && Number.isFinite(rawBatVolt) && rawBatVolt > 0;
 
-    document.getElementById('ov-bat-cap').innerText = batCap + '%';
-    document.getElementById('ov-bat-bar').style.width = batCap + '%';
-    document.getElementById('ov-bat-volt').innerText = batVolt + ' V';
-    if (batDet.temp_c !== undefined && document.getElementById('ov-bat-temp')) {
-      document.getElementById('ov-bat-temp').innerText = Number(batDet.temp_c).toFixed(1) + '°C';
+    const elOvBatCap = document.getElementById('ov-bat-cap');
+    if (elOvBatCap) elOvBatCap.innerText = hasBatCap ? (rawBatCap + '%') : '--';
+    const elOvBatBar = document.getElementById('ov-bat-bar');
+    if (elOvBatBar) elOvBatBar.style.width = hasBatCap ? (Math.max(0, Math.min(100, rawBatCap)) + '%') : '0%';
+    const elOvBatVolt = document.getElementById('ov-bat-volt');
+    if (elOvBatVolt) elOvBatVolt.innerText = hasBatVolt ? (rawBatVolt.toFixed(2) + ' V') : '--';
+    const elOvBatTemp = document.getElementById('ov-bat-temp');
+    if (elOvBatTemp) {
+      elOvBatTemp.innerText = (batDet.temp_c !== undefined && batDet.temp_c !== null && Number.isFinite(Number(batDet.temp_c)))
+        ? (Number(batDet.temp_c).toFixed(1) + '°C')
+        : '--';
     }
 
-    const elBatStatus = document.getElementById('ov-bat-status');
-    const elBatBadge = document.getElementById('ov-bat-badge');
     renderBatteryStatus(batDet, 'ov');
     const elBatPlugged = document.getElementById('ov-bat-plugged');
     if (elBatPlugged) {
@@ -542,39 +888,66 @@ async function fetchOverview(manual = false) {
 
     const thm = data.thermal_details || (batDet && batDet.thermal) || null;
     if (thm) {
-      const socTemp = Number(thm.soc || thm.max_temp || 45.0);
-      document.getElementById('ov-temp').innerText = socTemp.toFixed(1) + '°C';
-      document.getElementById('ov-temp-bar').style.width = Math.min(100, Math.max(12, (socTemp / 85) * 100)) + '%';
-      if (document.getElementById('ov-temp-board') && thm.board !== undefined) {
-        document.getElementById('ov-temp-board').innerText = Number(thm.board).toFixed(1) + '°C';
+      const rawSocTemp = (thm.soc !== undefined && thm.soc !== null)
+        ? Number(thm.soc)
+        : ((thm.max_temp !== undefined && thm.max_temp !== null) ? Number(thm.max_temp) : null);
+      const hasSocTemp = rawSocTemp !== null && Number.isFinite(rawSocTemp);
+      const elOvTemp = document.getElementById('ov-temp');
+      if (elOvTemp) elOvTemp.innerText = hasSocTemp ? (rawSocTemp.toFixed(1) + '°C') : '--';
+      const elOvTempBar = document.getElementById('ov-temp-bar');
+      if (elOvTempBar) {
+        elOvTempBar.style.width = hasSocTemp ? (Math.min(100, Math.max(12, (rawSocTemp / 85) * 100)) + '%') : '0%';
       }
-      if (document.getElementById('ov-temp-cpu') && thm.cpu_big !== undefined) {
-        document.getElementById('ov-temp-cpu').innerText = Number(thm.cpu_big).toFixed(1) + '°C';
+      if (document.getElementById('ov-temp-board')) {
+        document.getElementById('ov-temp-board').innerText = (thm.board !== undefined && thm.board !== null) ? (Number(thm.board).toFixed(1) + '°C') : '--';
       }
-      if (document.getElementById('ov-temp-modem') && thm.modem !== undefined) {
-        document.getElementById('ov-temp-modem').innerText = Number(thm.modem).toFixed(1) + '°C';
+      if (document.getElementById('ov-temp-cpu')) {
+        document.getElementById('ov-temp-cpu').innerText = (thm.cpu_big !== undefined && thm.cpu_big !== null) ? (Number(thm.cpu_big).toFixed(1) + '°C') : '--';
       }
-      if (document.getElementById('ov-temp-pa') && thm.pa !== undefined) {
-        document.getElementById('ov-temp-pa').innerText = Number(thm.pa).toFixed(1) + '°C';
+      if (document.getElementById('ov-temp-modem')) {
+        document.getElementById('ov-temp-modem').innerText = (thm.modem !== undefined && thm.modem !== null) ? (Number(thm.modem).toFixed(1) + '°C') : '--';
       }
-      if (document.getElementById('ov-temp-bat') && thm.battery !== undefined) {
-        document.getElementById('ov-temp-bat').innerText = Number(thm.battery).toFixed(1) + '°C';
+      if (document.getElementById('ov-temp-pa')) {
+        document.getElementById('ov-temp-pa').innerText = (thm.pa !== undefined && thm.pa !== null) ? (Number(thm.pa).toFixed(1) + '°C') : '--';
+      }
+      if (document.getElementById('ov-temp-bat')) {
+        document.getElementById('ov-temp-bat').innerText = (thm.battery !== undefined && thm.battery !== null) ? (Number(thm.battery).toFixed(1) + '°C') : '--';
       }
       const tBadge = document.getElementById('ov-temp-badge');
       if (tBadge) {
-        tBadge.innerText = thm.level_text || '良好';
-        if (thm.level === 'cool' || thm.level === 'normal') {
-          tBadge.className = 'text-[10px] text-emerald-400 font-semibold px-2 py-0.5 bg-emerald-500/15 border border-emerald-500/30 rounded-full';
-        } else if (thm.level === 'warm') {
-          tBadge.className = 'text-[10px] text-amber-400 font-semibold px-2 py-0.5 bg-amber-500/15 border border-amber-500/30 rounded-full';
+        if (!hasSocTemp && !thm.level_text) {
+          tBadge.innerText = '--';
+          tBadge.className = 'text-[10px] text-slate-400 font-semibold px-2 py-0.5 bg-slate-800 border border-slate-700 rounded-full';
         } else {
-          tBadge.className = 'text-[10px] text-rose-400 font-semibold px-2 py-0.5 bg-rose-500/15 border border-rose-500/30 rounded-full animate-pulse';
+          tBadge.innerText = thm.level_text || '正常';
+          if (thm.level === 'cool' || thm.level === 'normal') {
+            tBadge.className = 'text-[10px] text-emerald-400 font-semibold px-2 py-0.5 bg-emerald-500/15 border border-emerald-500/30 rounded-full';
+          } else if (thm.level === 'warm') {
+            tBadge.className = 'text-[10px] text-amber-400 font-semibold px-2 py-0.5 bg-amber-500/15 border border-amber-500/30 rounded-full';
+          } else if (thm.level) {
+            tBadge.className = 'text-[10px] text-rose-400 font-semibold px-2 py-0.5 bg-rose-500/15 border border-rose-500/30 rounded-full animate-pulse';
+          } else {
+            tBadge.className = 'text-[10px] text-slate-300 font-semibold px-2 py-0.5 bg-slate-800 border border-slate-700 rounded-full';
+          }
         }
       }
     } else if (data.temperatures && data.temperatures.length) {
-      const maxTemp = Math.max(...data.temperatures.map(t => t.millicelsius || 0)) / 1000;
-      document.getElementById('ov-temp').innerText = maxTemp.toFixed(1) + '°C';
-      document.getElementById('ov-temp-bar').style.width = Math.min(100, Math.max(10, (maxTemp / 90) * 100)) + '%';
+      const validTemps = data.temperatures
+        .map(t => (t && t.millicelsius !== undefined && t.millicelsius !== null) ? Number(t.millicelsius) : NaN)
+        .filter(v => Number.isFinite(v));
+      if (validTemps.length) {
+        const maxTemp = Math.max(...validTemps) / 1000;
+        document.getElementById('ov-temp').innerText = maxTemp.toFixed(1) + '°C';
+        document.getElementById('ov-temp-bar').style.width = Math.min(100, Math.max(10, (maxTemp / 90) * 100)) + '%';
+      } else {
+        document.getElementById('ov-temp').innerText = '--';
+        document.getElementById('ov-temp-bar').style.width = '0%';
+      }
+    } else {
+      const elOvTemp = document.getElementById('ov-temp');
+      const elOvTempBar = document.getElementById('ov-temp-bar');
+      if (elOvTemp) elOvTemp.innerText = '--';
+      if (elOvTempBar) elOvTempBar.style.width = '0%';
     }
 
     if (data.memory) {
@@ -609,43 +982,42 @@ async function fetchOverview(manual = false) {
   }
 }
 
-function updateThroughput(rxRate, txRate) {
-  document.getElementById('ov-rx-speed').innerHTML = formatBytes(rxRate) + '/s';
-  document.getElementById('ov-tx-speed').innerHTML = formatBytes(txRate) + '/s';
+function updateThroughput(rxRate, txRate, pushSample = true) {
+  const rxEl = document.getElementById('ov-rx-speed');
+  const txEl = document.getElementById('ov-tx-speed');
+  if (rxEl) rxEl.innerText = formatBytes(rxRate) + '/s';
+  if (txEl) txEl.innerText = formatBytes(txRate) + '/s';
   const curRxEl = document.getElementById('chart-cur-rx');
   const curTxEl = document.getElementById('chart-cur-tx');
   if (curRxEl) curRxEl.innerText = formatBytes(rxRate) + '/s';
   if (curTxEl) curTxEl.innerText = formatBytes(txRate) + '/s';
 
-  rxHistory.shift();
-  rxHistory.push(rxRate);
-  txHistory.shift();
-  txHistory.push(txRate);
-}
-
-let isPollingRealtimeNet = false;
-async function pollRealtimeNet() {
-  if (!isAuthed || document.hidden || isPollingRealtimeNet) return;
-  const ovPanel = document.getElementById('panel-overview');
-  if (ovPanel && ovPanel.classList.contains('hidden')) return;
-  isPollingRealtimeNet = true;
-  try {
-    const resp = await fetch('/api/realtime_net');
-    if (resp.status === 401) {
-      handleAuthRequired();
-      return;
-    }
-    if (resp.ok) {
-      const res = await resp.json();
-      if (res.ok) {
-        updateThroughput(res.rx_rate || 0, res.tx_rate || 0);
-      }
-    }
-  } catch (e) {
-  } finally {
-    isPollingRealtimeNet = false;
+  if (pushSample) {
+    rxHistory.shift();
+    rxHistory.push(rxRate);
+    txHistory.shift();
+    txHistory.push(txRate);
+    _throughputSampleCount += 1;
+    requestAnimationFrame(renderTrafficChart);
   }
 }
+
+async function fetchRealtimeNet() {
+  if (!isAuthed || document.hidden || _netInFlight) return;
+  const ovPanel = document.getElementById('panel-overview');
+  if (ovPanel && ovPanel.classList.contains('hidden')) return;
+  _netInFlight = true;
+  try {
+    const res = await fetchJson('/api/realtime_net', {}, { timeout: 8000 });
+    if (res && res.ok) {
+      _hasRealtimeSample = true;
+      updateThroughput(res.rx_rate || 0, res.tx_rate || 0, true);
+    }
+  } finally {
+    _netInFlight = false;
+  }
+}
+const pollRealtimeNet = fetchRealtimeNet;
 
 async function dropSystemCaches() {
   showToast('正在释放 Linux 内核 PageCache 缓存...');
@@ -882,13 +1254,17 @@ function syncGroupSelectOptions(groups) {
   }
 }
 
+let _vpnNodesReqSeq = 0;
+
 async function loadVpnNodes(profileId) {
+  const reqSeq = ++_vpnNodesReqSeq;
   const tbody = document.getElementById('vpn-nodes-tbody');
   const groupSelect = document.getElementById('vpn-select-group');
   const prevGroup = groupSelect ? groupSelect.value : '';
   tbody.innerHTML = '<tr><td colspan="4" class="py-6 text-center text-slate-500 font-sans">正在加载代理节点与策略组...</td></tr>';
 
   const res = await apiCall('vpn.nodes', { id: profileId || 'mihomo' });
+  if (reqSeq !== _vpnNodesReqSeq) return;
   if (res && res.ok && res.groups && res.groups.length) {
     currentVpnNodesData = res;
     if (groupSelect) {
@@ -1018,18 +1394,6 @@ function safeId(str) {
   return btoa(unescape(encodeURIComponent(str))).replace(/[^a-zA-Z0-9]/g, '');
 }
 
-function escapeAttr(str) {
-  return String(str || '')
-    .replace(/\\/g, '\\\\')
-    .replace(/'/g, "\\'")
-    .replace(/\r/g, '')
-    .replace(/\n/g, '\\n')
-    .replace(/&/g, '&amp;')
-    .replace(/"/g, '&quot;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
-}
-
 async function testSingleNodeDelay(groupName, nodeName) {
   const cell = document.getElementById(`delay-${safeId(nodeName)}`);
   if (cell) cell.innerText = '测速中...';
@@ -1135,18 +1499,20 @@ async function fetchExitIp() {
 }
 
 async function toggleVpnService(op) {
-  let realOp = op;
-  if (op === 'toggle') {
-    realOp = vpnEnabledState ? 'off' : 'on';
-  }
-  showToast(`正在下发 VPN 指令: ${realOp}...`);
-  const res = await apiCall('vpn.service', { op: realOp });
-  if (res && res.ok) {
-    showToast('操作成功');
-    setTimeout(loadFullVpnData, 1500);
-  } else {
-    showToast('操作失败: ' + (res.error || ''), false);
-  }
+  return withBusy('btn-vpn-main-toggle', async () => {
+    let realOp = op;
+    if (op === 'toggle') {
+      realOp = vpnEnabledState ? 'off' : 'on';
+    }
+    showToast(`正在下发 VPN 指令: ${realOp}...`);
+    const res = await apiCall('vpn.service', { op: realOp });
+    if (res && res.ok) {
+      showToast('操作成功');
+      setTimeout(loadFullVpnData, 1500);
+    } else {
+      showToast('操作失败: ' + ((res && res.error) || ''), false);
+    }
+  }, '执行中...', 'vpn.service');
 }
 
 async function toggleVpnKillswitch() {
@@ -1198,44 +1564,50 @@ async function loadVpnSubs() {
 }
 
 async function refreshAllSubs() {
-  showToast('正在检测并更新全部订阅源...');
-  const res = await apiCall('vpn.sub_refresh', { id: 'all' });
-  if (!res || !res.ok) {
-    showToast('订阅更新失败: ' + ((res && (res.error || res.detail)) || '请检查网络'), false);
-    return;
-  }
-  if (res.changed === false) {
-    showToast('全部订阅内容无变化，保持当前配置不动');
-  } else {
-    const chg = (res.changed_ids && res.changed_ids.length) ? res.changed_ids.join(', ') : '全部';
-    showToast(`检测到订阅变更 (${chg})，已更新并热重载`);
-    loadVpnNodes(currentVpnProfileId);
-  }
-  loadVpnSubs();
+  return withBusy(null, async () => {
+    showToast('正在检测并更新全部订阅源...');
+    const res = await apiCall('vpn.sub_refresh', { id: 'all' }, { timeout: 120000 });
+    if (!res || !res.ok) {
+      showToast('订阅更新失败: ' + ((res && (res.error || res.detail)) || '请检查网络'), false);
+      return;
+    }
+    if (res.changed === false) {
+      showToast('全部订阅内容无变化，保持当前配置不动');
+    } else {
+      const chg = (res.changed_ids && res.changed_ids.length) ? res.changed_ids.join(', ') : '全部';
+      showToast(`检测到订阅变更 (${chg})，已更新并热重载`);
+      loadVpnNodes(currentVpnProfileId);
+    }
+    loadVpnSubs();
+  }, '⏳ 更新中...', 'vpn.sub_refresh_all');
 }
 
 async function refreshSingleSub(id) {
-  showToast(`正在检测订阅 ${id}...`);
-  const res = await apiCall('vpn.sub_refresh', { id });
-  if (!res || !res.ok) {
-    showToast(`订阅 ${id} 更新失败: ` + ((res && (res.error || res.detail)) || '请检查网络'), false);
-    return;
-  }
-  if (res.changed === false) {
-    showToast(`订阅 ${id} 内容无变化，未改动配置`);
-  } else {
-    showToast(`订阅 ${id} 已更新并热重载`);
-    loadVpnNodes(currentVpnProfileId);
-  }
-  loadVpnSubs();
+  return withBusy(null, async () => {
+    showToast(`正在检测订阅 ${id}...`);
+    const res = await apiCall('vpn.sub_refresh', { id }, { timeout: 120000 });
+    if (!res || !res.ok) {
+      showToast(`订阅 ${id} 更新失败: ` + ((res && (res.error || res.detail)) || '请检查网络'), false);
+      return;
+    }
+    if (res.changed === false) {
+      showToast(`订阅 ${id} 内容无变化，未改动配置`);
+    } else {
+      showToast(`订阅 ${id} 已更新并热重载`);
+      loadVpnNodes(currentVpnProfileId);
+    }
+    loadVpnSubs();
+  }, '⏳ 更新中...', `vpn.sub_refresh:${id}`);
 }
 
 async function deleteSingleSub(id) {
   if (!confirm(`确定删除订阅 ${id} 吗？`)) return;
-  await apiCall('vpn.sub_remove', { id });
-  showToast('订阅已删除');
-  loadVpnSubs();
-  loadVpnNodes(currentVpnProfileId);
+  return withBusy(null, async () => {
+    await apiCall('vpn.sub_remove', { id });
+    showToast('订阅已删除');
+    loadVpnSubs();
+    loadVpnNodes(currentVpnProfileId);
+  }, '', `vpn.sub_remove:${id}`);
 }
 
 async function addSubscription() {
@@ -1245,16 +1617,18 @@ async function addSubscription() {
   const url = document.getElementById('sub-add-url').value.trim();
   const interval = Number(document.getElementById('sub-add-int').value) || 24;
   if (!name || !url) return showToast('请输入订阅名称和 URL', false);
-  showToast('正在添加并拉取订阅节点...');
-  const res = await apiCall('vpn.sub_add', { name, group: group || name, url, interval });
-  if (res && res.ok) {
-    showToast('订阅添加成功并已自动生成策略组');
-    document.getElementById('sub-add-url').value = '';
-    loadVpnSubs();
-    loadVpnNodes(currentVpnProfileId);
-  } else {
-    showToast('添加失败: ' + (res.error || ''), false);
-  }
+  return withBusy(null, async () => {
+    showToast('正在添加并拉取订阅节点...');
+    const res = await apiCall('vpn.sub_add', { name, group: group || name, url, interval }, { timeout: 120000 });
+    if (res && res.ok) {
+      showToast('订阅添加成功并已自动生成策略组');
+      document.getElementById('sub-add-url').value = '';
+      loadVpnSubs();
+      loadVpnNodes(currentVpnProfileId);
+    } else {
+      showToast('添加失败: ' + ((res && res.error) || ''), false);
+    }
+  }, '⏳ 拉取中...', 'vpn.sub_add');
 }
 
 // Profiles 管理
@@ -1306,8 +1680,6 @@ async function removeVpnProfile(id) {
 }
 
 // 核心引擎与 Mihomo 在线升级中心
-let mihomoUpdatePollTimer = null;
-
 async function loadVpnEngines() {
   const tbody = document.getElementById('vpn-engines-tbody');
   if (tbody) tbody.innerHTML = '<tr><td colspan="5" class="py-6 text-center text-slate-500 font-sans">正在读取核心引擎状态...</td></tr>';
@@ -1479,55 +1851,77 @@ function renderMihomoUpdateState(st) {
   }
 }
 
+function _releaseMihomoUpdateButtons() {
+  ['btn-mihomo-upgrade', 'btn-mihomo-geo'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) {
+      delete el.dataset.keepBusy;
+      el.disabled = false;
+      el.classList.remove('opacity-60', 'cursor-not-allowed');
+    }
+  });
+}
+
 function startMihomoUpdatePolling() {
-  if (mihomoUpdatePollTimer) return;
-  mihomoUpdatePollTimer = setInterval(async () => {
+  ['btn-mihomo-upgrade', 'btn-mihomo-geo'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.dataset.keepBusy = '1';
+      el.disabled = true;
+    }
+  });
+  startManagedPoll('mihomo_update', async () => {
     const st = await apiCall('vpn.mihomo_update_status');
-    if (!st || !st.ok) return;
+    if (!st || !st.ok) return { error: true };
     renderMihomoUpdateState(st);
     if (!st.running) {
-      clearInterval(mihomoUpdatePollTimer);
-      mihomoUpdatePollTimer = null;
-      const btnAll = document.getElementById('btn-mihomo-upgrade');
-      const btnGeo = document.getElementById('btn-mihomo-geo');
-      if (btnAll) btnAll.disabled = false;
-      if (btnGeo) btnGeo.disabled = false;
+      _releaseMihomoUpdateButtons();
       if (st.result_ok) {
         showToast(st.msg || 'Mihomo 与 Geo 规则库更新成功！');
       } else {
         showToast('更新未完成: ' + (st.error || st.msg || ''), false);
       }
       loadVpnEngines();
+      return { stop: true };
     }
-  }, 1500);
+    return { stop: false };
+  }, 1500, {
+    maxErrors: 12,
+    errorToast: 'Mihomo 升级状态轮询超时，请手动刷新核心引擎列表',
+    onMaxErrors: _releaseMihomoUpdateButtons
+  });
 }
 
 async function startMihomoUpdate(mode = 'all') {
   const label = mode === 'geo' ? '刷新最新 Country.mmdb 与 GeoSite.dat 分流库' : '下载并原子升级最新正式版 Mihomo 内核与 Geo 规则库';
   if (!confirm(`确定要执行「${label}」吗？\n\n系统将自动校验官方 SHA256 摘要并执行 mihomo -t 配置预检，完成后平滑重启代理服务（网络闪断约 2~3 秒）。`)) return;
 
-  const btnAll = document.getElementById('btn-mihomo-upgrade');
-  const btnGeo = document.getElementById('btn-mihomo-geo');
-  if (btnAll) btnAll.disabled = true;
-  if (btnGeo) btnGeo.disabled = true;
+  const targetBtnId = mode === 'geo' ? 'btn-mihomo-geo' : 'btn-mihomo-upgrade';
+  return withBusy(targetBtnId, async () => {
+    const btnAll = document.getElementById('btn-mihomo-upgrade');
+    const btnGeo = document.getElementById('btn-mihomo-geo');
+    if (btnAll) btnAll.disabled = true;
+    if (btnGeo) btnGeo.disabled = true;
 
-  const res = await apiCall('vpn.mihomo_update', { mode });
-  if (res && res.ok) {
-    showToast('已启动后台安全下载与校验任务，请查看下方实时日志...');
-    if (res.state) renderMihomoUpdateState(res.state);
-    startMihomoUpdatePolling();
-  } else {
-    if (btnAll) btnAll.disabled = false;
-    if (btnGeo) btnGeo.disabled = false;
-    showToast('启动更新失败: ' + ((res && res.error) || ''), false);
-  }
+    const res = await apiCall('vpn.mihomo_update', { mode }, { timeout: 120000 });
+    if (res && res.ok) {
+      showToast('已启动后台安全下载与校验任务，请查看下方实时日志...');
+      if (res.state) renderMihomoUpdateState(res.state);
+      startMihomoUpdatePolling();
+    } else {
+      _releaseMihomoUpdateButtons();
+      showToast('启动更新失败: ' + ((res && res.error) || ''), false);
+    }
+  }, '', 'vpn.mihomo_update');
 }
 
 async function installVpnEngine(name) {
-  showToast(`正在下载并安装引擎: ${name} (需要网络)...`);
-  await apiCall('vpn.engine_install', { name });
-  showToast('安装任务已下发');
-  setTimeout(loadVpnEngines, 4000);
+  return withBusy(null, async () => {
+    showToast(`正在下载并安装引擎: ${name} (需要网络)...`);
+    await apiCall('vpn.engine_install', { name }, { timeout: 120000 });
+    showToast('安装任务已下发');
+    setTimeout(loadVpnEngines, 4000);
+  }, '安装中...', `vpn.engine_install:${name}`);
 }
 
 // VPN 日志
@@ -1567,12 +1961,16 @@ async function loadSmsTab() {
   loadCallStatus();
 }
 
+let _smsReqSeq = 0;
+
 async function fetchSmsList() {
+  const reqSeq = ++_smsReqSeq;
   const container = document.getElementById('sms-list-container');
   if (container) container.innerHTML = '<div class="text-center py-6 text-xs text-slate-500">正在读取短信...</div>';
   const sl = getSelectedSmsSlot();
   const req = sl ? { slot: sl } : {};
   const res = await apiCall('sms.list', req);
+  if (reqSeq !== _smsReqSeq) return;
   const messages = (res && res.messages) || (res && res.data && res.data.messages) || [];
   const badge = document.getElementById('sms-count-badge');
   if (badge) badge.innerText = `${messages.length} 条 · SIM ${res && res.slot ? res.slot : (sl || '主卡')}`;
@@ -1586,7 +1984,7 @@ async function fetchSmsList() {
       const msgId = m.id !== undefined ? m.id : m.index;
       const otp = m.otp_code || ((textBody.match(/\b\d{4,8}\b/) || [])[0] || '');
       const codeHtml = otp
-        ? `<button onclick="copyText('${escapeJs(otp)}')" class="px-2 py-0.5 rounded-lg bg-cyan-500/20 text-cyan-200 border border-cyan-500/40 text-[10px] font-mono font-bold hover:bg-cyan-500/35 ml-2 transition">🔑 复制验证码: ${escapeHtml(otp)}</button>`
+        ? `<button type="button" onclick="copyText('${escapeJs(otp)}')" class="px-2 py-0.5 rounded-lg bg-cyan-500/20 text-cyan-200 border border-cyan-500/40 text-[10px] font-mono font-bold hover:bg-cyan-500/35 ml-2 transition">🔑 复制验证码: ${escapeHtml(otp)}</button>`
         : '';
       return `
         <div class="p-3 bg-slate-900/75 border border-slate-800 hover:border-slate-700 rounded-xl space-y-1.5 text-xs transition">
@@ -1596,7 +1994,7 @@ async function fetchSmsList() {
           </div>
           <div class="text-slate-200 leading-relaxed break-words">${escapeHtml(textBody)}</div>
           <div class="flex justify-end pt-1">
-            <button onclick="deleteSms('${msgId}')" class="text-[10px] text-rose-400 hover:text-rose-300">删除短信</button>
+            <button type="button" onclick="deleteSms('${escapeJs(msgId)}')" class="text-[10px] text-rose-400 hover:text-rose-300">删除短信</button>
           </div>
         </div>
       `;
@@ -1628,17 +2026,19 @@ async function sendSms() {
   const to = document.getElementById('sms-to').value.trim();
   const content = document.getElementById('sms-content').value.trim();
   if (!to || !content) return showToast('请输入收件人号码和短信内容', false);
-  const sl = getSelectedSmsSlot();
-  showToast(`正在通过 ${sl ? ('SIM ' + sl) : '当前主卡'} 发送短信...`);
-  const req = { number: to, text: content };
-  if (sl) req.slot = sl;
-  const res = await apiCall('sms.send', req);
-  if (res && res.ok) {
-    showToast('短信已发送成功');
-    document.getElementById('sms-content').value = '';
-  } else {
-    showToast('发送失败: ' + ((res && res.error) || '请确认该卡已驻网或处于活动态'), false);
-  }
+  return withBusy(null, async () => {
+    const sl = getSelectedSmsSlot();
+    showToast(`正在通过 ${sl ? ('SIM ' + sl) : '当前主卡'} 发送短信...`);
+    const req = { number: to, text: content };
+    if (sl) req.slot = sl;
+    const res = await apiCall('sms.send', req);
+    if (res && res.ok) {
+      showToast('短信已发送成功');
+      document.getElementById('sms-content').value = '';
+    } else {
+      showToast('发送失败: ' + ((res && res.error) || '请确认该卡已驻网或处于活动态'), false);
+    }
+  }, '⏳ 发送中...', 'sms.send');
 }
 
 async function deleteSms(id) {
@@ -2080,19 +2480,21 @@ async function sendUssdCode() {
   const el = document.getElementById('ussd-code-input');
   const code = el ? el.value.trim() : '';
   if (!code) return showToast('请输入 USSD 指令（如 *101#）', false);
-  const outBox = document.getElementById('ussd-output-box');
-  const sl = getSelectedSmsSlot();
-  if (outBox) outBox.innerText = `> 正在向 ${sl ? ('SIM ' + sl) : '当前主卡'} 发送 ${code} (等待基站响应，最长 45s)...`;
-  const req = { code };
-  if (sl) req.slot = sl;
-  const res = await apiCall('ussd.send', req);
-  if (res && res.ok) {
-    if (outBox) outBox.innerText = res.text || '(运营商已受理，无文本返回)';
-    showToast('USSD 响应已返回');
-  } else {
-    if (outBox) outBox.innerText = `ERROR: ${(res && res.error) || 'USSD 请求超时或该卡未驻网'}`;
-    showToast('USSD 发送失败: ' + ((res && res.error) || ''), false);
-  }
+  return withBusy(null, async () => {
+    const outBox = document.getElementById('ussd-output-box');
+    const sl = getSelectedSmsSlot();
+    if (outBox) outBox.innerText = `> 正在向 ${sl ? ('SIM ' + sl) : '当前主卡'} 发送 ${code} (等待基站响应，最长 45s)...`;
+    const req = { code };
+    if (sl) req.slot = sl;
+    const res = await apiCall('ussd.send', req, { timeout: 65000 });
+    if (res && res.ok) {
+      if (outBox) outBox.innerText = res.text || '(运营商已受理，无文本返回)';
+      showToast('USSD 响应已返回');
+    } else {
+      if (outBox) outBox.innerText = `ERROR: ${(res && res.error) || 'USSD 请求超时或该卡未驻网'}`;
+      showToast('USSD 发送失败: ' + ((res && res.error) || ''), false);
+    }
+  }, '发送中...', 'ussd.send');
 }
 
 async function cancelUssdSession() {
@@ -2126,17 +2528,19 @@ async function loadCallStatus() {
 async function dialVoiceCall() {
   const num = (document.getElementById('call-dial-number').value || '').trim();
   if (!num) return showToast('请输入要呼叫的号码（如 10086）', false);
-  const sl = getSelectedSmsSlot();
-  showToast(`正在发起信令语音呼叫: ${num}...`);
-  const req = { number: num };
-  if (sl) req.slot = sl;
-  const res = await apiCall('call.dial', req);
-  if (res && res.ok) {
-    showToast(res.msg || '呼叫已发起，可响铃数秒后点挂断完成保号');
-    setTimeout(loadCallStatus, 1200);
-  } else {
-    showToast('呼叫失败: ' + ((res && res.error) || ''), false);
-  }
+  return withBusy(null, async () => {
+    const sl = getSelectedSmsSlot();
+    showToast(`正在发起信令语音呼叫: ${num}...`);
+    const req = { number: num };
+    if (sl) req.slot = sl;
+    const res = await apiCall('call.dial', req);
+    if (res && res.ok) {
+      showToast(res.msg || '呼叫已发起，可响铃数秒后点挂断完成保号');
+      setTimeout(loadCallStatus, 1200);
+    } else {
+      showToast('呼叫失败: ' + ((res && res.error) || ''), false);
+    }
+  }, '呼叫中...', 'call.dial');
 }
 
 async function sendCallDtmf() {
@@ -2183,10 +2587,14 @@ async function loadAtHistory() {
 
 function appendAtLog(cmd, out, slotTag = '') {
   const box = document.getElementById('at-console-out');
+  if (!box) return;
   const item = document.createElement('div');
   item.className = 'border-b border-slate-900 pb-1 mb-1';
   item.innerHTML = `<span class="text-cyan-400">&gt; ${slotTag ? '[' + escapeHtml(slotTag) + '] ' : ''}${escapeHtml(cmd)}</span><br><span class="text-emerald-300 whitespace-pre-wrap">${escapeHtml(out)}</span>`;
   box.appendChild(item);
+  while (box.children.length > 200) {
+    box.removeChild(box.firstChild);
+  }
   box.scrollTop = box.scrollHeight;
 }
 
@@ -2215,13 +2623,17 @@ function clearAtTerminal() {
 async function quickAction(type) {
   if (type === 'reboot') {
     if (!confirm('确定让 U30 Air 软重启吗？设备断网约 1~2 分钟。')) return;
-    showToast('正在向设备下发 reboot 重启指令...');
-    await apiCall('system.reboot');
+    return withBusy(null, async () => {
+      showToast('正在向设备下发 reboot 重启指令...');
+      await apiCall('system.reboot');
+    }, '重启中...', 'system.reboot');
   } else if (type === 'reconnect-data') {
     await fastRedialCellular();
   } else if (type === 'restart-modem') {
-    showToast('正在重启调制解调器射频...');
-    await apiCall('modem.restart');
+    return withBusy(null, async () => {
+      showToast('正在重启调制解调器射频...');
+      await apiCall('modem.restart');
+    }, '重启基带...', 'modem.restart');
   }
 }
 
@@ -2229,7 +2641,6 @@ async function quickAction(type) {
 // 双卡双槽热切、改装无损触点检测、5 步健康诊断与分卡槽 APN 控制中心
 // =========================================================================
 let simOverviewCache = null;
-let simSwitchPollTimer = null;
 let apnSlotInitialized = false;
 let slotProbeOutputs = {};
 
@@ -2271,11 +2682,9 @@ async function loadCellularHealth(manual = false) {
 }
 
 async function fastRedialCellular() {
-  const btn = document.getElementById('btn-fast-redial');
-  if (btn) { btn.disabled = true; btn.innerText = '⏳ 正在重拨换 IP...'; }
-  showToast('正在执行秒级快速重拨，刷新运营商公网 IP...');
-  try {
-    const res = await apiCall('cellular.redial');
+  return withBusy('btn-fast-redial', async () => {
+    showToast('正在执行秒级快速重拨，刷新运营商公网 IP...');
+    const res = await apiCall('cellular.redial', {}, { timeout: 65000 });
     if (res && res.ok) {
       const ipDiff = (res.old_ipv4 && res.new_ipv4 && res.old_ipv4 !== res.new_ipv4)
         ? ` (${res.old_ipv4} → ${res.new_ipv4})`
@@ -2286,23 +2695,23 @@ async function fastRedialCellular() {
     } else {
       showToast('快速重拨失败: ' + ((res && res.error) || ''), false);
     }
-  } finally {
-    if (btn) { btn.disabled = false; btn.innerText = '⚡ 秒换公网 IP (快速重拨)'; }
-  }
+  }, '⏳ 正在重拨换 IP...', 'cellular.redial');
 }
 
 async function toggleAirplaneMode() {
   const isOff = simOverviewCache && simOverviewCache.airplane_mode;
   const nextState = isOff ? 'on' : 'off';
   if (!isOff && !confirm('开启飞行模式将关闭双卡射频并断开蜂窝数据（仅保留 Wi-Fi 局域网管理），确认继续？')) return;
-  showToast(isOff ? '正在关闭飞行模式并恢复基带射频...' : '正在开启飞行模式...');
-  const res = await apiCall('radio.set', { slot: 'all', state: nextState });
-  if (res && res.ok) {
-    showToast(isOff ? '基带射频已恢复' : '已进入飞行模式');
-    setTimeout(() => { loadSimOverview(false); loadCellularHealth(false); fetchOverview(true); }, 1800);
-  } else {
-    showToast('切换飞行模式失败: ' + ((res && res.error) || ''), false);
-  }
+  return withBusy('btn-airplane-mode', async () => {
+    showToast(isOff ? '正在关闭飞行模式并恢复基带射频...' : '正在开启飞行模式...');
+    const res = await apiCall('radio.set', { slot: 'all', state: nextState });
+    if (res && res.ok) {
+      showToast(isOff ? '基带射频已恢复' : '已进入飞行模式');
+      setTimeout(() => { loadSimOverview(false); loadCellularHealth(false); fetchOverview(true); }, 1800);
+    } else {
+      showToast('切换飞行模式失败: ' + ((res && res.error) || ''), false);
+    }
+  }, '', 'radio.airplane');
 }
 
 async function loadSimOverview(refreshActive = false) {
@@ -2561,26 +2970,25 @@ async function switchActiveSim(targetSlot) {
     `• 若改装后您在卡 2 插入了流量卡，切换后全机 Wi-Fi 与 Tailscale 将立即改走卡 ${targetSlot} 流量；\n` +
     `• 安全防失联保护：若 SIM ${targetSlot} 在 45 秒内未能拨号获取 IP，系统将自动回退回原卡！`;
   if (!confirm(msg)) return;
-  showToast(`已下发切卡任务：正在热切换至 SIM ${targetSlot}...`);
-  const res = await apiCall('sim.switch', { slot: targetSlot, wan_wait: 45, make_default: false });
-  if (res && res.ok) {
-    startSimSwitchPolling();
-  } else {
-    showToast('启动切卡失败: ' + ((res && res.error) || ''), false);
-  }
+  return withBusy(null, async () => {
+    showToast(`已下发切卡任务：正在热切换至 SIM ${targetSlot}...`);
+    const res = await apiCall('sim.switch', { slot: targetSlot, wan_wait: 45, make_default: false }, { timeout: 120000 });
+    if (res && res.ok) {
+      startSimSwitchPolling();
+    } else {
+      showToast('启动切卡失败: ' + ((res && res.error) || ''), false);
+    }
+  }, '⏳ 切换中...', 'sim.switch');
 }
 
 function startSimSwitchPolling() {
-  if (simSwitchPollTimer) return;
-  simSwitchPollTimer = setInterval(async () => {
+  startManagedPoll('sim_switch', async () => {
     const st = await apiCall('sim.switch_status');
-    if (!st || !st.ok) return; // 切卡期间短暂重连容错，继续等待
+    if (!st || !st.ok) return { error: true }; // 切卡期间短暂重连容错，指数退避重试
     const sw = st.switch || {};
     const fl = st.flash || {};
     renderSimSwitchBanner(sw, fl);
     if (!sw.running && !fl.running) {
-      clearInterval(simSwitchPollTimer);
-      simSwitchPollTimer = null;
       if (fl.phase === 'done' && fl.finished_at) {
         showToast(fl.msg || '闪切接码已完成并恢复主卡网络');
       } else if (sw.finished_at) {
@@ -2588,8 +2996,17 @@ function startSimSwitchPolling() {
       }
       loadNetworkTab();
       fetchOverview(true);
+      return { stop: true };
     }
-  }, 2500);
+    return { stop: false };
+  }, 2500, {
+    maxErrors: 18,
+    errorToast: '双卡切换状态轮询超时，请手动刷新检查当前驻网状态',
+    onMaxErrors: () => {
+      renderSimSwitchBanner(null, null);
+      loadNetworkTab();
+    }
+  });
 }
 
 function openFlashSwitchModal(targetSlot) {
@@ -2606,19 +3023,21 @@ async function submitFlashSwitch() {
   const durationSec = parseInt(document.getElementById('sim-flash-duration').value, 10) || 120;
   const returnOnSms = document.getElementById('sim-flash-early-return').checked;
   const radioOnly = document.getElementById('sim-flash-radio-only').checked;
-  closeFlashSwitchModal();
-  showToast(`正在启动 SIM ${targetSlot} 闪切接码模式（最长 ${durationSec}s 后自动切回）...`);
-  const res = await apiCall('sim.flash_switch', {
-    slot: targetSlot,
-    duration_sec: durationSec,
-    return_on_sms: returnOnSms,
-    radio_only: radioOnly,
-  });
-  if (res && res.ok) {
-    startSimSwitchPolling();
-  } else {
-    showToast('启动闪切失败: ' + ((res && res.error) || ''), false);
-  }
+  return withBusy(null, async () => {
+    closeFlashSwitchModal();
+    showToast(`正在启动 SIM ${targetSlot} 闪切接码模式（最长 ${durationSec}s 后自动切回）...`);
+    const res = await apiCall('sim.flash_switch', {
+      slot: targetSlot,
+      duration_sec: durationSec,
+      return_on_sms: returnOnSms,
+      radio_only: radioOnly,
+    }, { timeout: 120000 });
+    if (res && res.ok) {
+      startSimSwitchPolling();
+    } else {
+      showToast('启动闪切失败: ' + ((res && res.error) || ''), false);
+    }
+  }, '⏳ 启动中...', 'sim.flash_switch');
 }
 
 async function cancelFlashSwitch() {
@@ -2756,15 +3175,14 @@ async function loadNetworkTab() {
     const netIpv6El = document.getElementById('net-ipv6');
     if (netIpv6El) netIpv6El.innerText = res.ipv6 || '--';
     const netIfaceEl = document.getElementById('net-iface');
-    if (netIfaceEl) netIfaceEl.innerText = res.iface || 'sipa_eth0';
+    if (netIfaceEl) netIfaceEl.innerText = res.iface || '--';
 
     if (res.signal) {
-      const netRatEl = document.getElementById('net-rat');
-      if (netRatEl) netRatEl.innerText = (res.signal.rat || '5G') + ' SA';
       const netOpEl = document.getElementById('net-op');
-      if (netOpEl) netOpEl.innerText = res.signal.operator === '46000' ? '46000 (中国移动)' : (res.signal.operator || '--');
-      const netSigEl = document.getElementById('net-signal');
-      if (netSigEl) netSigEl.innerText = (res.signal.rsrp || '--') + ' dBm / ' + (res.signal.rsrq || '--') + ' dB';
+      if (netOpEl) {
+        const opCode = res.signal.operator || '';
+        netOpEl.innerText = opCode === '46000' ? '46000 (中国移动)' : (opCode === '46001' ? '46001 (中国联通)' : (opCode === '46011' ? '46011 (中国电信)' : (opCode || '--')));
+      }
     }
     const netRoamEl = document.getElementById('net-roaming');
     if (netRoamEl && res.roaming) {
@@ -2820,51 +3238,51 @@ async function loadNetworkTab() {
   }
 
   // 获取签约状态与实时射频
-  try {
-    const qosResp = await fetch('/api/cellular_qos');
-    if (qosResp.ok) {
-      const qres = await qosResp.json();
-      if (qres.ok && qres.data) {
-        const qos = qres.data;
-        const elNetOpName = document.getElementById('net-operator-name');
-        if (elNetOpName) elNetOpName.innerText = qos.operator_name || '中国移动';
-        const elNetRatBadge = document.getElementById('net-rat-badge');
-        if (elNetRatBadge) elNetRatBadge.innerText = qos.rat || '5G SA';
-        const elNetBandBadge = document.getElementById('net-band-badge');
-        if (elNetBandBadge) elNetBandBadge.innerText = qos.band || 'n41';
-        const elNetQci = document.getElementById('net-qci');
-        if (elNetQci) elNetQci.innerText = qos.qci ? ('QCI: ' + qos.qci) : 'QCI: 8';
-        const elNetDl = document.getElementById('net-dl-rate');
-        if (elNetDl) elNetDl.innerText = qos.dl_rate_str || '512 Mbps';
-        const elNetUl = document.getElementById('net-ul-rate');
-        if (elNetUl) elNetUl.innerText = qos.dl_rate_str ? qos.ul_rate_str : '60 Mbps';
-        const elNetRsrp = document.getElementById('net-rsrp-val');
-        if (elNetRsrp) elNetRsrp.innerText = (qos.rsrp || '--') + ' dBm';
-        const elNetSinr = document.getElementById('net-sinr-val');
-        if (elNetSinr) elNetSinr.innerText = (qos.sinr !== undefined ? qos.sinr : '8.0') + ' dB';
-        const elNetRsrq = document.getElementById('net-rsrq-val');
-        if (elNetRsrq) elNetRsrq.innerText = (qos.rsrq || '--') + ' dB';
+  const qres = await fetchJson('/api/cellular_qos', {}, { timeout: 15000 });
+  if (qres && qres.ok && qres.data) {
+    const qos = qres.data;
+    const elNetOpName = document.getElementById('net-operator-name');
+    if (elNetOpName) elNetOpName.innerText = qos.operator_name || '--';
+    const elNetRatBadge = document.getElementById('net-rat-badge');
+    if (elNetRatBadge) elNetRatBadge.innerText = qos.rat || '--';
+    const elNetBandBadge = document.getElementById('net-band-badge');
+    if (elNetBandBadge) elNetBandBadge.innerText = qos.band || '--';
+    const elNetQci = document.getElementById('net-qci');
+    if (elNetQci) elNetQci.innerText = (qos.qci !== undefined && qos.qci !== null && qos.qci !== '') ? ('QCI: ' + qos.qci) : '--';
+    const elNetDl = document.getElementById('net-dl-rate');
+    if (elNetDl) elNetDl.innerText = qos.dl_rate_str || '--';
+    const elNetUl = document.getElementById('net-ul-rate');
+    if (elNetUl) elNetUl.innerText = qos.ul_rate_str || '--';
+    const hasRsrp = qos.rsrp !== undefined && qos.rsrp !== null && qos.rsrp !== '';
+    const hasSinr = qos.sinr !== undefined && qos.sinr !== null && qos.sinr !== '';
+    const hasRsrq = qos.rsrq !== undefined && qos.rsrq !== null && qos.rsrq !== '';
+    const elNetRsrp = document.getElementById('net-rsrp-val');
+    if (elNetRsrp) elNetRsrp.innerText = hasRsrp ? (qos.rsrp + ' dBm') : '--';
+    const elNetSinr = document.getElementById('net-sinr-val');
+    if (elNetSinr) elNetSinr.innerText = hasSinr ? (qos.sinr + ' dB') : '--';
+    const elNetRsrq = document.getElementById('net-rsrq-val');
+    if (elNetRsrq) elNetRsrq.innerText = hasRsrq ? (qos.rsrq + ' dB') : '--';
 
-        const rsrpNum = parseInt(qos.rsrp || -95);
-        let activeBars = 4;
-        if (rsrpNum >= -80) activeBars = 5;
-        else if (rsrpNum >= -90) activeBars = 4;
-        else if (rsrpNum >= -100) activeBars = 3;
-        else if (rsrpNum >= -112) activeBars = 2;
-        else activeBars = 1;
-        const container = document.getElementById('net-sig-bars');
-        if (container && container.children) {
-          Array.from(container.children).forEach((bar, idx) => {
-            if (idx < activeBars) {
-              bar.className = bar.className.replace('bg-slate-700', 'bg-cyan-400');
-            } else {
-              bar.className = bar.className.replace('bg-cyan-400', 'bg-slate-700');
-            }
-          });
-        }
-      }
+    const rsrpNum = hasRsrp ? parseInt(qos.rsrp, 10) : NaN;
+    let activeBars = 0;
+    if (!Number.isNaN(rsrpNum)) {
+      if (rsrpNum >= -80) activeBars = 5;
+      else if (rsrpNum >= -90) activeBars = 4;
+      else if (rsrpNum >= -100) activeBars = 3;
+      else if (rsrpNum >= -112) activeBars = 2;
+      else activeBars = 1;
     }
-  } catch (e) {}
+    const container = document.getElementById('net-sig-bars');
+    if (container && container.children) {
+      Array.from(container.children).forEach((bar, idx) => {
+        if (idx < activeBars) {
+          bar.className = bar.className.replace('bg-slate-700', 'bg-cyan-400');
+        } else {
+          bar.className = bar.className.replace('bg-cyan-400', 'bg-slate-700');
+        }
+      });
+    }
+  }
 }
 
 async function toggleMobileData() {
@@ -3018,7 +3436,7 @@ async function loadTrafficStats() {
           const total = rx + tx;
           return `
             <tr class="hover:bg-slate-800/40 transition">
-              <td class="py-2.5 font-bold text-white font-sans">${d.date}</td>
+              <td class="py-2.5 font-bold text-white font-sans">${escapeHtml(d.date)}</td>
               <td class="py-2.5 text-cyan-400 font-mono">${formatBytes(rx)}</td>
               <td class="py-2.5 text-purple-400 font-mono">${formatBytes(tx)}</td>
               <td class="py-2.5 text-emerald-400 font-mono font-bold">${formatBytes(total)}</td>
@@ -3083,9 +3501,7 @@ function toggleBlocklistPanel() {
 async function fetchWifiClients(manual = false) {
   if (manual) showToast('正在刷新在线终端与策略状态...');
   try {
-    const resp = await fetch('/api/wifi/clients' + (manual ? '?force=1' : ''));
-    if (!resp.ok) return;
-    const res = await resp.json();
+    const res = await fetchJson('/api/wifi/clients' + (manual ? '?force=1' : ''));
     if (res && res.ok) {
       const clients = res.clients || [];
       currentBlocklist = res.blocklist || [];
@@ -3111,10 +3527,11 @@ async function fetchWifiClients(manual = false) {
       const container = document.getElementById('wifi-clients-container');
       if (container) {
         if (clients.length === 0) {
+          const curSsid = (document.getElementById('wifi-ssid') && document.getElementById('wifi-ssid').value) || '--';
           container.innerHTML = `
             <div class="text-center py-7 text-xs bg-slate-900/40 rounded-xl border border-slate-800/40 space-y-1">
               <div class="text-slate-400 font-medium">当前暂无无线设备连接至本热点</div>
-              <div class="text-slate-500 font-mono text-[11px]">热点名称 (SSID): ${document.getElementById('wifi-ssid') ? document.getElementById('wifi-ssid').value : 'U30Air_5G'}</div>
+              <div class="text-slate-500 font-mono text-[11px]">热点名称 (SSID): ${escapeHtml(curSsid)}</div>
             </div>`;
         } else {
           container.innerHTML = clients.map(c => {
@@ -3134,7 +3551,7 @@ async function fetchWifiClients(manual = false) {
               ? '<span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-amber-500/15 text-amber-300 border border-amber-500/30">📌 固定IP</span>'
               : '<span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-slate-800 text-slate-400 border border-slate-700">动态DHCP</span>';
             const connBadge = c.active_conns > 0
-              ? `<span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-emerald-500/15 text-emerald-300 border border-emerald-500/30" title="Mihomo 实时活跃连接与命中策略">⚡ ${c.active_conns} 连接 · 命中:${escapeHtml(c.active_group || pGroup)}${c.active_node ? ' (' + escapeHtml(c.active_node) + ')' : ''}</span>`
+              ? `<span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-emerald-500/15 text-emerald-300 border border-emerald-500/30" title="Mihomo 实时活跃连接与命中策略">⚡ ${Number(c.active_conns) || 0} 连接 · 命中:${escapeHtml(c.active_group || pGroup)}${c.active_node ? ' (' + escapeHtml(c.active_node) + ')' : ''}</span>`
               : '';
             const pendingIpNote = c.pending_rebind
               ? `<span class="text-amber-300 text-[11px]" title="已通过双 IP 映射立即按新策略分流；重连 Wi-Fi 后将切换至新固定 IP">(当前在线 IP: ${escapeHtml(c.live_ip)} 已同步分流)</span>`
@@ -3161,28 +3578,28 @@ async function fetchWifiClients(manual = false) {
                     ${connBadge}
                   </div>
                   <div class="flex flex-wrap items-center gap-x-3 gap-y-0.5 mt-1 text-xs text-slate-400 font-mono">
-                    <span class="text-emerald-400 font-semibold">${c.ip || '待分配IP'}</span>
+                    <span class="text-emerald-400 font-semibold">${escapeHtml(c.ip || '待分配IP')}</span>
                     ${pendingIpNote}
-                    <span class="text-slate-500">${c.mac}</span>
+                    <span class="text-slate-500">${escapeHtml(c.mac || '')}</span>
                     <span class="${sigColor} flex items-center gap-1 font-sans">
                       <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
-                      ${sig}
+                      ${escapeHtml(sig)}
                     </span>
                   </div>
                 </div>
               </div>
 
               <div class="flex flex-wrap items-center justify-between lg:justify-end gap-2 pt-2 lg:pt-0 border-t lg:border-t-0 border-slate-800/60">
-                <button onclick="quickSetClientGroup('${c.mac}', '${c.ip || ''}', '${escapeJs(c.name || '')}', '${escapeJs(nextGroup)}')" class="px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition ${nextGroupBtnCls}" title="一键将该终端绑定固定 IP 并切换分流组">
+                <button type="button" onclick="quickSetClientGroup('${escapeJs(c.mac || '')}', '${escapeJs(c.ip || '')}', '${escapeJs(c.name || '')}', '${escapeJs(nextGroup)}')" class="px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition ${nextGroupBtnCls}" title="一键将该终端绑定固定 IP 并切换分流组">
                   ${nextGroupBtnLabel}
                 </button>
-                <button onclick="prefillBindForm('${c.mac}', '${c.ip || ''}', '${escapeJs(c.name || '')}', '${escapeJs(pGroup)}')" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-medium transition">
+                <button type="button" onclick="prefillBindForm('${escapeJs(c.mac || '')}', '${escapeJs(c.ip || '')}', '${escapeJs(c.name || '')}', '${escapeJs(pGroup)}')" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-medium transition">
                   📌 固定IP/分流
                 </button>
-                <button onclick="kickClient('${c.mac}', '${escapeJs(c.name)}')" class="px-2.5 py-1.5 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border border-amber-500/30 text-xs font-medium transition">
+                <button type="button" onclick="kickClient('${escapeJs(c.mac || '')}', '${escapeJs(c.name || '')}')" class="px-2.5 py-1.5 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border border-amber-500/30 text-xs font-medium transition">
                   踢下线
                 </button>
-                <button onclick="blockClient('${c.mac}', '${escapeJs(c.name)}', '${c.ip}')" class="px-2.5 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/30 text-xs font-medium transition">
+                <button type="button" onclick="blockClient('${escapeJs(c.mac || '')}', '${escapeJs(c.name || '')}', '${escapeJs(c.ip || '')}')" class="px-2.5 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/30 text-xs font-medium transition">
                   拉黑
                 </button>
               </div>
@@ -3276,12 +3693,12 @@ function prefillBindForm(mac, ip, name, group) {
 }
 
 async function quickSetClientGroup(mac, ip, name, group) {
-  if (!ip && mac) {
-    ip = `${currentLanSubnet}${Math.floor(10 + Math.random() * 80)}`;
-  }
-  showToast(`正在将【${name || ip || mac}】设为固定 IP (${ip}) 并分配至【${group}】...`);
-  try {
-    const resp = await fetch('/api/lan/bind', {
+  return withBusy(null, async () => {
+    if (!ip && mac) {
+      ip = `${currentLanSubnet}${Math.floor(10 + Math.random() * 80)}`;
+    }
+    showToast(`正在将【${name || ip || mac}】设为固定 IP (${ip}) 并分配至【${group}】...`);
+    const res = await fetchJson('/api/lan/bind', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -3293,16 +3710,13 @@ async function quickSetClientGroup(mac, ip, name, group) {
         reconnect: false
       })
     });
-    const res = await resp.json();
     if (res && res.ok) {
       showToast(res.msg || '分流策略已生效');
       fetchWifiClients(false);
     } else {
-      showToast('设置失败: ' + ((res && res.error) || ''), false);
+      showToast('设置失败: ' + ((res && (res.error || res.detail)) || ''), false);
     }
-  } catch (e) {
-    showToast('请求失败', false);
-  }
+  }, '', `lan.quick_bind:${mac || ip}`);
 }
 
 async function submitClientBind() {
@@ -3313,9 +3727,9 @@ async function submitClientBind() {
   const reconnect = document.getElementById('bind-dev-reconnect') ? document.getElementById('bind-dev-reconnect').checked : false;
 
   if (!ip) return showToast('请填写要分配的固定局域网 IP (如 192.168.78.10)', false);
-  showToast('正在保存固定 IP 绑定并同步 Mihomo 策略组分流...');
-  try {
-    const resp = await fetch('/api/lan/bind', {
+  return withBusy(null, async () => {
+    showToast('正在保存固定 IP 绑定并同步 Mihomo 策略组分流...');
+    const res = await fetchJson('/api/lan/bind', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -3327,38 +3741,32 @@ async function submitClientBind() {
         reconnect
       })
     });
-    const res = await resp.json();
     if (res && res.ok) {
       showToast(res.msg || '固定 IP 与策略组分流已生效');
       clearBindForm();
       fetchWifiClients(false);
     } else {
-      showToast('保存失败: ' + ((res && res.error) || ''), false);
+      showToast('保存失败: ' + ((res && (res.error || res.detail)) || ''), false);
     }
-  } catch (e) {
-    showToast('请求异常', false);
-  }
+  }, '保存中...', 'lan.bind');
 }
 
 async function removeClientBind(mac, ip) {
   if (!confirm(`确定移除设备 (${mac || ip}) 的固定 IP 与策略组绑定吗？移除后将恢复默认策略组。`)) return;
-  showToast('正在移除绑定并更新分流规则...');
-  try {
-    const resp = await fetch('/api/lan/unbind', {
+  return withBusy(null, async () => {
+    showToast('正在移除绑定并更新分流规则...');
+    const res = await fetchJson('/api/lan/unbind', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ mac, ip })
     });
-    const res = await resp.json();
     if (res && res.ok) {
       showToast(res.msg || '已移除绑定');
       fetchWifiClients(false);
     } else {
-      showToast('移除失败: ' + ((res && res.error) || ''), false);
+      showToast('移除失败: ' + ((res && (res.error || res.detail)) || ''), false);
     }
-  } catch (e) {
-    showToast('请求异常', false);
-  }
+  }, '', `lan.unbind:${mac || ip}`);
 }
 
 function renderBlocklist(list) {
@@ -3372,9 +3780,9 @@ function renderBlocklist(list) {
     <div class="p-2.5 rounded-lg bg-slate-900 border border-slate-800 flex items-center justify-between text-xs">
       <div>
         <div class="font-bold text-slate-200">${escapeHtml(b.name || '已封禁设备')}</div>
-        <div class="text-[11px] text-slate-500 font-mono">${b.mac} · 拦截于 ${b.time || '--'}</div>
+        <div class="text-[11px] text-slate-500 font-mono">${escapeHtml(b.mac || '')} · 拦截于 ${escapeHtml(b.time || '--')}</div>
       </div>
-      <button onclick="unblockClient('${b.mac}')" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-cyan-400 border border-slate-700 text-xs transition">
+      <button type="button" onclick="unblockClient('${escapeJs(b.mac || '')}')" class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-cyan-400 border border-slate-700 text-xs transition">
         解除拉黑
       </button>
     </div>
@@ -3383,67 +3791,55 @@ function renderBlocklist(list) {
 
 async function kickClient(mac, name) {
   if (!confirm(`确认要将设备【${name || mac}】踢出 Wi-Fi 热点吗？`)) return;
-  showToast('正在踢下线...');
-  try {
-    const resp = await fetch('/api/wifi/kick', {
+  return withBusy(null, async () => {
+    showToast('正在踢下线...');
+    const res = await fetchJson('/api/wifi/kick', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ mac })
     });
-    const res = await resp.json();
-    showToast(res.msg || '设备已踢下线');
-    setTimeout(() => fetchWifiClients(false), 800);
-  } catch (e) {
-    showToast('操作失败', false);
-  }
+    if (res && res.ok !== 0) {
+      showToast(res.msg || '设备已踢下线');
+      setTimeout(() => fetchWifiClients(false), 800);
+    } else {
+      showToast('操作失败: ' + ((res && res.error) || ''), false);
+    }
+  }, '', `wifi.kick:${mac}`);
 }
 
 async function blockClient(mac, name, ip) {
   if (!confirm(`警告：拉黑后将禁止设备【${name || mac}】连接网络并自动踢出，确认拉黑？`)) return;
-  showToast('正在拉黑设备并拦截...');
-  try {
-    const resp = await fetch('/api/wifi/block', {
+  return withBusy(null, async () => {
+    showToast('正在拉黑设备并拦截...');
+    const res = await fetchJson('/api/wifi/block', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ mac, name, ip })
     });
-    const res = await resp.json();
-    showToast(res.msg || '设备已拉黑');
-    setTimeout(() => fetchWifiClients(false), 800);
-  } catch (e) {
-    showToast('操作失败', false);
-  }
+    if (res && res.ok !== 0) {
+      showToast(res.msg || '设备已拉黑');
+      setTimeout(() => fetchWifiClients(false), 800);
+    } else {
+      showToast('操作失败: ' + ((res && res.error) || ''), false);
+    }
+  }, '', `wifi.block:${mac}`);
 }
 
 async function unblockClient(mac) {
-  showToast('正在解除拉黑...');
-  try {
-    const resp = await fetch('/api/wifi/unblock', {
+  return withBusy(null, async () => {
+    showToast('正在解除拉黑...');
+    const res = await fetchJson('/api/wifi/unblock', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ mac })
     });
-    const res = await resp.json();
-    showToast(res.msg || '已解除封禁');
-    setTimeout(() => fetchWifiClients(false), 800);
-  } catch (e) {
-    showToast('操作失败', false);
-  }
-}
-
-function escapeHtml(str) {
-  return String(str ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-}
-function escapeJs(str) {
-  return String(str || '')
-    .replace(/\\/g, '\\\\')
-    .replace(/'/g, "\\'")
-    .replace(/\r/g, '')
-    .replace(/\n/g, '\\n')
-    .replace(/&/g, '&amp;')
-    .replace(/"/g, '&quot;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
+    if (res && res.ok !== 0) {
+      showToast(res.msg || '已解除封禁');
+      setTimeout(() => fetchWifiClients(false), 800);
+    } else {
+      showToast('操作失败: ' + ((res && res.error) || ''), false);
+    }
+  }, '', `wifi.unblock:${mac}`);
 }
 
 function onWifiBandOrCountryChange(preferredCh) {
@@ -3493,7 +3889,7 @@ async function loadWifiTab() {
   loadNfcStatus(false);
   const res = await apiCall('wifi.get');
   if (res && res.ok) {
-    if (document.getElementById('wifi-ssid')) document.getElementById('wifi-ssid').value = res.ssid || 'U30Air_5G';
+    if (document.getElementById('wifi-ssid')) document.getElementById('wifi-ssid').value = res.ssid || '';
     if (document.getElementById('wifi-band') && res.band) document.getElementById('wifi-band').value = res.band;
     if (document.getElementById('wifi-country') && res.country) {
       const ccSel = document.getElementById('wifi-country');
@@ -3645,26 +4041,30 @@ async function saveWifiConfig() {
   const country = (document.getElementById('wifi-country')?.value || '').trim().toUpperCase();
   const channel = (document.getElementById('wifi-channel')?.value || 'auto').trim();
   if (!ssid) return showToast('SSID 不能为空', false);
-  showToast('正在保存 Wi-Fi 热点、国家码与信道配置...');
-  const req = { ssid, band, channel };
-  if (country) req.country = country;
-  if (pass) req.password = pass;
-  const res = await apiCall('wifi.set', req);
-  if (res && res.ok) {
-    showToast('Wi-Fi 配置已生效（热点平滑重启约 3 秒），正在同步 NFC 标签...');
-    document.getElementById('wifi-pass').value = '';
-    setTimeout(() => { loadWifiTab(); loadNfcStatus(true); }, 3500);
-  } else {
-    showToast('保存失败: ' + ((res && (res.detail || res.error)) || ''), false);
-  }
+  return withBusy(null, async () => {
+    showToast('正在保存 Wi-Fi 热点、国家码与信道配置...');
+    const req = { ssid, band, channel };
+    if (country) req.country = country;
+    if (pass) req.password = pass;
+    const res = await apiCall('wifi.set', req);
+    if (res && res.ok) {
+      showToast('Wi-Fi 配置已生效（热点平滑重启约 3 秒），正在同步 NFC 标签...');
+      document.getElementById('wifi-pass').value = '';
+      setTimeout(() => { loadWifiTab(); loadNfcStatus(true); }, 3500);
+    } else {
+      showToast('保存失败: ' + ((res && (res.detail || res.error)) || ''), false);
+    }
+  }, '保存中...', 'wifi.set');
 }
 
 async function toggleWifiPower() {
-  const btn = document.getElementById('btn-wifi-toggle');
-  const isUp = btn && btn.innerText.includes('已开启');
-  showToast(isUp ? '正在关闭 Wi-Fi 射频省电（5G 蜂窝保持在线）...' : '正在唤醒开启 Wi-Fi 热点...');
-  await apiCall('wifi.power', { state: isUp ? 'off' : 'on' });
-  setTimeout(loadWifiTab, 2500);
+  return withBusy('btn-wifi-toggle', async () => {
+    const btn = document.getElementById('btn-wifi-toggle');
+    const isUp = btn && btn.innerText.includes('已开启');
+    showToast(isUp ? '正在关闭 Wi-Fi 射频省电（5G 蜂窝保持在线）...' : '正在唤醒开启 Wi-Fi 热点...');
+    await apiCall('wifi.power', { state: isUp ? 'off' : 'on' });
+    setTimeout(loadWifiTab, 2500);
+  }, '切换中...', 'wifi.power');
 }
 
 async function scanWifiNetworks() {
@@ -3762,11 +4162,9 @@ function renderBatteryStatus(b, prefix) {
 async function loadPowerTab() {
   // 实时电池状态
   try {
-    const bResp = await fetch('/api/battery');
-    if (bResp.ok) {
-      const bData = await bResp.json();
-      if (bData.ok && bData.data) {
-        const b = bData.data;
+    const bData = await fetchJson('/api/battery', {}, { timeout: 15000 });
+    if (bData && bData.ok && bData.data) {
+      const b = bData.data;
         window._lastBatState = b;
         if (document.getElementById('pwr-bat-cap')) document.getElementById('pwr-bat-cap').innerText = b.capacity == null ? '—' : b.capacity + '%';
         if (document.getElementById('pwr-bat-volt')) document.getElementById('pwr-bat-volt').innerText = b.voltage_v == null ? '—' : Number(b.voltage_v).toFixed(3) + ' V';
@@ -3836,7 +4234,6 @@ async function loadPowerTab() {
             `;
           }).join('');
         }
-      }
     }
   } catch (e) {}
 
@@ -3971,7 +4368,7 @@ function renderPerfAndIdleControls(perf, pwrState) {
       if (!sel) return;
       const sv = String(val || 0);
       if (!Array.from(sel.options).some(o => o.value === sv)) {
-        sel.insertAdjacentHTML('beforeend', `<option value="${sv}">${sv} 分钟无连接自动休眠</option>`);
+        sel.insertAdjacentHTML('beforeend', `<option value="${escapeHtml(sv)}">${escapeHtml(sv)} 分钟无连接自动休眠</option>`);
       }
       sel.value = sv;
     };
@@ -4157,126 +4554,114 @@ async function saveCpuConfig() {
 }
 
 async function checkBluetoothStatus() {
-  try {
-    const resp = await fetch('/api/bluetooth/status');
-    const res = await resp.json();
-    const badge = document.getElementById('bt-status-badge');
-    const btn = document.getElementById('btn-bt-toggle');
-    const detail = document.getElementById('bt-detail-txt');
-    if (!badge || !btn) return;
-    if (res.running) {
-      badge.innerText = '已开启 (运行中)';
-      badge.className = 'px-2.5 py-1 rounded text-xs font-semibold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30';
-      btn.innerText = '关闭蓝牙 (省电推荐)';
-      btn.className = 'px-4 py-2 bg-rose-600 hover:bg-rose-500 text-white rounded-xl text-xs font-semibold transition';
-      if (detail) {
-        detail.innerText = 'bluetooth.service & mu300-bluetooth 运行中';
-        detail.className = 'text-emerald-400 font-mono';
-      }
-    } else {
-      badge.innerText = '已关闭 (默认省电)';
-      badge.className = 'px-2.5 py-1 rounded text-xs font-semibold bg-slate-800 text-slate-400 border border-slate-700';
-      btn.innerText = '开启蓝牙服务';
-      btn.className = 'px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white rounded-xl text-xs font-semibold border border-slate-700 transition';
-      if (detail) {
-        detail.innerText = 'bluetooth.service 已禁用';
-        detail.className = 'text-slate-300 font-mono';
-      }
+  const res = await fetchJson('/api/bluetooth/status', {}, { timeout: 15000 });
+  if (!res || res.status === 401) return;
+  const badge = document.getElementById('bt-status-badge');
+  const btn = document.getElementById('btn-bt-toggle');
+  const detail = document.getElementById('bt-detail-txt');
+  if (!badge || !btn) return;
+  if (res.running) {
+    badge.innerText = '已开启 (运行中)';
+    badge.className = 'px-2.5 py-1 rounded text-xs font-semibold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30';
+    btn.innerText = '关闭蓝牙 (省电推荐)';
+    btn.className = 'px-4 py-2 bg-rose-600 hover:bg-rose-500 text-white rounded-xl text-xs font-semibold transition';
+    if (detail) {
+      detail.innerText = 'bluetooth.service & mu300-bluetooth 运行中';
+      detail.className = 'text-emerald-400 font-mono';
     }
-  } catch (e) {}
+  } else {
+    badge.innerText = '已关闭 (默认省电)';
+    badge.className = 'px-2.5 py-1 rounded text-xs font-semibold bg-slate-800 text-slate-400 border border-slate-700';
+    btn.innerText = '开启蓝牙服务';
+    btn.className = 'px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white rounded-xl text-xs font-semibold border border-slate-700 transition';
+    if (detail) {
+      detail.innerText = 'bluetooth.service 已禁用';
+      detail.className = 'text-slate-300 font-mono';
+    }
+  }
 }
 
 async function toggleBluetoothService() {
-  showToast('正在切换蓝牙服务状态...');
-  try {
-    const resp = await fetch('/api/bluetooth/toggle', {
+  return withBusy('btn-bt-toggle', async () => {
+    showToast('正在切换蓝牙服务状态...');
+    const res = await fetchJson('/api/bluetooth/toggle', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({})
     });
-    const res = await resp.json();
-    if (res.ok) {
+    if (res && res.ok) {
       showToast(res.msg);
       checkBluetoothStatus();
     } else {
-      showToast('切换蓝牙失败: ' + (res.error || ''), false);
+      showToast('切换蓝牙失败: ' + ((res && (res.error || res.detail)) || ''), false);
     }
-  } catch (e) {
-    showToast('请求失败', false);
-  }
+  }, '切换中...', 'bt.toggle');
 }
 
 async function loadLogStatus() {
-  try {
-    const resp = await fetch('/api/logs/status');
-    if (!resp.ok) return;
-    const res = await resp.json();
-    if (!res.ok) return;
+  const res = await fetchJson('/api/logs/status', {}, { timeout: 15000 });
+  if (!res || !res.ok) return;
 
-    if (res.disk) {
-      const availGb = ((res.disk.avail_bytes || 0) / 1073741824).toFixed(2);
-      const totalGb = ((res.disk.total_bytes || 0) / 1073741824).toFixed(2);
-      const usedPct = res.disk.pct !== undefined ? res.disk.pct : (res.disk.used_pct || 0);
-      const freePct = (100 - usedPct).toFixed(1);
-      if (document.getElementById('log-disk-avail')) {
-        document.getElementById('log-disk-avail').innerText = `${availGb} GB / ${totalGb} GB`;
-      }
-      if (document.getElementById('log-disk-pct')) {
-        document.getElementById('log-disk-pct').innerText = `已用 ${usedPct}% (${freePct}% 空闲)`;
-      }
+  if (res.disk) {
+    const availGb = ((res.disk.avail_bytes || 0) / 1073741824).toFixed(2);
+    const totalGb = ((res.disk.total_bytes || 0) / 1073741824).toFixed(2);
+    const usedPct = res.disk.pct !== undefined ? res.disk.pct : (res.disk.used_pct || 0);
+    const freePct = (100 - usedPct).toFixed(1);
+    if (document.getElementById('log-disk-avail')) {
+      document.getElementById('log-disk-avail').innerText = `${availGb} GB / ${totalGb} GB`;
     }
-    if (res.logs) {
-      if (document.getElementById('log-journal-size')) {
-        document.getElementById('log-journal-size').innerText = formatBytes(res.logs.journal_bytes || 0);
-      }
-      if (document.getElementById('log-logcat-size')) {
-        document.getElementById('log-logcat-size').innerText = formatBytes(res.logs.logcat_bytes || 0);
-      }
-      if (document.getElementById('log-apt-size')) {
-        document.getElementById('log-apt-size').innerText = formatBytes(res.logs.apt_cache_bytes || 0);
-      }
+    if (document.getElementById('log-disk-pct')) {
+      document.getElementById('log-disk-pct').innerText = `已用 ${usedPct}% (${freePct}% 空闲)`;
     }
-    if (res.policy) {
-      const p = res.policy;
-      if (document.getElementById('log-last-clean')) {
-        document.getElementById('log-last-clean').innerText = '上次巡检: ' + (p.last_clean_time ? p.last_clean_time.split(' ')[1] || p.last_clean_time : '已就绪');
-      }
-      if (document.getElementById('pol-journal-mb') && p.max_journal_mb) {
-        document.getElementById('pol-journal-mb').value = String(p.max_journal_mb);
-      }
-      if (document.getElementById('pol-ret-days') && p.retention_days) {
-        document.getElementById('pol-ret-days').value = String(p.retention_days);
-      }
-      if (document.getElementById('pol-mihomo-lvl') && p.mihomo_log_level) {
-        document.getElementById('pol-mihomo-lvl').value = p.mihomo_log_level;
-      }
-      if (document.getElementById('pol-auto-clean') && p.auto_clean !== undefined) {
-        document.getElementById('pol-auto-clean').checked = !!p.auto_clean;
-      }
+  }
+  if (res.logs) {
+    if (document.getElementById('log-journal-size')) {
+      document.getElementById('log-journal-size').innerText = formatBytes(res.logs.journal_bytes || 0);
     }
-  } catch (e) {}
+    if (document.getElementById('log-logcat-size')) {
+      document.getElementById('log-logcat-size').innerText = formatBytes(res.logs.logcat_bytes || 0);
+    }
+    if (document.getElementById('log-apt-size')) {
+      document.getElementById('log-apt-size').innerText = formatBytes(res.logs.apt_cache_bytes || 0);
+    }
+  }
+  if (res.policy) {
+    const p = res.policy;
+    if (document.getElementById('log-last-clean')) {
+      document.getElementById('log-last-clean').innerText = '上次巡检: ' + (p.last_clean_time ? p.last_clean_time.split(' ')[1] || p.last_clean_time : '已就绪');
+    }
+    if (document.getElementById('pol-journal-mb') && p.max_journal_mb) {
+      document.getElementById('pol-journal-mb').value = String(p.max_journal_mb);
+    }
+    if (document.getElementById('pol-ret-days') && p.retention_days) {
+      document.getElementById('pol-ret-days').value = String(p.retention_days);
+    }
+    if (document.getElementById('pol-mihomo-lvl') && p.mihomo_log_level) {
+      document.getElementById('pol-mihomo-lvl').value = p.mihomo_log_level;
+    }
+    if (document.getElementById('pol-auto-clean') && p.auto_clean !== undefined) {
+      document.getElementById('pol-auto-clean').checked = !!p.auto_clean;
+    }
+  }
 }
 
 async function cleanLogsNow(target = 'all') {
-  showToast('正在执行日志与缓存清理...');
-  try {
-    const resp = await fetch('/api/logs/clean', {
+  return withBusy(null, async () => {
+    showToast('正在执行日志与缓存清理...');
+    const res = await fetchJson('/api/logs/clean', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ target })
     });
-    const res = await resp.json();
-    if (res.ok) {
+    if (res && res.ok) {
       const freedTxt = res.freed_str || formatBytes(res.freed_bytes || 0);
       showToast(`清理完成！本次释放 ${freedTxt}`);
       loadLogStatus();
       fetchOverview();
     } else {
-      showToast('清理失败: ' + (res.error || ''), false);
+      showToast('清理失败: ' + ((res && (res.error || res.detail)) || ''), false);
     }
-  } catch (e) {
-    showToast('清理请求异常', false);
-  }
+  }, '清理中...', `logs.clean:${target}`);
 }
 
 async function saveLogPolicy() {
@@ -4286,23 +4671,20 @@ async function saveLogPolicy() {
     retention_days: parseInt(document.getElementById('pol-ret-days').value) || 3,
     mihomo_log_level: document.getElementById('pol-mihomo-lvl').value || 'warning'
   };
-  showToast('正在保存并下发日志守护策略...');
-  try {
-    const resp = await fetch('/api/logs/policy', {
+  return withBusy(null, async () => {
+    showToast('正在保存并下发日志守护策略...');
+    const res = await fetchJson('/api/logs/policy', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     });
-    const res = await resp.json();
-    if (res.ok) {
+    if (res && res.ok) {
       showToast('日志守护策略已生效');
       loadLogStatus();
     } else {
-      showToast('保存策略失败: ' + (res.error || ''), false);
+      showToast('保存策略失败: ' + ((res && (res.error || res.detail)) || ''), false);
     }
-  } catch (e) {
-    showToast('请求失败', false);
-  }
+  }, '保存中...', 'logs.policy');
 }
 
 async function exportBackup() {
@@ -4425,7 +4807,6 @@ async function checkUpdate() {
 // Phase 2: 实体 eUICC (9eSIM / ESTK / 5ber / 英飞凌小白卡) 扫码写卡与多号管理
 // =========================================================================
 let esimOverviewCache = null;
-let esimDlPollTimer = null;
 let jsqrLoadPromise = null;
 
 function getSelectedEsimSlot() {
@@ -4757,9 +5138,7 @@ async function touchSimKeepalive(iccidMasked, title) {
 async function resetStandbyEsimSlot() {
   const slot = getSelectedEsimSlot();
   if (!confirm(`确认软复位待机卡槽 SIM ${slot}（AT+CFUN=0 -> AT+SFUN=2）？仅用于唤醒偶发无响应的副卡，不会影响主卡上网。`)) return;
-  const btn = document.getElementById('btn-esim-sim-reset');
-  if (btn) { btn.disabled = true; btn.innerText = '⏳ 复位中...'; }
-  try {
+  return withBusy('btn-esim-sim-reset', async () => {
     showToast(`正在复位 SIM ${slot} 待机卡槽...`);
     const res = await apiCall('euicc.sim_reset', { slot });
     if (res && res.ok) {
@@ -4773,9 +5152,7 @@ async function resetStandbyEsimSlot() {
     } else {
       showToast((res && res.error) || '复位失败', false);
     }
-  } finally {
-    if (btn) { btn.disabled = false; btn.innerText = '🔌 复位待机副卡'; }
-  }
+  }, '⏳ 复位中...', 'euicc.sim_reset');
 }
 
 async function loadEsimOverview(force = false) {
@@ -4920,9 +5297,9 @@ function renderEsimOverview(res) {
       listEl.innerHTML = `
         <div class="xl:col-span-2 p-6 rounded-2xl bg-slate-900/55 border border-slate-800/80 text-center space-y-3">
           <div class="text-2xl">✨</div>
-          <div class="text-white font-bold text-sm">这是一张全新的空白大容量白卡 (${cap.free_kb || '--'} KB 可用)</div>
+          <div class="text-white font-bold text-sm">这是一张全新的空白大容量白卡 (${escapeHtml(cap.free_kb || '--')} KB 可用)</div>
           <div class="text-slate-400 text-xs max-w-md mx-auto leading-relaxed">
-            可直接按 <kbd class="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 font-mono text-[10px]">Ctrl+V</kbd> 粘贴运营商 eSIM 二维码截图，或切换到「写卡与回执」上传二维码并免读卡器写入 SIM ${res.slot}。
+            可直接按 <kbd class="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 font-mono text-[10px]">Ctrl+V</kbd> 粘贴运营商 eSIM 二维码截图，或切换到「写卡与回执」上传二维码并免读卡器写入 SIM ${Number(res.slot) || 2}。
           </div>
           <button type="button" onclick="switchEsimSubtab('install')" class="px-4 py-2 rounded-xl bg-gradient-to-r from-purple-600 to-cyan-500 hover:from-purple-500 hover:to-cyan-400 text-white font-bold text-xs transition">
             + 立即写入首个 eSIM 号码 →
@@ -4964,7 +5341,7 @@ function renderEsimOverview(res) {
           <div class="p-4 rounded-2xl border ${borderCls} flex flex-col justify-between gap-3 transition">
             <div class="space-y-1.5">
               <div class="flex flex-wrap items-center gap-2">
-                <span class="text-base">${reg.flag || '🌍'}</span>
+                <span class="text-base">${escapeHtml(reg.flag || '🌍')}</span>
                 <span class="font-bold text-white text-sm">${escapeHtml(title)}</span>
                 ${stateBadge}
                 <span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-slate-800/90 text-cyan-300 border border-slate-700">${escapeHtml(reg.name || '')}</span>
@@ -5044,6 +5421,7 @@ function renderEsimOverview(res) {
       nList.innerHTML = '<div class="text-slate-500 text-center py-2">当前芯片无积压通知回执</div>';
     } else {
       nList.innerHTML = notifs.map(n => {
+        const seqNum = Number.isInteger(Number(n.seq)) ? Number(n.seq) : 0;
         const tail = String(n.iccid_masked || '').slice(-4);
         const mp = profiles.find(px => px.iccid_masked === n.iccid_masked || (tail && px.iccid_masked && px.iccid_masked.endsWith(tail)));
         const nLabel = n.card_label || (mp && (mp.nickname || mp.provider)) || '';
@@ -5052,14 +5430,14 @@ function renderEsimOverview(res) {
         return `
         <div class="p-2.5 rounded-xl bg-slate-900/80 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div class="font-mono text-[11px]">
-            <span class="px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-300 border border-purple-500/30 mr-1.5">#${n.seq} ${escapeHtml(n.operation)}</span>
+            <span class="px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-300 border border-purple-500/30 mr-1.5">#${seqNum} ${escapeHtml(n.operation)}</span>
             ${idTag ? `<span class="text-emerald-300 font-semibold mr-1.5">${escapeHtml(idTag)}</span>` : ''}
             <span class="text-slate-500">ICCID …${escapeHtml(tail || n.iccid_masked || '')}</span>
             <span class="text-slate-500 ml-1">→ ${escapeHtml(n.address || '')}</span>
           </div>
           <div class="flex items-center gap-1.5 self-end sm:self-auto">
-            <button onclick="processEsimNotifications(${n.seq})" class="px-2 py-1 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 text-cyan-300 border border-cyan-500/30 text-[11px]">上报</button>
-            <button onclick="removeEsimNotifications(${n.seq})" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-rose-950 text-slate-400 hover:text-rose-300 border border-slate-700 text-[11px]">移除</button>
+            <button type="button" onclick="processEsimNotifications(${seqNum})" class="px-2 py-1 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 text-cyan-300 border border-cyan-500/30 text-[11px]">上报</button>
+            <button type="button" onclick="removeEsimNotifications(${seqNum})" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-rose-950 text-slate-400 hover:text-rose-300 border border-slate-700 text-[11px]">移除</button>
           </div>
         </div>
       `;
@@ -5106,30 +5484,46 @@ function renderEsimDownloadBanner(dl) {
   }
 }
 
-function startEsimDownloadPolling() {
-  if (esimDlPollTimer) return;
+function _releaseEsimDownloadBtn() {
   const btn = document.getElementById('btn-esim-download');
-  if (btn) { btn.disabled = true; btn.innerText = '⏳ 正在向芯片分片写卡中，请勿拔卡...'; }
-  esimDlPollTimer = setInterval(async () => {
+  if (btn) {
+    delete btn.dataset.keepBusy;
+    btn.disabled = false;
+    btn.classList.remove('opacity-60', 'cursor-not-allowed');
+    btn.innerText = '⚡ 免读卡器立即下载并写入白卡';
+  }
+}
+
+function startEsimDownloadPolling() {
+  const btn = document.getElementById('btn-esim-download');
+  if (btn) {
+    btn.dataset.keepBusy = '1';
+    btn.disabled = true;
+    btn.innerText = '⏳ 正在向芯片分片写卡中，请勿拔卡...';
+  }
+  startManagedPoll('euicc_download', async () => {
     const res = await apiCall('euicc.download_status');
-    if (res && res.ok && res.download) {
-      const dl = res.download;
-      renderEsimDownloadBanner(dl);
-      if (!dl.running) {
-        clearInterval(esimDlPollTimer);
-        esimDlPollTimer = null;
-        if (btn) { btn.disabled = false; btn.innerText = '⚡ 免读卡器立即下载并写入白卡'; }
-        if (dl.ok) {
-          showToast(dl.msg || 'eSIM 写入成功！');
-          clearEsimForm();
-        } else {
-          showToast('写卡失败: ' + (dl.error || dl.msg || ''), false);
-        }
-        loadEsimOverview(true);
-        loadSimOverview(false);
+    if (!res || !res.ok || !res.download) return { error: true };
+    const dl = res.download;
+    renderEsimDownloadBanner(dl);
+    if (!dl.running) {
+      _releaseEsimDownloadBtn();
+      if (dl.ok) {
+        showToast(dl.msg || 'eSIM 写入成功！');
+        clearEsimForm();
+      } else {
+        showToast('写卡失败: ' + (dl.error || dl.msg || ''), false);
       }
+      loadEsimOverview(true);
+      loadSimOverview(false);
+      return { stop: true };
     }
-  }, 1500);
+    return { stop: false };
+  }, 1500, {
+    maxErrors: 15,
+    errorToast: 'eSIM 写卡进度轮询连续失败，请点击刷新检查卡片写入结果',
+    onMaxErrors: _releaseEsimDownloadBtn
+  });
 }
 
 async function submitEsimDownload() {
@@ -5146,50 +5540,55 @@ async function submitEsimDownload() {
   if (!activation_code && !smdp) {
     return showToast('请先上传/粘贴 eSIM 二维码图片，或输入 LPA 激活码 / SM-DP+ 地址', false);
   }
-  showToast(`正在校验激活码并启动 SIM ${slot} 在线写卡任务...`);
-  const res = await apiCall('euicc.download', {
-    slot,
-    activation_code,
-    smdp,
-    matching_id,
-    confirmation_code,
-    nickname,
-    auto_enable,
-    auto_notify,
-    attach_imei
-  });
-  if (res && res.ok) {
-    if (res.download) renderEsimDownloadBanner(res.download);
-    startEsimDownloadPolling();
-  } else {
-    showToast((res && res.error) || '启动写卡失败', false);
-  }
+  return withBusy('btn-esim-download', async () => {
+    showToast(`正在校验激活码并启动 SIM ${slot} 在线写卡任务...`);
+    const res = await apiCall('euicc.download', {
+      slot,
+      activation_code,
+      smdp,
+      matching_id,
+      confirmation_code,
+      nickname,
+      auto_enable,
+      auto_notify,
+      attach_imei
+    }, { timeout: 130000 });
+    if (res && res.ok) {
+      if (res.download) renderEsimDownloadBanner(res.download);
+      startEsimDownloadPolling();
+    } else {
+      _releaseEsimDownloadBtn();
+      showToast((res && res.error) || '启动写卡失败', false);
+    }
+  }, '⏳ 启动写卡...', 'euicc.download');
 }
 
 async function toggleEsimProfile(iccid, isdp_aid, action) {
-  const slot = getSelectedEsimSlot();
-  const auto_notify = document.getElementById('esim-auto-notify') ? document.getElementById('esim-auto-notify').checked : true;
-  showToast(action === 'enable' ? '正在切换启用该 eSIM 号码（主卡不断流）...' : '正在停用该 eSIM 号码...');
-  const res = await apiCall(action === 'enable' ? 'euicc.enable' : 'euicc.disable', {
-    slot,
-    iccid,
-    isdp_aid,
-    auto_notify
-  });
-  if (res && res.ok) {
-    const baseMsg = res.msg || '号码状态切换成功';
-    showToast(res.vowifi_auto_started ? `${baseMsg}（已按卡策略自动拉起 VoWiFi）` : baseMsg);
-    if (res.vowifi_auto_started) loadVowifiStatus(false, true);
-    if (res.overview && res.overview.ok) {
-      esimOverviewCache = res.overview;
-      renderEsimOverview(res.overview);
+  return withBusy(null, async () => {
+    const slot = getSelectedEsimSlot();
+    const auto_notify = document.getElementById('esim-auto-notify') ? document.getElementById('esim-auto-notify').checked : true;
+    showToast(action === 'enable' ? '正在切换启用该 eSIM 号码（主卡不断流）...' : '正在停用该 eSIM 号码...');
+    const res = await apiCall(action === 'enable' ? 'euicc.enable' : 'euicc.disable', {
+      slot,
+      iccid,
+      isdp_aid,
+      auto_notify
+    }, { timeout: 90000 });
+    if (res && res.ok) {
+      const baseMsg = res.msg || '号码状态切换成功';
+      showToast(res.vowifi_auto_started ? `${baseMsg}（已按卡策略自动拉起 VoWiFi）` : baseMsg);
+      if (res.vowifi_auto_started) loadVowifiStatus(false, true);
+      if (res.overview && res.overview.ok) {
+        esimOverviewCache = res.overview;
+        renderEsimOverview(res.overview);
+      } else {
+        loadEsimOverview(true);
+      }
+      loadSimOverview(false);
     } else {
-      loadEsimOverview(true);
+      showToast('操作失败: ' + ((res && res.error) || ''), false);
     }
-    loadSimOverview(false);
-  } else {
-    showToast('操作失败: ' + ((res && res.error) || ''), false);
-  }
+  }, action === 'enable' ? '启用中...' : '停用中...', 'euicc.toggle');
 }
 
 async function promptEsimNickname(iccid, curNick) {
@@ -5242,20 +5641,22 @@ async function confirmDeleteEsimProfile(iccid, isdp_aid, title, isEnabled) {
     (isEnabled ? '（该号码当前处于启用态，系统将先自动停用再删除）\n' : '') +
     '注意：部分一次性海外二维码删除后需在运营商后台重新申请补发！';
   if (!confirm(warn)) return;
-  showToast('正在从芯片安全删除号码并向运营商同步释放回执...');
-  const res = await apiCall('euicc.delete', { slot, iccid, isdp_aid, auto_notify: true });
-  if (res && res.ok) {
-    showToast(res.msg || '已永久删除该 eSIM 号码');
-    if (res.overview && res.overview.ok) {
-      esimOverviewCache = res.overview;
-      renderEsimOverview(res.overview);
+  return withBusy(null, async () => {
+    showToast('正在从芯片安全删除号码并向运营商同步释放回执...');
+    const res = await apiCall('euicc.delete', { slot, iccid, isdp_aid, auto_notify: true }, { timeout: 90000 });
+    if (res && res.ok) {
+      showToast(res.msg || '已永久删除该 eSIM 号码');
+      if (res.overview && res.overview.ok) {
+        esimOverviewCache = res.overview;
+        renderEsimOverview(res.overview);
+      } else {
+        loadEsimOverview(true);
+      }
+      loadSimOverview(false);
     } else {
-      loadEsimOverview(true);
+      showToast('删除失败: ' + ((res && res.error) || ''), false);
     }
-    loadSimOverview(false);
-  } else {
-    showToast('删除失败: ' + ((res && res.error) || ''), false);
-  }
+  }, '删除中...', 'euicc.delete');
 }
 
 async function processEsimNotifications(seq = 'all') {
@@ -5282,7 +5683,6 @@ async function removeEsimNotifications(seq = 'all') {
   }
 }
 
-setInterval(renderTrafficChart, 1000);
 window.addEventListener('resize', () => requestAnimationFrame(renderTrafficChart));
 
 // =========================================================================
@@ -5290,9 +5690,6 @@ window.addEventListener('resize', () => requestAnimationFrame(renderTrafficChart
 // =========================================================================
 let vowifiPresetsCache = [];
 let vowifiConfigLoaded = false;
-let vowifiStatusTimer = null;
-let vowifiInboxTimer = null;
-let vowifiProbeTimer = null;
 let vowifiCurrentSubtab = 'euicc';
 let vowifiPoliciesCache = {};
 let vowifiKeepaliveMap = {};
@@ -5376,14 +5773,8 @@ async function openCardInbox(cardKeyOrName) {
 }
 
 function stopVowifiPolling() {
-  if (vowifiStatusTimer) {
-    clearInterval(vowifiStatusTimer);
-    vowifiStatusTimer = null;
-  }
-  if (vowifiInboxTimer) {
-    clearInterval(vowifiInboxTimer);
-    vowifiInboxTimer = null;
-  }
+  stopManagedPoll('vowifi_status');
+  stopManagedPoll('vowifi_inbox');
 }
 
 function isVowifiVisible() {
@@ -5401,35 +5792,23 @@ function isVowifiInboxVisible() {
 function syncVowifiPolling(stateStr) {
   const activeStates = new Set(['starting', 'waiting_sim', 'suspended_sim_active', 'entitlement_check', 'probing', 'ike_connecting', 'ims_registering', 'registered', 'backoff_wait']);
   if (isVowifiVisible() && activeStates.has(stateStr)) {
-    if (!vowifiStatusTimer) {
-      vowifiStatusTimer = setInterval(() => {
-        if (!isVowifiVisible()) {
-          clearInterval(vowifiStatusTimer);
-          vowifiStatusTimer = null;
-          return;
-        }
-        loadVowifiStatus(false, true);
-      }, 4000);
-    }
-  } else if (vowifiStatusTimer) {
-    clearInterval(vowifiStatusTimer);
-    vowifiStatusTimer = null;
+    startManagedPoll('vowifi_status', async () => {
+      if (!isVowifiVisible()) return { stop: true };
+      await loadVowifiStatus(false, true);
+      return { stop: false };
+    }, 4000, { maxErrors: 12 });
+  } else {
+    stopManagedPoll('vowifi_status');
   }
 
   if (isVowifiInboxVisible() && stateStr === 'registered') {
-    if (!vowifiInboxTimer) {
-      vowifiInboxTimer = setInterval(() => {
-        if (!isVowifiInboxVisible()) {
-          clearInterval(vowifiInboxTimer);
-          vowifiInboxTimer = null;
-          return;
-        }
-        loadVowifiMessages(false);
-      }, 6000);
-    }
-  } else if (vowifiInboxTimer) {
-    clearInterval(vowifiInboxTimer);
-    vowifiInboxTimer = null;
+    startManagedPoll('vowifi_inbox', async () => {
+      if (!isVowifiInboxVisible()) return { stop: true };
+      await loadVowifiMessages(false);
+      return { stop: false };
+    }, 6000, { maxErrors: 12 });
+  } else {
+    stopManagedPoll('vowifi_inbox');
   }
 }
 
@@ -5800,19 +6179,21 @@ async function saveVowifiConfig() {
 }
 
 async function controlVowifiService(action) {
-  const actMap = { start: '启动隧道', stop: '停止隧道', restart: '重启隧道', reregister: '重连注册' };
-  showToast(`正在${actMap[action] || action}...`);
-  if (action === 'start') {
-    await apiCall('vowifi.config_set', collectVowifiFormPayload());
-  }
-  const res = await apiCall(`vowifi.${action}`, {});
-  if (res && res.ok) {
-    showToast(res.msg || '操作成功');
-    if (res.status) renderVowifiStatus(res, false, true);
-    else loadVowifiStatus(false, true);
-  } else {
-    showToast('操作失败: ' + ((res && res.error) || ''), false);
-  }
+  return withBusy(null, async () => {
+    const actMap = { start: '启动隧道', stop: '停止隧道', restart: '重启隧道', reregister: '重连注册' };
+    showToast(`正在${actMap[action] || action}...`);
+    if (action === 'start') {
+      await apiCall('vowifi.config_set', collectVowifiFormPayload());
+    }
+    const res = await apiCall(`vowifi.${action}`, {});
+    if (res && res.ok) {
+      showToast(res.msg || '操作成功');
+      if (res.status) renderVowifiStatus(res, false, true);
+      else loadVowifiStatus(false, true);
+    } else {
+      showToast('操作失败: ' + ((res && res.error) || ''), false);
+    }
+  }, '', 'vowifi.service');
 }
 
 function renderVowifiEntitlementResult(ent) {
@@ -5838,17 +6219,19 @@ async function sendVowifiUssd(action) {
     showToast('请先输入 USSI 指令或回复内容', false);
     return;
   }
-  showToast('正在执行 USSI 交互...');
-  const res = await apiCall('vowifi.ussd', { action, code });
-  if (outEl) {
-    outEl.classList.remove('hidden');
-    if (res && res.ok) {
-      outEl.textContent = `${res.message || '完成'}\n[状态: ${res.closed ? '会话已结束' : '等待继续回复'}${res.error_code ? ` · code=${res.error_code}` : ''}]`;
-    } else {
-      outEl.textContent = `错误: ${(res && res.error) || 'USSI 执行失败'}`;
+  return withBusy(null, async () => {
+    showToast('正在执行 USSI 交互...');
+    const res = await apiCall('vowifi.ussd', { action, code }, { timeout: 65000 });
+    if (outEl) {
+      outEl.classList.remove('hidden');
+      if (res && res.ok) {
+        outEl.textContent = `${res.message || '完成'}\n[状态: ${res.closed ? '会话已结束' : '等待继续回复'}${res.error_code ? ` · code=${res.error_code}` : ''}]`;
+      } else {
+        outEl.textContent = `错误: ${(res && res.error) || 'USSI 执行失败'}`;
+      }
     }
-  }
-  showToast((res && res.ok) ? 'USSI 响应已返回' : ((res && res.error) || 'USSI 执行失败'), Boolean(res && res.ok));
+    showToast((res && res.ok) ? 'USSI 响应已返回' : ((res && res.error) || 'USSI 执行失败'), Boolean(res && res.ok));
+  }, '执行中...', 'vowifi.ussd');
 }
 
 async function checkVowifiEntitlement() {
@@ -5879,9 +6262,11 @@ async function controlVowifiCall(action) {
     showToast('请先输入 DTMF 按键', false);
     return;
   }
-  const res = await apiCall('vowifi.call', { action, to: to.trim(), digits: digits.trim() });
-  showToast((res && res.ok) ? (res.msg || '通话指令已执行') : ((res && res.error) || '通话指令失败'), Boolean(res && res.ok));
-  loadVowifiStatus(false, true);
+  return withBusy(null, async () => {
+    const res = await apiCall('vowifi.call', { action, to: to.trim(), digits: digits.trim() });
+    showToast((res && res.ok) ? (res.msg || '通话指令已执行') : ((res && res.error) || '通话指令失败'), Boolean(res && res.ok));
+    loadVowifiStatus(false, true);
+  }, '', 'vowifi.call');
 }
 
 async function runVowifiSimCheck() {
@@ -5917,44 +6302,52 @@ async function runVowifiSimCheck() {
 }
 
 async function runVowifiProbe() {
-  const epdgHost = (document.getElementById('vowifi-epdg-host') || {}).value || '';
-  const preset = (document.getElementById('vowifi-preset-select') || {}).value || 'vodafone_nl';
-  const dhGroup = parseInt((document.getElementById('vowifi-dh-group') || {}).value || '14', 10) || 14;
-  const port = parseInt((document.getElementById('vowifi-epdg-port') || {}).value || '500', 10) || 500;
-  const ipFamily = (document.getElementById('vowifi-ip-family') || {}).value || 'ipv4';
-  const box = document.getElementById('vowifi-probe-box');
-  if (box) {
-    box.classList.remove('hidden');
-    box.innerHTML = '<div class="p-3 rounded-xl bg-slate-900/80 border border-purple-500/30 text-purple-200">📡 正在向 ePDG 发送 IKE_SA_INIT 探活矩阵（default / direct / socks5 × 500/4500）...</div>';
-  }
-  const socksHost = (document.getElementById('vowifi-socks5-host') || {}).value || '';
-  if (socksHost.trim()) {
-    await apiCall('vowifi.config_set', collectVowifiFormPayload());
-  }
-  const res = await apiCall('vowifi.probe', {
-    preset,
-    host: epdgHost.trim(),
-    ports: port === 4500 ? [4500] : [port, 4500],
-    dh_group: dhGroup,
-    ip_family: ipFamily,
-    timeout: 2.5,
-  });
-  if (!res || !res.ok) {
-    if (box) box.innerHTML = `<div class="p-3 rounded-xl bg-rose-950/50 border border-rose-500/30 text-rose-300">探活启动失败: ${escapeHtml((res && res.error) || '')}</div>`;
-    return;
-  }
-  if (vowifiProbeTimer) clearInterval(vowifiProbeTimer);
-  vowifiProbeTimer = setInterval(pollVowifiProbe, 900);
+  return withBusy(null, async () => {
+    const epdgHost = (document.getElementById('vowifi-epdg-host') || {}).value || '';
+    const preset = (document.getElementById('vowifi-preset-select') || {}).value || 'vodafone_nl';
+    const dhGroup = parseInt((document.getElementById('vowifi-dh-group') || {}).value || '14', 10) || 14;
+    const port = parseInt((document.getElementById('vowifi-epdg-port') || {}).value || '500', 10) || 500;
+    const ipFamily = (document.getElementById('vowifi-ip-family') || {}).value || 'ipv4';
+    const box = document.getElementById('vowifi-probe-box');
+    if (box) {
+      box.classList.remove('hidden');
+      box.innerHTML = '<div class="p-3 rounded-xl bg-slate-900/80 border border-purple-500/30 text-purple-200">📡 正在向 ePDG 发送 IKE_SA_INIT 探活矩阵（default / direct / socks5 × 500/4500）...</div>';
+    }
+    const socksHost = (document.getElementById('vowifi-socks5-host') || {}).value || '';
+    if (socksHost.trim()) {
+      await apiCall('vowifi.config_set', collectVowifiFormPayload());
+    }
+    const res = await apiCall('vowifi.probe', {
+      preset,
+      host: epdgHost.trim(),
+      ports: port === 4500 ? [4500] : [port, 4500],
+      dh_group: dhGroup,
+      ip_family: ipFamily,
+      timeout: 2.5,
+    }, { timeout: 115000 });
+    if (!res || !res.ok) {
+      if (box) box.innerHTML = `<div class="p-3 rounded-xl bg-rose-950/50 border border-rose-500/30 text-rose-300">探活启动失败: ${escapeHtml((res && res.error) || '')}</div>`;
+      return;
+    }
+    stopManagedPoll('vowifi_probe');
+    startManagedPoll('vowifi_probe', pollVowifiProbe, 900, {
+      maxErrors: 12,
+      errorToast: 'ePDG 探活状态轮询连续失败，已停止自动刷新',
+      onMaxErrors: () => {
+        if (box) box.innerHTML = '<div class="p-3 rounded-xl bg-rose-950/50 border border-rose-500/30 text-rose-300">探活状态查询超时，请稍后重新执行探活</div>';
+      }
+    });
+  }, '探活中...', 'vowifi.probe');
 }
 
 async function pollVowifiProbe() {
   const res = await apiCall('vowifi.probe_status', {});
-  if (!res || !res.ok || !res.probe) return;
+  if (!res || !res.ok || !res.probe) return { error: true };
   renderVowifiProbeState(res.probe);
-  if (!res.probe.running && vowifiProbeTimer) {
-    clearInterval(vowifiProbeTimer);
-    vowifiProbeTimer = null;
+  if (!res.probe.running) {
+    return { stop: true };
   }
+  return { stop: false };
 }
 
 function renderVowifiProbeState(probe) {
@@ -6009,15 +6402,17 @@ async function sendVowifiSms() {
     showToast('请填写收件号码和短信内容', false);
     return;
   }
-  showToast('正在通过 VoWiFi IMS 发送短信...');
-  const res = await apiCall('vowifi.send_sms', { to, text });
-  if (res && res.ok) {
-    showToast(res.msg || '短信已发送');
-    if (txtEl) txtEl.value = '';
-    loadVowifiMessages();
-  } else {
-    showToast('发送失败: ' + ((res && res.error) || ''), false);
-  }
+  return withBusy(null, async () => {
+    showToast('正在通过 VoWiFi IMS 发送短信...');
+    const res = await apiCall('vowifi.send_sms', { to, text });
+    if (res && res.ok) {
+      showToast(res.msg || '短信已发送');
+      if (txtEl) txtEl.value = '';
+      loadVowifiMessages();
+    } else {
+      showToast('发送失败: ' + ((res && res.error) || ''), false);
+    }
+  }, '发送中...', 'vowifi.send_sms');
 }
 
 function setVowifiInboxView(mode) {
@@ -6070,10 +6465,14 @@ function _deliveryPillHtml(m) {
   return '<span class="px-1.5 py-0.5 rounded text-[10px] bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">已接收</span>';
 }
 
+let _vowifiInboxReqSeq = 0;
+
 async function loadVowifiMessages(forceCellular = false) {
+  const reqSeq = ++_vowifiInboxReqSeq;
   const filters = _getVowifiInboxFilters();
   filters.force_cellular = !!forceCellular;
   const res = await apiCall('vowifi.inbox', filters);
+  if (reqSeq !== _vowifiInboxReqSeq) return;
   if (!res || !res.ok) return;
   vowifiInboxData = res;
   renderVowifiInbox();

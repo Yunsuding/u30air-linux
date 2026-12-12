@@ -6,6 +6,7 @@ HMAC-SHA256 webhook signing, and persistent deduplicated exponential-backoff
 retry queue. Pure Python stdlib, zero apt deps.
 """
 
+import contextlib
 from email.message import EmailMessage
 import hashlib
 import hmac
@@ -14,9 +15,15 @@ import os
 import re
 import smtplib
 import ssl
+import tempfile
 import threading
 import time
 import urllib.request
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 
 DEFAULT_RETRY_FILE = os.environ.get("MU300_PUSH_RETRY", "/run/mu300/comm-push-retry.json")
 BACKOFF_STEPS = (30, 120, 300, 900)
@@ -25,18 +32,28 @@ DEDUP_WINDOW_SEC = 90.0
 
 
 def _atomic_write_json(path: str, obj, mode: int = 0o600):
-    parent = os.path.dirname(path)
+    abs_path = os.path.abspath(path)
+    parent = os.path.dirname(abs_path)
     if parent:
         os.makedirs(parent, exist_ok=True)
-    tmp = f"{path}.tmp.{os.getpid()}"
-    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-        json.dump(obj, f, ensure_ascii=False, indent=2)
-        f.write("\n")
+    fd, tmp = tempfile.mkstemp(prefix=f".{os.path.basename(abs_path)}.", suffix=".tmp", dir=parent or None)
     try:
-        os.chmod(tmp, mode)
-    except OSError:
-        pass
-    os.replace(tmp, path)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(obj, f, ensure_ascii=False, indent=2)
+            f.write("\n")
+            f.flush()
+        try:
+            os.chmod(tmp, mode)
+        except OSError:
+            pass
+        os.replace(tmp, abs_path)
+    except Exception:
+        try:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def parse_keyword_blocklist(raw) -> list:
@@ -64,9 +81,64 @@ def is_blocked_by_keywords(title: str, body: str, raw_blocklist) -> str:
     return ""
 
 
-def sign_webhook_hmac(secret: str, raw_body: bytes) -> str:
-    digest = hmac.new(str(secret or "").encode("utf-8"), bytes(raw_body or b""), hashlib.sha256).hexdigest()
+def sign_webhook_hmac(secret: str, raw_body: bytes, timestamp=None) -> str:
+    body_b = bytes(raw_body or b"")
+    if timestamp is not None:
+        ts_prefix = f"{int(timestamp)}.".encode("utf-8")
+        msg = ts_prefix + body_b
+    else:
+        msg = body_b
+    digest = hmac.new(str(secret or "").encode("utf-8"), msg, hashlib.sha256).hexdigest()
     return f"sha256={digest}"
+
+
+def build_webhook_headers(secret: str, raw_body: bytes, timestamp: int = None) -> dict:
+    ts_val = int(time.time() if timestamp is None else timestamp)
+    hdrs = {"X-Webhook-Timestamp": str(ts_val)}
+    sec = str(secret or "").strip()
+    if sec:
+        legacy_sig = sign_webhook_hmac(sec, raw_body)
+        v2_sig = sign_webhook_hmac(sec, raw_body, timestamp=ts_val)
+        hdrs["X-Webhook-Signature"] = legacy_sig
+        hdrs["X-Webhook-Signature-256"] = legacy_sig
+        hdrs["X-Webhook-Signature-V2"] = v2_sig
+    return hdrs
+
+
+def send_webhook(
+    url: str,
+    payload_or_bytes,
+    secret: str = "",
+    timeout: float = 8.0,
+    timestamp: int = None,
+    extra_headers: dict = None,
+) -> tuple:
+    target = str(url or "").strip()
+    if not target:
+        return False, "未配置 Webhook URL"
+    ts_val = int(time.time() if timestamp is None else timestamp)
+    if isinstance(payload_or_bytes, (bytes, bytearray)):
+        raw_body = bytes(payload_or_bytes)
+    else:
+        raw_body = json.dumps(payload_or_bytes, ensure_ascii=False).encode("utf-8")
+    hdrs = {
+        "Content-Type": "application/json; charset=utf-8",
+        "User-Agent": "U30Air-WebUI/1.0",
+        **build_webhook_headers(secret, raw_body, timestamp=ts_val),
+    }
+    if extra_headers:
+        hdrs.update(extra_headers)
+    req = urllib.request.Request(target, data=raw_body, headers=hdrs, method="POST")
+    ctx = ssl.create_default_context()
+    try:
+        with urllib.request.urlopen(req, timeout=float(timeout or 8.0), context=ctx) as resp:
+            status = getattr(resp, "status", 200)
+            resp.read(2048)
+        if not (200 <= status < 300):
+            return False, f"HTTP {status}"
+        return True, f"HTTP {status}"
+    except Exception as exc:
+        return False, str(exc)[:80]
 
 
 def send_pushplus(token: str, title: str, body: str, otp_code: str = "", timeout: float = 8.0) -> tuple:
@@ -170,6 +242,34 @@ class PushReliabilityQueue:
         self._lock = threading.Lock()
         self._last_error = ""
 
+    @contextlib.contextmanager
+    def _locked_queue(self):
+        with self._lock:
+            if not self.path or fcntl is None:
+                yield
+                return
+            abs_p = os.path.abspath(self.path)
+            parent = os.path.dirname(abs_p)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            lock_path = f"{abs_p}.lock"
+            fp = open(lock_path, "a+", encoding="utf-8")
+            try:
+                try:
+                    os.chmod(lock_path, 0o600)
+                except OSError:
+                    pass
+                fcntl.flock(fp.fileno(), fcntl.LOCK_EX)
+                try:
+                    yield
+                finally:
+                    try:
+                        fcntl.flock(fp.fileno(), fcntl.LOCK_UN)
+                    except OSError:
+                        pass
+            finally:
+                fp.close()
+
     def _load(self) -> dict:
         if self.path and os.path.exists(self.path):
             try:
@@ -196,7 +296,7 @@ class PushReliabilityQueue:
         fp = str(fingerprint or "")
         if not fp or self.dedup_window <= 0:
             return False
-        with self._lock:
+        with self._locked_queue():
             state = self._load()
             seen = {k: float(v) for k, v in state["seen"].items() if ts - float(v) < self.dedup_window}
             is_dup = fp in seen
@@ -208,7 +308,7 @@ class PushReliabilityQueue:
 
     def enqueue(self, category: str, title: str, body: str, otp_code: str = "", meta: dict = None, error: str = "", now: float = None) -> str:
         ts = float(time.time() if now is None else now)
-        with self._lock:
+        with self._locked_queue():
             state = self._load()
             item_id = f"rq-{int(ts * 1000)}-{len(state['items'])}"
             entry = {
@@ -236,7 +336,7 @@ class PushReliabilityQueue:
 
     def due_items(self, now: float = None, include_future: bool = False) -> list:
         ts = float(time.time() if now is None else now)
-        with self._lock:
+        with self._locked_queue():
             state = self._load()
             if include_future:
                 return [dict(it) for it in state["items"] if isinstance(it, dict)]
@@ -244,7 +344,7 @@ class PushReliabilityQueue:
 
     def mark_result(self, item_id: str, ok: bool, error: str = "", now: float = None):
         ts = float(time.time() if now is None else now)
-        with self._lock:
+        with self._locked_queue():
             state = self._load()
             new_items = []
             for it in state["items"]:
@@ -271,7 +371,7 @@ class PushReliabilityQueue:
             self._save(state)
 
     def stats(self) -> dict:
-        with self._lock:
+        with self._locked_queue():
             state = self._load()
             items = state["items"]
             last_err = state.get("last_error") or (items[-1].get("last_error") if items else self._last_error)

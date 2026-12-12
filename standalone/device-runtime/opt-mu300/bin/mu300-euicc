@@ -11,9 +11,13 @@ refreshFlag fallback.
 """
 
 import argparse
+import errno
 import json
 import os
+import queue
 import re
+import select
+import signal
 import subprocess
 import sys
 import threading
@@ -33,6 +37,10 @@ LPAC_BIN_CANDIDATES = (
 META_FILE = os.environ.get("MU300_EUICC_META", "/etc/mu300/euicc-meta.json")
 SIM_CARDS_FILE = os.environ.get("MU300_SIM_CARDS", "/etc/mu300/sim-cards.json")
 EUICC_LOCK_FILE = "/run/mu300/euicc.lock"
+SIM_SWITCHING_FILE = "/run/mu300/sim-switching"
+SIM_SEQUENCE_FILE = "/run/mu300/sim-sequence"
+SIM_CONTROL_LOCK_FILE = "/run/mu300/sim-control.lock"
+MAX_LPAC_STDERR_BYTES = 65536
 
 STAGE_TRANSLATIONS = {
     "es10x_init": "正在通过独立 AT 通道握手 eUICC 安全芯片...",
@@ -238,16 +246,73 @@ def estimate_chip_capacity(free_bytes, installed_count, max_seen_bytes=0):
     }
 
 
+def _pid_is_alive(pid_str):
+    try:
+        pid = int(str(pid_str).strip())
+        if pid <= 0:
+            return False
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except ValueError:
+        return False
+    except OSError as e:
+        return e.errno != errno.ESRCH
+
+
 def _pid_alive_with_token(pid_str, token):
     try:
         pid = int(str(pid_str).strip())
-        if pid <= 0 or not os.path.isdir(f"/proc/{pid}"):
+        if pid <= 0 or not _pid_is_alive(pid) or not os.path.isdir(f"/proc/{pid}"):
             return False
         with open(f"/proc/{pid}/cmdline", "rb") as f:
-            cmd = f.read().replace(b"\x00", b" ").decode("utf-8", errors="ignore")
-        return token in cmd
+            parts = [p.decode("utf-8", errors="ignore") for p in f.read().split(b"\x00") if p]
+        return any(os.path.basename(arg) == token for arg in parts)
     except Exception:
         return False
+
+
+def _is_sim_control_locked(lock_path=None):
+    lp = lock_path or SIM_CONTROL_LOCK_FILE
+    if fcntl is None or not os.path.exists(lp):
+        return False
+    fd = None
+    try:
+        try:
+            fd = os.open(lp, os.O_RDWR)
+        except PermissionError:
+            fd = os.open(lp, os.O_RDONLY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        except OSError as e:
+            if e.errno in (errno.EACCES, errno.EAGAIN, getattr(errno, "EWOULDBLOCK", errno.EAGAIN)):
+                return True
+            return False
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        except OSError:
+            pass
+        return False
+    except OSError:
+        return False
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def _check_sim_switch_busy():
+    if os.path.exists(SIM_SWITCHING_FILE):
+        raise RuntimeError("当前正在执行双卡网络切换，请等待切卡完成后再操作 eSIM")
+    if os.path.exists(SIM_SEQUENCE_FILE) and _is_sim_control_locked():
+        raise RuntimeError("当前正在执行双卡网络切换 (sim-sequence)，请等待切卡完成后再操作 eSIM")
 
 
 def get_active_sim_slot_num():
@@ -280,8 +345,7 @@ class Mu300AtFifoBridge:
         self.progress_cb = progress_cb
 
     def _ensure_broker_ready(self):
-        if os.path.exists("/run/mu300/sim-switching"):
-            raise RuntimeError("当前正在执行双卡网络切换，请等待切卡完成后再操作 eSIM")
+        _check_sim_switch_busy()
         if not os.path.exists(self.cmd_fifo) and self.slot == 2:
             prep = "/opt/mu300/bin/mu300-sim-boot-prep"
             if os.path.exists(prep):
@@ -290,12 +354,14 @@ class Mu300AtFifoBridge:
             raise RuntimeError(f"SIM {self.slot} 独立 AT 守护通道 ({self.cmd_fifo}) 未就绪")
 
     def acquire_at_lock(self, wait_sec=35):
+        _check_sim_switch_busy()
         if self.lock_acquired:
             self._refresh_lock_lease(120)
             return
         self._ensure_broker_ready()
         deadline = time.time() + wait_sec
         while True:
+            _check_sim_switch_busy()
             try:
                 os.mkdir(self.lock_dir, 0o700)
                 self.lock_acquired = True
@@ -310,12 +376,16 @@ class Mu300AtFifoBridge:
                 except OSError:
                     pass
                 if owner_pid:
-                    try:
-                        os.kill(int(owner_pid), 0)
-                        alive = True
-                    except Exception:
-                        alive = False
-                    if not alive or _pid_alive_with_token(owner_pid, "mu300-atd"):
+                    alive = _pid_is_alive(owner_pid)
+                    # Modern mu300-atd owns $DIR/owner and never takes $DIR/lock; only clear a live mu300-atd
+                    # lock if this is an unsplit legacy directory without $DIR/owner or a client lease.
+                    legacy_atd_lock = (
+                        alive
+                        and not os.path.exists(os.path.join(self.at_dir, "owner"))
+                        and not os.path.exists(until_file)
+                        and _pid_alive_with_token(owner_pid, "mu300-atd")
+                    )
+                    if not alive or legacy_atd_lock:
                         self._force_remove_lock_dir()
                         continue
                     try:
@@ -326,6 +396,13 @@ class Mu300AtFifoBridge:
                             self._force_remove_lock_dir()
                             continue
                     except Exception:
+                        pass
+                else:
+                    try:
+                        if time.time() - os.stat(self.lock_dir).st_mtime > 15:
+                            self._force_remove_lock_dir()
+                            continue
+                    except OSError:
                         pass
                 if time.time() >= deadline:
                     raise RuntimeError(f"SIM {self.slot} AT 串口通道正忙，请稍后重试")
@@ -368,6 +445,7 @@ class Mu300AtFifoBridge:
     def send_at(self, cmd, timeout_sec=10):
         if any(c in cmd for c in ("\r", "\n", "\x00")):
             raise ValueError("Invalid control char in AT command")
+        _check_sim_switch_busy()
         t_int = max(1, min(90, int(timeout_sec)))
         self._refresh_lock_lease(t_int + 60)
         for p in (self.answer_path, self.answer_path + ".part"):
@@ -546,8 +624,17 @@ class Mu300PtyAtSession:
         buf = b""
         opened_any = False
         while not self.stop_evt.is_set():
+            mfd = self.master_fd
+            if mfd is None:
+                break
             try:
-                chunk = os.read(self.master_fd, 4096)
+                if os.name != "nt":
+                    rlist, _, _ = select.select([mfd], [], [], 0.2)
+                    if not rlist:
+                        continue
+                    if self.stop_evt.is_set():
+                        break
+                chunk = os.read(mfd, 4096)
                 if not chunk:
                     break
                 buf += chunk
@@ -565,18 +652,18 @@ class Mu300PtyAtSession:
                         continue
                     u = line.upper()
                     if u in ("AT+CCHO=?", "AT+CCHC=?", "AT+CGLA=?"):
-                        self._pty_write_all(self.master_fd, b"OK\r\n")
+                        self._pty_write_all(mfd, b"OK\r\n")
                     elif u.startswith("AT+CCHC=") and not opened_any:
-                        self._pty_write_all(self.master_fd, b"OK\r\n")
+                        self._pty_write_all(mfd, b"OK\r\n")
                     elif u.startswith("AT+CCHO="):
                         aid = line.split("=", 1)[1].strip().strip('"')
                         ch = self.bridge.open_logic_channel(aid)
                         if ch > 0:
                             opened_any = True
-                            self._pty_write_all(self.master_fd, f"+CCHO: {ch}\r\nOK\r\n".encode("ascii"))
+                            self._pty_write_all(mfd, f"+CCHO: {ch}\r\nOK\r\n".encode("ascii"))
                         else:
                             self.last_apdu_error = f"无法打开 ISD-R 逻辑通道 (AID={aid[:16]}...)，该卡可能不是标准 eUICC 白卡"
-                            self._pty_write_all(self.master_fd, b"ERROR\r\n")
+                            self._pty_write_all(mfd, b"ERROR\r\n")
                     elif u.startswith("AT+CCHC="):
                         ch_s = line.split("=", 1)[1].strip()
                         try:
@@ -585,7 +672,7 @@ class Mu300PtyAtSession:
                             ch_i = 0
                         self.bridge.close_logic_channel(ch_i)
                         opened_any = bool(self.bridge.opened_channels)
-                        self._pty_write_all(self.master_fd, b"OK\r\n")
+                        self._pty_write_all(mfd, b"OK\r\n")
                     elif u.startswith("AT+CGLA="):
                         parts = line.split(",", 2)
                         if len(parts) == 3:
@@ -593,20 +680,20 @@ class Mu300PtyAtSession:
                             tx_hex = parts[2].strip().strip('"')
                             rx_hex = self.bridge.transmit_apdu(ch_i, tx_hex)
                             if rx_hex:
-                                self._pty_write_all(self.master_fd, f'+CGLA: {len(rx_hex)},"{rx_hex}"\r\nOK\r\n'.encode("ascii"))
+                                self._pty_write_all(mfd, f'+CGLA: {len(rx_hex)},"{rx_hex}"\r\nOK\r\n'.encode("ascii"))
                             else:
                                 self.last_apdu_error = "AT+CGLA 智能卡数据帧交换失败"
-                                self._pty_write_all(self.master_fd, b"ERROR\r\n")
+                                self._pty_write_all(mfd, b"ERROR\r\n")
                         else:
-                            self._pty_write_all(self.master_fd, b"ERROR\r\n")
+                            self._pty_write_all(mfd, b"ERROR\r\n")
                     else:
-                        self._pty_write_all(self.master_fd, b"OK\r\n")
+                        self._pty_write_all(mfd, b"OK\r\n")
             except OSError:
                 break
             except Exception as e:
                 self.last_apdu_error = str(e)
                 try:
-                    self._pty_write_all(self.master_fd, b"ERROR\r\n")
+                    self._pty_write_all(mfd, b"ERROR\r\n")
                 except OSError:
                     break
 
@@ -622,26 +709,83 @@ class Mu300PtyAtSession:
         env["LPAC_HTTP"] = "curl"
         env["LPAC_CUSTOM_ES10X_MSS"] = str(max(60, min(240, int(mss or 120))))
 
+        popen_kwargs = {
+            "stdin": subprocess.DEVNULL,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
+            "env": env,
+        }
+        if os.name != "nt":
+            popen_kwargs["start_new_session"] = True
+
         lpa_result = None
-        proc = subprocess.Popen(
-            [lpac_bin] + list(args),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            bufsize=1,
-            env=env,
-        )
-        try:
-            start_ts = time.time()
-            while True:
-                if time.time() - start_ts > timeout_sec:
+        proc = subprocess.Popen([lpac_bin] + list(args), **popen_kwargs)
+        out_q = queue.Queue()
+        stderr_buf = bytearray()
+
+        def _drain_stdout(pipe):
+            try:
+                while True:
+                    raw = pipe.readline()
+                    if not raw:
+                        break
+                    out_q.put(("line", raw))
+            except Exception:
+                pass
+            finally:
+                out_q.put(("eof", b""))
+
+        def _drain_stderr(pipe):
+            read_fn = getattr(pipe, "read1", pipe.read)
+            try:
+                while True:
+                    chunk = read_fn(4096)
+                    if not chunk:
+                        break
+                    rem = MAX_LPAC_STDERR_BYTES - len(stderr_buf)
+                    if rem > 0:
+                        stderr_buf.extend(chunk[:rem])
+            except Exception:
+                pass
+
+        t_out = threading.Thread(target=_drain_stdout, args=(proc.stdout,), daemon=True)
+        t_err = threading.Thread(target=_drain_stderr, args=(proc.stderr,), daemon=True)
+        t_out.start()
+        t_err.start()
+
+        def _kill_proc():
+            if proc.poll() is None:
+                if os.name != "nt":
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except OSError:
+                        pass
+                try:
                     proc.kill()
-                    return {"ok": 0, "error": f"eSIM 操作超时 ({timeout_sec}s)"}
-                line = proc.stdout.readline()
-                if not line:
+                except OSError:
+                    pass
+
+        try:
+            deadline = time.monotonic() + float(timeout_sec)
+            timed_out = False
+            stdout_eof = False
+            while not stdout_eof:
+                now = time.monotonic()
+                if now > deadline:
+                    timed_out = True
                     break
-                line = line.strip()
+                wait_slice = min(0.5, max(0.01, deadline - now))
+                try:
+                    kind, raw_line = out_q.get(timeout=wait_slice)
+                except queue.Empty:
+                    if time.monotonic() > deadline:
+                        timed_out = True
+                        break
+                    continue
+                if kind == "eof":
+                    stdout_eof = True
+                    break
+                line = raw_line.decode("utf-8", errors="replace").strip()
                 if not line:
                     continue
                 try:
@@ -658,13 +802,28 @@ class Mu300PtyAtSession:
                 elif mtype == "lpa":
                     lpa_result = payload
 
-            stderr_txt = ""
-            if proc.stderr:
+            if timed_out:
+                _kill_proc()
                 try:
-                    stderr_txt = proc.stderr.read().strip()
+                    proc.wait(timeout=2)
                 except Exception:
                     pass
-            proc.wait(timeout=5)
+                return {"ok": 0, "error": f"eSIM 操作超时 ({timeout_sec}s)"}
+
+            rem_wait = max(0.2, min(5.0, deadline - time.monotonic()))
+            try:
+                proc.wait(timeout=rem_wait)
+            except subprocess.TimeoutExpired:
+                _kill_proc()
+                try:
+                    proc.wait(timeout=2)
+                except Exception:
+                    pass
+                return {"ok": 0, "error": f"eSIM 操作超时 ({timeout_sec}s)"}
+
+            t_err.join(timeout=1.0)
+            t_out.join(timeout=1.0)
+            stderr_txt = bytes(stderr_buf).decode("utf-8", errors="replace").strip()
             delta_apdu = self.bridge.apdu_count - before_apdu
 
             if isinstance(lpa_result, dict):
@@ -688,22 +847,34 @@ class Mu300PtyAtSession:
                 "error": self.last_apdu_error or stderr_txt[:200] or f"lpac 异常退出 (rc={proc.returncode})",
             }
         finally:
-            if proc.poll() is None:
-                try:
-                    proc.kill()
-                except Exception:
-                    pass
+            _kill_proc()
+            for pipe in (proc.stdout, proc.stderr):
+                if pipe is not None:
+                    try:
+                        pipe.close()
+                    except Exception:
+                        pass
 
     def __exit__(self, exc_type, exc_val, exc_tb):
         self.stop_evt.set()
-        for fd in (self.slave_fd, self.master_fd):
-            if fd is not None:
-                try:
-                    os.close(fd)
-                except OSError:
-                    pass
-        self.slave_fd = None
-        self.master_fd = None
+        if self.slave_fd is not None:
+            try:
+                os.close(self.slave_fd)
+            except OSError:
+                pass
+            self.slave_fd = None
+        wt = self.worker_thread
+        self.worker_thread = None
+        if wt is not None and wt.is_alive() and threading.current_thread() is not wt:
+            wt.join(timeout=2.0)
+        if self.master_fd is not None:
+            try:
+                os.close(self.master_fd)
+            except OSError:
+                pass
+            self.master_fd = None
+        if wt is not None and wt.is_alive() and threading.current_thread() is not wt:
+            wt.join(timeout=0.2)
         self.bridge.close_all()
         if self.lock_fp is not None:
             try:

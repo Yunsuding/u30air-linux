@@ -14,6 +14,12 @@ import sys
 import json
 import time
 import gzip
+import hmac
+import ctypes
+import ctypes.util
+import builtins
+import collections
+import contextlib
 import hashlib
 import tempfile
 import secrets
@@ -37,6 +43,11 @@ try:
 except ImportError:
     fcntl = None
 
+try:
+    import pwd
+except ImportError:
+    pwd = None
+
 import warnings
 try:
     with warnings.catch_warnings():
@@ -46,6 +57,8 @@ try:
 except ImportError:
     spwd = None
     crypt = None
+
+_ORIG_OPEN = builtins.open
 
 PORT = 8080
 API_BIN = "/usr/local/bin/mu300-api"
@@ -84,21 +97,40 @@ def get_active_cellular_iface():
     """根据当前活动卡槽返回对应的数据承载网卡 (SIM1 -> sipa_eth0, SIM2 -> sipa_eth8)"""
     return "sipa_eth8" if get_active_sim_slot_idx() == 1 else "sipa_eth0"
 
+def _replace_file_retry(src, dst):
+    if os.name == "nt":
+        for attempt in range(8):
+            try:
+                os.replace(src, dst)
+                return
+            except PermissionError:
+                if attempt == 7:
+                    raise
+                time.sleep(0.005 * (attempt + 1))
+    os.replace(src, dst)
+
+
 def _atomic_write_text(filepath, content, mode=None):
     """原子写入配置文件，防止断电或多线程并发导致 JSON/YAML 半写损坏"""
-    parent = os.path.dirname(os.path.abspath(filepath)) or "."
+    abs_path = os.path.abspath(filepath)
+    parent = os.path.dirname(abs_path) or "."
     os.makedirs(parent, exist_ok=True)
+    eff_mode = mode
+    if eff_mode is None:
+        try:
+            eff_mode = os.stat(abs_path).st_mode & 0o777
+        except OSError:
+            eff_mode = 0o644
     fd, tmp_path = tempfile.mkstemp(prefix=".u30tmp-", dir=parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
             f.write(content)
             f.flush()
-        if mode is not None:
-            try:
-                os.chmod(tmp_path, mode)
-            except OSError:
-                pass
-        os.replace(tmp_path, filepath)
+        try:
+            os.chmod(tmp_path, eff_mode)
+        except OSError:
+            pass
+        _replace_file_retry(tmp_path, filepath)
     finally:
         if os.path.exists(tmp_path):
             try:
@@ -374,7 +406,7 @@ def fetch_public_ipv4():
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "curl/7.88.1"})
             with urllib.request.urlopen(req, timeout=2.0) as resp:
-                text = resp.read().decode("utf-8", errors="ignore")
+                text = resp.read(65536).decode("utf-8", errors="ignore")
                 m = re.search(r'\b(?:\d{1,3}\.){3}\d{1,3}\b', text)
                 if m:
                     candidate = m.group(0)
@@ -834,8 +866,7 @@ def load_blocklist():
 
 def save_blocklist(data):
     try:
-        with open(BLOCKLIST_FILE, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
+        _atomic_write_text(BLOCKLIST_FILE, json.dumps(data, ensure_ascii=False, indent=2), mode=0o644)
     except Exception:
         pass
 
@@ -843,12 +874,27 @@ def _iptables_mac_rule(action, chain, mac):
     """安全执行 iptables MAC 规则，避免 shell=True 注入风险"""
     if not re.match(r"^([0-9a-f]{2}:){5}[0-9a-f]{2}$", mac):
         return
-    if action == "add":
-        chk = subprocess.run(["iptables", "-C", chain, "-m", "mac", "--mac-source", mac, "-j", "DROP"], capture_output=True)
-        if chk.returncode != 0:
-            subprocess.run(["iptables", "-I", chain, "-m", "mac", "--mac-source", mac, "-j", "DROP"], capture_output=True)
-    elif action == "del":
-        subprocess.run(["iptables", "-D", chain, "-m", "mac", "--mac-source", mac, "-j", "DROP"], capture_output=True)
+    try:
+        if action == "add":
+            chk = subprocess.run(
+                ["iptables", "-C", chain, "-m", "mac", "--mac-source", mac, "-j", "DROP"],
+                capture_output=True,
+                timeout=5,
+            )
+            if chk.returncode != 0:
+                subprocess.run(
+                    ["iptables", "-I", chain, "-m", "mac", "--mac-source", mac, "-j", "DROP"],
+                    capture_output=True,
+                    timeout=5,
+                )
+        elif action == "del":
+            subprocess.run(
+                ["iptables", "-D", chain, "-m", "mac", "--mac-source", mac, "-j", "DROP"],
+                capture_output=True,
+                timeout=5,
+            )
+    except Exception:
+        pass
 
 def init_blocklist_iptables():
     """启动时恢复黑名单设备的 iptables 封禁规则"""
@@ -859,55 +905,170 @@ def init_blocklist_iptables():
             _iptables_mac_rule("add", "FORWARD", mac)
             _iptables_mac_rule("add", "INPUT", mac)
 
-init_blocklist_iptables()
-
 STATIONS_CACHE = {"time": 0, "data": []}
 LAST_KNOWN_MAC_IP = {}
+LAST_KNOWN_MAC_IP_TTL_SEC = 1800
 MIHOMO_CONNS_CACHE = {"time": 0, "data": {}}
 CLIENT_POLICIES_FILE = "/etc/mu300/client_policies.json"
 DHCP_HOSTS_FILE = "/etc/mu300/dhcp-hosts.conf"
 MIHOMO_SOCK_PATH = "/run/mu300-vpn/mihomo-control.sock"
+MIHOMO_LOCK_PATH = "/run/mu300-vpn/panel-selection.lock"
 VPN_BASE_DIR = "/etc/mu300/vpn"
 SUB_AUTO_REFRESH_STATE_FILE = "/etc/mu300/vpn/sub-auto-refresh.json"
 SUB_AUTO_REFRESH_INTERVAL_SEC = 86400
 SUB_FETCH_USER_AGENT = "mihomo/1.19.34"
 VPN_SUB_REFRESH_LOCK = threading.Lock()
+VPN_CONFIG_LOCK = threading.RLock()
+_VPN_FLOCK_TLS = threading.local()
 _DYN_WILDCARD_SERVER_RE = re.compile(
     r"^(\s*(?:-\s*)?(?:server|sni)\s*:\s*['\"]?)[0-9a-f]{8}-[0-9a-z]{4,10}(-[0-9a-z]{4,10}-[0-9a-z]{2,12}\.)",
     re.IGNORECASE,
 )
 
-def get_mac_to_live_ips():
-    """读取当前局域网各 MAC 正在使用的实时 IP (邻居表 IPv4/IPv6 + ARP + DHCP 租约 + 变更前缓存)"""
-    subnet_prefix, gw_ip = get_lan_subnet()
-    mac_ips = {}
 
-    def _add(mac_str, ip_str):
+@contextlib.contextmanager
+def _vpn_config_file_lock():
+    """跨线程 + 跨进程 (与 mu300-mihomo 共享 panel-selection.lock) 互斥锁，支持同线程可重入防死锁"""
+    with VPN_CONFIG_LOCK:
+        depth = getattr(_VPN_FLOCK_TLS, "depth", 0)
+        lock_fh = None
+        if depth == 0 and fcntl is not None:
+            try:
+                lock_dir = os.path.dirname(MIHOMO_LOCK_PATH)
+                if lock_dir and os.path.isdir(lock_dir):
+                    lock_fh = _ORIG_OPEN(MIHOMO_LOCK_PATH, "a", encoding="utf-8")
+                    fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+            except OSError:
+                if lock_fh is not None:
+                    try:
+                        lock_fh.close()
+                    except OSError:
+                        pass
+                    lock_fh = None
+        _VPN_FLOCK_TLS.depth = depth + 1
+        try:
+            yield
+        finally:
+            _VPN_FLOCK_TLS.depth = depth
+            if lock_fh is not None:
+                try:
+                    fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
+                try:
+                    lock_fh.close()
+                except OSError:
+                    pass
+
+
+def _set_last_known_mac_ip(mac, ip, now=None):
+    mac_s = str(mac or "").lower().strip()
+    ip_s = str(ip or "").strip()
+    if mac_s and ip_s:
+        LAST_KNOWN_MAC_IP[mac_s] = (ip_s, float(time.time() if now is None else now))
+
+
+def _prune_last_known_mac_ip(now=None):
+    cur_now = float(time.time() if now is None else now)
+    valid = {}
+    for m_k, raw_v in list(LAST_KNOWN_MAC_IP.items()):
+        if isinstance(raw_v, (tuple, list)) and len(raw_v) >= 2:
+            ip_v, ts_v = str(raw_v[0] or "").strip(), float(raw_v[1] or 0)
+        elif isinstance(raw_v, str):
+            ip_v, ts_v = raw_v.strip(), cur_now
+            LAST_KNOWN_MAC_IP[m_k] = (ip_v, ts_v)
+        else:
+            LAST_KNOWN_MAC_IP.pop(m_k, None)
+            continue
+        if not ip_v or (cur_now - ts_v) > LAST_KNOWN_MAC_IP_TTL_SEC:
+            LAST_KNOWN_MAC_IP.pop(m_k, None)
+        else:
+            valid[str(m_k).lower().strip()] = ip_v
+    return valid
+
+
+def _get_last_known_mac_ip(mac, now=None):
+    valid = _prune_last_known_mac_ip(now=now)
+    return valid.get(str(mac or "").lower().strip(), "")
+
+
+def _is_lease_expired(expiry_token, now=None):
+    """检查 dnsmasq 租约首列过期时间戳：0 表示永久静态租约；expiry > 0 且 < now 视为已过期"""
+    try:
+        exp = int(str(expiry_token).strip())
+    except (TypeError, ValueError):
+        return True
+    if exp == 0:
+        return False
+    cur_now = float(time.time() if now is None else now)
+    return exp < cur_now
+
+
+def get_mac_to_live_ips(now=None):
+    """读取当前局域网各 MAC 正在使用的实时 IP (邻居表 IPv4/IPv6 + ARP + 未过期 DHCP 租约 + 30min 内变更缓存)"""
+    cur_now = float(time.time() if now is None else now)
+    subnet_prefix, gw_ip = get_lan_subnet()
+    mac_v6 = {}
+    v4_owner = {}
+    v4_candidates = []
+
+    def _valid_mac(mac_str):
+        return bool(re.match(r"^([0-9a-f]{2}:){5}[0-9a-f]{2}$", mac_str)) and mac_str != "00:00:00:00:00:00"
+
+    def _record(mac_str, ip_str, tier):
         mac_str = str(mac_str or "").lower().strip()
         ip_str = str(ip_str or "").strip()
-        if not re.match(r"^([0-9a-f]{2}:){5}[0-9a-f]{2}$", mac_str) or mac_str == "00:00:00:00:00:00":
+        if not _valid_mac(mac_str):
             return
         is_lan_v4 = ip_str.startswith(subnet_prefix) and ip_str != gw_ip
         is_global_v6 = ":" in ip_str and not ip_str.startswith("fe80:") and not ip_str.startswith("::")
-        if not (is_lan_v4 or is_global_v6):
+        if is_global_v6:
+            lst6 = mac_v6.setdefault(mac_str, [])
+            if ip_str not in lst6:
+                lst6.append(ip_str)
             return
-        lst = mac_ips.setdefault(mac_str, [])
-        if ip_str not in lst:
-            lst.append(ip_str)
+        if not is_lan_v4:
+            return
+        prev = v4_owner.get(ip_str)
+        if prev is None or tier > prev[0]:
+            v4_owner[ip_str] = (tier, mac_str)
+        v4_candidates.append((mac_str, ip_str, tier))
 
-    # 1. 优先读取 ip -br neigh 获取所有活动邻居 (同时覆盖 IPv4 与 IPv6，耗时约 2ms)
+    # 1. 优先读取 ip -br neigh 获取所有活动邻居 (同时覆盖 IPv4 与 IPv6，区分 REACHABLE/DELAY/PROBE 与 STALE)
     try:
         proc = subprocess.run(["ip", "-br", "neigh", "show", "dev", "br-lan"], capture_output=True, text=True, timeout=0.8)
         if proc.returncode == 0:
             for line in proc.stdout.splitlines():
                 parts = line.split()
-                if len(parts) >= 2:
-                    ip_p, mac_p = parts[0], parts[1].lower()
-                    _add(mac_p, ip_p)
+                if len(parts) < 2:
+                    continue
+                ip_p = parts[0]
+                if "lladdr" in parts:
+                    li = parts.index("lladdr")
+                    mac_p = parts[li + 1].lower() if (li + 1) < len(parts) else ""
+                else:
+                    mac_p = parts[1].lower()
+                state_tok = parts[-1].upper() if len(parts) >= 3 else ""
+                if state_tok in ("FAILED", "INCOMPLETE", "NOARP"):
+                    continue
+                tier = 3 if state_tok in ("REACHABLE", "DELAY", "PROBE", "PERMANENT") else 1
+                _record(mac_p, ip_p, tier)
     except Exception:
         pass
 
-    # 2. 读取 /proc/net/arp 中活跃的局域网邻居 IP
+    # 2. 补充 /run/mu300-lan.leases 中未过期的有效租约 IP
+    leases_file = "/run/mu300-lan.leases"
+    if os.path.exists(leases_file):
+        try:
+            with open(leases_file, "r", encoding="utf-8", errors="ignore") as f:
+                for line in f:
+                    parts = line.split()
+                    if len(parts) >= 3 and not _is_lease_expired(parts[0], now=cur_now):
+                        _record(parts[1].lower(), parts[2], 2)
+        except Exception:
+            pass
+
+    # 3. 读取 /proc/net/arp 中活跃的局域网邻居 IP
     if os.path.exists("/proc/net/arp"):
         try:
             with open("/proc/net/arp", "r", encoding="utf-8", errors="ignore") as f:
@@ -916,25 +1077,31 @@ def get_mac_to_live_ips():
                     if len(parts) >= 6:
                         ip, flags, mac, dev = parts[0], parts[2], parts[3].lower(), parts[5]
                         if dev == "br-lan" and flags != "0x0":
-                            _add(mac, ip)
+                            _record(mac, ip, 1)
         except Exception:
             pass
 
-    # 2. 补充内存记录的变更前活跃 IP (支持修改固定 IP 后免重连 Wi-Fi 立即生效)
-    for m_k, ip_v in list(LAST_KNOWN_MAC_IP.items()):
-        _add(m_k, ip_v)
+    # 4. 补充 30 分钟内记录的变更前活跃 IP
+    cached_mac_ips = _prune_last_known_mac_ip(now=cur_now)
+    for m_k, ip_v in cached_mac_ips.items():
+        _record(m_k, ip_v, 0)
 
-    # 3. 补充 /run/mu300-lan.leases 中的租约 IP
-    leases_file = "/run/mu300-lan.leases"
-    if os.path.exists(leases_file):
-        try:
-            with open(leases_file, "r", encoding="utf-8", errors="ignore") as f:
-                for line in f:
-                    parts = line.split()
-                    if len(parts) >= 3:
-                        _add(parts[1].lower(), parts[2])
-        except Exception:
-            pass
+    mac_ips = {}
+    for mac_str, ip_str, _tier in v4_candidates:
+        owner = v4_owner.get(ip_str)
+        if owner and owner[1] != mac_str:
+            if cached_mac_ips.get(mac_str) == ip_str:
+                LAST_KNOWN_MAC_IP.pop(mac_str, None)
+            continue
+        lst = mac_ips.setdefault(mac_str, [])
+        if ip_str not in lst:
+            lst.append(ip_str)
+
+    for mac_str, v6_list in mac_v6.items():
+        lst = mac_ips.setdefault(mac_str, [])
+        for ip6 in v6_list:
+            if ip6 not in lst:
+                lst.append(ip6)
 
     return mac_ips
 
@@ -1065,12 +1232,11 @@ def sync_dhcp_hosts(policies=None, kick_mac=None):
             ip_to_mac[ip] = mac
 
     try:
-        with open(DHCP_HOSTS_FILE, "w", encoding="utf-8") as f:
-            f.writelines(lines)
+        _atomic_write_text(DHCP_HOSTS_FILE, "".join(lines), mode=0o644)
     except Exception as e:
         print(f"[DHCP Sync] 写入 {DHCP_HOSTS_FILE} 失败: {e}")
 
-    # 确保 /opt/mu300/bin/lan-start 启用了 --dhcp-hostsfile
+    # 确保 /opt/mu300/bin/lan-start 启用了 --dhcp-hostsfile (必须保留 0o755 可执行权限)
     lan_start = "/opt/mu300/bin/lan-start"
     need_lan_restart = False
     if os.path.exists(lan_start):
@@ -1082,8 +1248,7 @@ def sync_dhcp_hosts(policies=None, kick_mac=None):
                     "--dhcp-leasefile=/run/mu300-lan.leases",
                     f"--dhcp-leasefile=/run/mu300-lan.leases --dhcp-hostsfile={DHCP_HOSTS_FILE}"
                 )
-                with open(lan_start, "w", encoding="utf-8") as f:
-                    f.write(ls_txt)
+                _atomic_write_text(lan_start, ls_txt, mode=0o755)
                 need_lan_restart = True
         except Exception as e:
             print(f"[DHCP Sync] 更新 lan-start 失败: {e}")
@@ -1102,7 +1267,7 @@ def sync_dhcp_hosts(policies=None, kick_mac=None):
                     l_mac = parts[1].lower()
                     l_ip = parts[2]
                     if l_mac in mac_to_ip and mac_to_ip[l_mac] != l_ip:
-                        LAST_KNOWN_MAC_IP[l_mac] = l_ip
+                        _set_last_known_mac_ip(l_mac, l_ip)
                         parts[2] = mac_to_ip[l_mac]
                         new_leases.append(" ".join(parts) + "\n")
                         lease_modified = True
@@ -1112,8 +1277,7 @@ def sync_dhcp_hosts(policies=None, kick_mac=None):
                         continue
                 new_leases.append(l)
             if lease_modified:
-                with open(leases_file, "w", encoding="utf-8") as f:
-                    f.writelines(new_leases)
+                _atomic_write_text(leases_file, "".join(new_leases))
         except Exception as e:
             print(f"[DHCP Sync] 更新租约文件失败: {e}")
 
@@ -1134,18 +1298,19 @@ def sync_dhcp_hosts(policies=None, kick_mac=None):
 
 def save_client_policies(policies, apply_dhcp=True, apply_vpn=True, kick_mac=None):
     """保存终端静态 IP 与策略组配置，并联动生效 DHCP 与 Mihomo 分流规则"""
-    os.makedirs("/etc/mu300", exist_ok=True)
-    for path in [CLIENT_POLICIES_FILE, os.path.join(BASE_DIR, "client_policies.json")]:
-        try:
-            with open(path, "w", encoding="utf-8") as f:
-                json.dump(policies, f, ensure_ascii=False, indent=2)
-        except Exception:
-            pass
-    if apply_dhcp:
-        sync_dhcp_hosts(policies, kick_mac=kick_mac)
-    if apply_vpn:
-        build_merged_vpn_config(apply_live=True)
-    STATIONS_CACHE["time"] = 0
+    with VPN_CONFIG_LOCK:
+        os.makedirs("/etc/mu300", exist_ok=True)
+        payload_txt = json.dumps(policies, ensure_ascii=False, indent=2)
+        for path in [CLIENT_POLICIES_FILE, os.path.join(BASE_DIR, "client_policies.json")]:
+            try:
+                _atomic_write_text(path, payload_txt, mode=0o644)
+            except Exception:
+                pass
+        if apply_dhcp:
+            sync_dhcp_hosts(policies, kick_mac=kick_mac)
+        if apply_vpn:
+            build_merged_vpn_config(apply_live=True)
+        STATIONS_CACHE["time"] = 0
 
 def bind_client_policy(req):
     """新增或更新单台终端的固定 IP 绑定与 VPN 策略组分流 (支持任意自定义策略组名称或 DIRECT)"""
@@ -1178,50 +1343,51 @@ def bind_client_policy(req):
     if not mac:
         static_dhcp = False
 
-    policies = load_client_policies()
-    clients = policies.get("clients", [])
+    with VPN_CONFIG_LOCK:
+        policies = load_client_policies()
+        clients = policies.get("clients", [])
 
-    # 检查 IP 是否已被其他 MAC 占用
-    if ip and mac:
+        # 检查 IP 是否已被其他 MAC 占用
+        if ip and mac:
+            for c in clients:
+                c_mac = str(c.get("mac", "")).lower().strip()
+                c_ip = str(c.get("ip", "")).strip()
+                if c_ip == ip and c_mac and c_mac != mac:
+                    return {"ok": 0, "error": f"IP {ip} 已被设备 {c.get('name') or c_mac} 绑定，请更换其他 IP"}
+
+        now_str = time.strftime("%Y-%m-%d %H:%M:%S")
+        updated = False
         for c in clients:
             c_mac = str(c.get("mac", "")).lower().strip()
             c_ip = str(c.get("ip", "")).strip()
-            if c_ip == ip and c_mac and c_mac != mac:
-                return {"ok": 0, "error": f"IP {ip} 已被设备 {c.get('name') or c_mac} 绑定，请更换其他 IP"}
+            if (mac and c_mac == mac) or (not mac and ip and c_ip == ip and not c_mac):
+                c["mac"] = mac
+                if ip:
+                    c["ip"] = ip
+                if name:
+                    c["name"] = name
+                c["group"] = group
+                c["static_dhcp"] = static_dhcp
+                c["updated"] = now_str
+                updated = True
+                break
 
-    now_str = time.strftime("%Y-%m-%d %H:%M:%S")
-    updated = False
-    for c in clients:
-        c_mac = str(c.get("mac", "")).lower().strip()
-        c_ip = str(c.get("ip", "")).strip()
-        if (mac and c_mac == mac) or (not mac and ip and c_ip == ip and not c_mac):
-            c["mac"] = mac
-            if ip:
-                c["ip"] = ip
-            if name:
-                c["name"] = name
-            c["group"] = group
-            c["static_dhcp"] = static_dhcp
-            c["updated"] = now_str
-            updated = True
-            break
+        if not updated:
+            clients.append({
+                "mac": mac,
+                "ip": ip,
+                "name": name or (f"终端-{ip.split('.')[-1]}" if ip else f"终端-{mac[-5:].replace(':', '')}"),
+                "group": group,
+                "static_dhcp": static_dhcp,
+                "updated": now_str
+            })
 
-    if not updated:
-        clients.append({
-            "mac": mac,
-            "ip": ip,
-            "name": name or (f"终端-{ip.split('.')[-1]}" if ip else f"终端-{mac[-5:].replace(':', '')}"),
-            "group": group,
-            "static_dhcp": static_dhcp,
-            "updated": now_str
-        })
+        if req.get("default_group"):
+            policies["default_group"] = str(req["default_group"]).strip()
 
-    if req.get("default_group"):
-        policies["default_group"] = str(req["default_group"]).strip()
-
-    policies["clients"] = clients
-    kick_target = mac if (reconnect and mac) else None
-    save_client_policies(policies, apply_dhcp=True, apply_vpn=True, kick_mac=kick_target)
+        policies["clients"] = clients
+        kick_target = mac if (reconnect and mac) else None
+        save_client_policies(policies, apply_dhcp=True, apply_vpn=True, kick_mac=kick_target)
     return {
         "ok": 1,
         "msg": f"已保存：{name or mac or ip} -> {ip or '动态IP'} [{group}]",
@@ -1233,20 +1399,21 @@ def unbind_client_policy(req):
     """删除某台终端的固定 IP 绑定或策略组分流规则"""
     mac = str(req.get("mac", "")).lower().strip()
     ip = str(req.get("ip", "")).strip()
-    policies = load_client_policies()
-    def_grp = policies.get("default_group") or get_default_policy_group_fallback()
-    before_len = len(policies.get("clients", []))
-    new_clients = []
-    for c in policies.get("clients", []):
-        c_mac = str(c.get("mac", "")).lower().strip()
-        c_ip = str(c.get("ip", "")).strip()
-        if mac and c_mac == mac:
-            continue
-        if not mac and ip and c_ip == ip:
-            continue
-        new_clients.append(c)
-    policies["clients"] = new_clients
-    save_client_policies(policies, apply_dhcp=True, apply_vpn=True)
+    with VPN_CONFIG_LOCK:
+        policies = load_client_policies()
+        def_grp = policies.get("default_group") or get_default_policy_group_fallback()
+        before_len = len(policies.get("clients", []))
+        new_clients = []
+        for c in policies.get("clients", []):
+            c_mac = str(c.get("mac", "")).lower().strip()
+            c_ip = str(c.get("ip", "")).strip()
+            if mac and c_mac == mac:
+                continue
+            if not mac and ip and c_ip == ip:
+                continue
+            new_clients.append(c)
+        policies["clients"] = new_clients
+        save_client_policies(policies, apply_dhcp=True, apply_vpn=True)
     return {
         "ok": 1,
         "removed": before_len - len(new_clients),
@@ -1332,14 +1499,14 @@ def get_connected_stations(force=False):
     except Exception as e:
         print(f"[Station Dump Error] {e}")
 
-    # 2. 读取 DHCP 租约记录 (/run/mu300-lan.leases) 补充所有已分配租约的局域网终端
+    # 2. 读取 DHCP 租约记录 (/run/mu300-lan.leases) 补充所有未过期租约的局域网终端
     leases_file = "/run/mu300-lan.leases"
     if os.path.exists(leases_file):
         try:
             with open(leases_file, "r", encoding="utf-8", errors="ignore") as f:
                 for line in f:
                     parts = line.split()
-                    if len(parts) >= 3:
+                    if len(parts) >= 3 and not _is_lease_expired(parts[0], now=now):
                         mac = parts[1].lower()
                         ip = parts[2]
                         hostname = parts[3] if len(parts) > 3 and parts[3] != "*" else ""
@@ -1409,7 +1576,7 @@ def get_connected_stations(force=False):
             if pol.get("name"):
                 s["name"] = pol["name"]
 
-        live_ip = arp_live_ip_by_mac.get(mac) or LAST_KNOWN_MAC_IP.get(mac) or s["ip"]
+        live_ip = arp_live_ip_by_mac.get(mac) or _get_last_known_mac_ip(mac, now=now) or s["ip"]
         s["live_ip"] = live_ip
         s["pending_rebind"] = bool(s["is_static"] and s["static_ip"] and live_ip and live_ip != s["static_ip"])
 
@@ -1460,7 +1627,10 @@ def kick_station(mac):
     mac = mac.lower().strip()
     if not re.match(r"^([0-9a-f]{2}:){5}[0-9a-f]{2}$", mac):
         return False, "无效的 MAC 地址"
-    subprocess.run(["iw", "dev", "wlan0", "station", "del", mac], capture_output=True, text=True)
+    try:
+        subprocess.run(["iw", "dev", "wlan0", "station", "del", mac], capture_output=True, text=True, timeout=4)
+    except Exception:
+        pass
     STATIONS_CACHE["time"] = 0
     return True, f"设备 {mac} 已被成功踢下线"
 
@@ -1471,7 +1641,10 @@ def block_station(mac, name="", ip=""):
         return False, "无效的 MAC 地址"
     
     # 1. 踢掉设备
-    subprocess.run(["iw", "dev", "wlan0", "station", "del", mac], capture_output=True)
+    try:
+        subprocess.run(["iw", "dev", "wlan0", "station", "del", mac], capture_output=True, timeout=4)
+    except Exception:
+        pass
     
     # 2. 写入 iptables 拦截规则
     _iptables_mac_rule("add", "FORWARD", mac)
@@ -1503,9 +1676,16 @@ def unblock_station(mac):
     STATIONS_CACHE["time"] = 0
     return True, f"设备 {mac} 已解除封禁"
 
+_SESSIONS_LOADED = False
+_CRYPT_LOCK = threading.Lock()
+_LIBCRYPT_HANDLE = None
+_LIBCRYPT_PROBED = False
+
+
 def load_sessions():
-    global SESSIONS
+    global SESSIONS, _SESSIONS_LOADED
     with STATE_LOCK:
+        _SESSIONS_LOADED = True
         if os.path.exists(SESSIONS_FILE):
             try:
                 try:
@@ -1515,36 +1695,135 @@ def load_sessions():
                 with open(SESSIONS_FILE, "r", encoding="utf-8") as f:
                     data = json.load(f)
                     now = time.time()
-                    SESSIONS = {k: v for k, v in data.items() if v.get("expire", 0) > now}
+                    SESSIONS = {k: v for k, v in data.items() if isinstance(v, dict) and v.get("expire", 0) > now}
             except Exception:
                 SESSIONS = {}
+
+
+def _ensure_sessions_loaded():
+    with STATE_LOCK:
+        if not _SESSIONS_LOADED and not SESSIONS and os.path.exists(SESSIONS_FILE):
+            load_sessions()
+
 
 def save_sessions():
     try:
         with STATE_LOCK:
             now = time.time()
-            valid = {k: v for k, v in SESSIONS.items() if v.get("expire", 0) > now}
+            valid = {k: v for k, v in SESSIONS.items() if isinstance(v, dict) and v.get("expire", 0) > now}
             payload = json.dumps(valid)
         _atomic_write_text(SESSIONS_FILE, payload, mode=0o600)
     except Exception:
         pass
 
-load_sessions()
 
-def verify_system_password(username, password):
-    """通过 Linux /etc/shadow 校验系统用户密码"""
-    if not username or not password:
-        return False
-    if spwd and crypt:
+def _read_shadow_hash(username, shadow_path="/etc/shadow"):
+    """读取用户密码哈希：优先使用 spwd，Python 3.13+ 无 spwd 时回退纯 Python /etc/shadow 解析"""
+    if not username or ":" in username or "\n" in username or "\r" in username:
+        return None
+    if spwd is not None and shadow_path == "/etc/shadow":
         try:
-            entry = spwd.getspnam(username)
-            return crypt.crypt(password, entry.sp_pwdp) == entry.sp_pwdp
+            return spwd.getspnam(username).sp_pwdp
         except KeyError:
+            return None
+        except Exception:
+            pass
+    if not os.path.exists(shadow_path):
+        return None
+    try:
+        with open(shadow_path, "r", encoding="utf-8", errors="surrogateescape") as f:
+            for raw_line in f:
+                line = raw_line.rstrip("\r\n")
+                if not line or line.startswith("#"):
+                    continue
+                fields = line.split(":")
+                if len(fields) >= 2 and fields[0] == username:
+                    return fields[1]
+    except OSError:
+        return None
+    return None
+
+
+def _get_libcrypt():
+    global _LIBCRYPT_HANDLE, _LIBCRYPT_PROBED
+    if _LIBCRYPT_PROBED:
+        return _LIBCRYPT_HANDLE
+    _LIBCRYPT_PROBED = True
+    candidates = ["libcrypt.so.1", "libcrypt.so.2", "libcrypt.so"]
+    found = ctypes.util.find_library("crypt")
+    if found and found not in candidates:
+        candidates.insert(0, found)
+    for lib_name in candidates:
+        try:
+            lib = ctypes.CDLL(lib_name)
+            fn = lib.crypt
+            fn.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+            fn.restype = ctypes.c_char_p
+            _LIBCRYPT_HANDLE = lib
+            return lib
+        except Exception:
+            continue
+    return None
+
+
+def _crypt_hash_password(password, salt_or_hash):
+    """计算 crypt 密码摘要：兼容 Python <=3.12 stdlib crypt 与 Python 3.13+ ctypes libcrypt.so.1"""
+    if crypt is not None:
+        return crypt.crypt(password, salt_or_hash)
+    with _CRYPT_LOCK:
+        lib = _get_libcrypt()
+        if lib is None:
+            return None
+        pw_b = password.encode("utf-8", errors="surrogateescape")
+        salt_b = salt_or_hash.encode("utf-8", errors="surrogateescape")
+        if b"\x00" in pw_b or b"\x00" in salt_b:
+            return None
+        out_b = lib.crypt(pw_b, salt_b)
+        if not out_b:
+            return None
+        return out_b.decode("utf-8", errors="surrogateescape")
+
+
+def _is_webui_login_user_allowed(username):
+    """Web 面板账号策略：默认禁止 root 及 uid<1000 系统守护账号登录，除非显式设置 U30_ALLOW_ROOT_LOGIN=1"""
+    uname = str(username or "").strip()
+    if not uname or not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", uname):
+        return False
+    allow_root = os.environ.get("U30_ALLOW_ROOT_LOGIN", "").strip() == "1"
+    if uname == "root" and not allow_root:
+        return False
+    if pwd is not None:
+        try:
+            pw_ent = pwd.getpwnam(uname)
+            if pw_ent.pw_uid == 0:
+                return allow_root
+            if pw_ent.pw_uid < 1000:
+                return False
+        except KeyError:
+            pass
+        except Exception:
+            pass
+    return True
+
+
+def verify_system_password(username, password, shadow_path="/etc/shadow"):
+    """通过 Linux /etc/shadow 校验系统用户密码 (兼容 Python 3.13+ 且恒定时间比对)"""
+    if not username or not password or any(c in password for c in ("\x00",)):
+        return False
+    try:
+        stored_hash = _read_shadow_hash(username, shadow_path=shadow_path)
+        if not stored_hash or stored_hash.startswith(("!", "*")) or len(stored_hash) < 13:
             return False
-        except Exception as e:
-            print(f"[Auth Error] {e}")
+        computed = _crypt_hash_password(password, stored_hash)
+        if not computed or not isinstance(computed, str):
             return False
-    return False
+        return hmac.compare_digest(
+            computed.encode("utf-8", errors="surrogateescape"),
+            stored_hash.encode("utf-8", errors="surrogateescape"),
+        )
+    except Exception as e:
+        print(f"[Auth Error] {e}")
+        return False
 
 def update_system_password(username, new_password):
     """通过 Linux chpasswd 原生更新系统用户密码 (同步生效于 SSH / sudo 与 Web 面板)"""
@@ -1620,23 +1899,322 @@ def mihomo_controller_request(method, path, body=None, timeout=3.0):
         except Exception:
             pass
 
-def _write_text_safe(target_path, text):
-    """优先使用同目录临时文件原子替换写入；当测试环境仅重定向 open() 时平滑回退直接写入。"""
-    tmp_path = target_path + ".tmp"
-    with open(tmp_path, "w", encoding="utf-8", newline="\n") as f:
-        f.write(text)
+def _write_text_safe(target_path, text, mode=None):
+    """同目录 mkstemp 临时文件 + 保留权限 + os.replace 原子写入；当单测仅 patch builtins.open 时安全回退。"""
+    abs_path = os.path.abspath(target_path)
+    parent = os.path.dirname(abs_path) or "."
+    eff_mode = mode
+    if eff_mode is None:
+        try:
+            eff_mode = os.stat(abs_path).st_mode & 0o777
+        except OSError:
+            eff_mode = 0o644
+    tmp_path = None
     try:
-        os.replace(tmp_path, target_path)
+        os.makedirs(parent, exist_ok=True)
+        fd, tmp_path = tempfile.mkstemp(prefix=".u30tmp-", dir=parent)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+            f.flush()
+        try:
+            os.chmod(tmp_path, eff_mode)
+        except OSError:
+            pass
+        _replace_file_retry(tmp_path, target_path)
         return
     except OSError:
-        pass
-    try:
-        if os.path.exists(tmp_path):
-            os.remove(tmp_path)
-    except OSError:
-        pass
-    with open(target_path, "w", encoding="utf-8", newline="\n") as f:
-        f.write(text)
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+        if builtins.open is not _ORIG_OPEN:
+            with open(target_path, "w", encoding="utf-8", newline="\n") as f:
+                f.write(text)
+            return
+        raise
+
+
+def _yaml_quote(val):
+    """将任意节点/策略组名称安全编码为合法的 YAML 1.2 双引号标量"""
+    return json.dumps(str(val), ensure_ascii=False).replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+
+
+def _yaml_unquote(raw):
+    """解析 YAML 单引号/双引号/裸标量（支持 JSON 转义、单引号 '' 转义与行尾 # 注释剥离）"""
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    if s.startswith('"'):
+        idx = 1
+        escaped = False
+        end_idx = -1
+        while idx < len(s):
+            ch = s[idx]
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                end_idx = idx
+                break
+            idx += 1
+        if end_idx != -1:
+            q_lit = s[:end_idx + 1]
+            try:
+                return str(json.loads(q_lit))
+            except Exception:
+                inner = q_lit[1:-1]
+                return (
+                    inner.replace('\\"', '"')
+                    .replace("\\'", "'")
+                    .replace("\\n", "\n")
+                    .replace("\\r", "\r")
+                    .replace("\\t", "\t")
+                    .replace("\\\\", "\\")
+                )
+    if s.startswith("'"):
+        idx = 1
+        out_chars = []
+        while idx < len(s):
+            ch = s[idx]
+            if ch == "'":
+                if idx + 1 < len(s) and s[idx + 1] == "'":
+                    out_chars.append("'")
+                    idx += 2
+                    continue
+                return "".join(out_chars)
+            out_chars.append(ch)
+            idx += 1
+        return "".join(out_chars)
+    m_comment = re.search(r"\s+#", s)
+    if m_comment:
+        s = s[:m_comment.start()].rstrip()
+    return s
+
+
+def _strip_yaml_flow_outer(text, open_ch, close_ch):
+    s = str(text or "").strip()
+    if not s.startswith(open_ch):
+        return None, -1, -1
+    in_s = False
+    in_d = False
+    esc = False
+    depth = 0
+    for i, ch in enumerate(s):
+        if in_d:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_d = False
+            continue
+        if in_s:
+            if ch == "'":
+                in_s = False
+            continue
+        if ch == '"':
+            in_d = True
+        elif ch == "'":
+            in_s = True
+        elif ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return s[1:i], 1, i
+    return None, -1, -1
+
+
+def _split_yaml_flow_items(inner):
+    spans = []
+    in_s = False
+    in_d = False
+    esc = False
+    brace = 0
+    bracket = 0
+    start = 0
+    i = 0
+    n = len(inner)
+    while i < n:
+        ch = inner[i]
+        if in_d:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_d = False
+            i += 1
+            continue
+        if in_s:
+            if ch == "'":
+                if i + 1 < n and inner[i + 1] == "'":
+                    i += 2
+                    continue
+                in_s = False
+            i += 1
+            continue
+        if ch == '"':
+            in_d = True
+        elif ch == "'":
+            in_s = True
+        elif ch == "{":
+            brace += 1
+        elif ch == "}":
+            brace = max(0, brace - 1)
+        elif ch == "[":
+            bracket += 1
+        elif ch == "]":
+            bracket = max(0, bracket - 1)
+        elif ch == "," and brace == 0 and bracket == 0:
+            spans.append((start, i))
+            start = i + 1
+        i += 1
+    if start <= n:
+        spans.append((start, n))
+    return spans
+
+
+def _find_yaml_flow_kv_colon(seg):
+    in_s = False
+    in_d = False
+    esc = False
+    brace = 0
+    bracket = 0
+    i = 0
+    n = len(seg)
+    while i < n:
+        ch = seg[i]
+        if in_d:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_d = False
+            i += 1
+            continue
+        if in_s:
+            if ch == "'":
+                if i + 1 < n and seg[i + 1] == "'":
+                    i += 2
+                    continue
+                in_s = False
+            i += 1
+            continue
+        if ch == '"':
+            in_d = True
+        elif ch == "'":
+            in_s = True
+        elif ch == "{":
+            brace += 1
+        elif ch == "}":
+            brace = max(0, brace - 1)
+        elif ch == "[":
+            bracket += 1
+        elif ch == "]":
+            bracket = max(0, bracket - 1)
+        elif ch == ":" and brace == 0 and bracket == 0:
+            return i
+        i += 1
+    return -1
+
+
+def _parse_flow_sequence(seq_text):
+    inner, _, _ = _strip_yaml_flow_outer(seq_text, "[", "]")
+    if inner is None:
+        return []
+    items = []
+    for st, ed in _split_yaml_flow_items(inner):
+        tok = inner[st:ed].strip()
+        if tok:
+            items.append(_yaml_unquote(tok))
+    return items
+
+
+def _parse_flow_mapping(flow_text):
+    inner, _, _ = _strip_yaml_flow_outer(flow_text, "{", "}")
+    if inner is None:
+        return None
+    result = {}
+    for st, ed in _split_yaml_flow_items(inner):
+        seg = inner[st:ed]
+        if not seg.strip():
+            continue
+        c_idx = _find_yaml_flow_kv_colon(seg)
+        if c_idx < 0:
+            continue
+        k_str = _yaml_unquote(seg[:c_idx])
+        v_raw = seg[c_idx + 1:].strip()
+        if not k_str:
+            continue
+        if v_raw.startswith("["):
+            result[k_str] = _parse_flow_sequence(v_raw)
+        elif v_raw.startswith("{"):
+            result[k_str] = _parse_flow_mapping(v_raw) or {}
+        else:
+            result[k_str] = _yaml_unquote(v_raw)
+    return result
+
+
+def _replace_flow_map_name(raw_line, new_name):
+    stripped_nl = raw_line.rstrip("\r\n")
+    m_lead = re.match(r"^(\s*-\s*)(\{.*\})(.*)$", stripped_nl)
+    if not m_lead:
+        return None
+    prefix, body_plus = m_lead.group(1), stripped_nl[len(m_lead.group(1)):]
+    inner, inner_st, inner_ed = _strip_yaml_flow_outer(body_plus, "{", "}")
+    if inner is None:
+        return None
+    for st, ed in _split_yaml_flow_items(inner):
+        seg = inner[st:ed]
+        c_idx = _find_yaml_flow_kv_colon(seg)
+        if c_idx < 0:
+            continue
+        if _yaml_unquote(seg[:c_idx]) == "name":
+            new_seg = seg[:c_idx + 1] + " " + _yaml_quote(new_name)
+            new_inner = inner[:st] + new_seg + inner[ed:]
+            return prefix + body_plus[:inner_st] + new_inner + body_plus[inner_ed:] + "\n"
+    return None
+
+
+def _rename_proxy_lines(lines, new_name):
+    """更新节点 YAML 块（含 block-style 与 flow-style）中的 name 字段并以合法 YAML 双引号编码。"""
+    out_lines = []
+    replaced = False
+    for ln in lines:
+        if not replaced:
+            flow_replaced = _replace_flow_map_name(ln, new_name)
+            if flow_replaced is not None:
+                out_lines.append(flow_replaced)
+                replaced = True
+                continue
+            m = re.match(r"^(\s*(?:-\s*)?name\s*:\s*).*$", ln.rstrip("\r\n"))
+            if m:
+                out_lines.append(f"{m.group(1)}{_yaml_quote(new_name)}\n")
+                replaced = True
+                continue
+        out_lines.append(ln)
+    return out_lines
+
+
+def _split_mihomo_rule(rule_str):
+    parts = []
+    depth = 0
+    start = 0
+    s = str(rule_str or "").strip()
+    for i, ch in enumerate(s):
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth = max(0, depth - 1)
+        elif ch == "," and depth == 0:
+            parts.append(s[start:i].strip())
+            start = i + 1
+    parts.append(s[start:].strip())
+    return parts
 
 
 def _vpn_sub_state_path():
@@ -1787,21 +2365,25 @@ def _extract_mihomo_sub_data_lines(lines):
 
         if current_section == "proxies":
             lead_spaces = len(line) - len(line.lstrip(" "))
-            if stripped.startswith("- ") and (item_dash_indent is None or lead_spaces <= item_dash_indent):
+            if (stripped.startswith("- ") or stripped == "-") and (item_dash_indent is None or lead_spaces <= item_dash_indent):
                 if item_dash_indent is None:
                     item_dash_indent = lead_spaces
                 curr_item = {"name": "", "lines": []}
                 proxy_items.append(curr_item)
                 base_sub_indent = None
-                # 统一标准化为 2 空格缩进 "  - "
-                curr_item["lines"].append("  - " + stripped[2:] + "\n")
-                after_dash = stripped[2:].strip()
-                if after_dash.startswith("name:"):
-                    curr_item["name"] = after_dash.split(":", 1)[1].strip().strip("'\"")
+                after_dash = stripped[2:].strip() if len(stripped) > 1 else ""
+                curr_item["lines"].append(("  - " + after_dash + "\n") if after_dash else "  -\n")
+                if after_dash.startswith("{"):
+                    flow_obj = _parse_flow_mapping(after_dash)
+                    if isinstance(flow_obj, dict) and flow_obj.get("name"):
+                        curr_item["name"] = str(flow_obj["name"])
+                elif ":" in after_dash:
+                    k_part, v_part = after_dash.split(":", 1)
+                    if _yaml_unquote(k_part) == "name":
+                        curr_item["name"] = _yaml_unquote(v_part)
             elif curr_item is not None:
                 if not stripped.startswith("- ") and (base_sub_indent is None or lead_spaces < base_sub_indent):
                     base_sub_indent = lead_spaces
-                # 保持相对缩进：直接子属性设为 4 空格，嵌套子列表(如 alpn:\n  - h3)与子映射严格缩进 >= 6 空格
                 ref_indent = lead_spaces if base_sub_indent is None else base_sub_indent
                 rel_indent = max(0, lead_spaces - ref_indent)
                 if stripped.startswith("- ") and rel_indent == 0:
@@ -1809,12 +2391,14 @@ def _extract_mihomo_sub_data_lines(lines):
                 else:
                     norm_line = (" " * (4 + rel_indent)) + stripped
                 curr_item["lines"].append(norm_line + "\n")
-                if rel_indent == 0 and stripped.startswith("name:"):
-                    curr_item["name"] = stripped.split(":", 1)[1].strip().strip("'\"")
+                if rel_indent == 0 and ":" in stripped and not stripped.startswith("-"):
+                    k_part, v_part = stripped.split(":", 1)
+                    if _yaml_unquote(k_part) == "name":
+                        curr_item["name"] = _yaml_unquote(v_part)
 
         elif current_section == "rules":
             if stripped.startswith("- "):
-                rule_str = stripped[2:].strip()
+                rule_str = _yaml_unquote(stripped[2:].strip())
                 if rule_str:
                     rules.append(rule_str)
 
@@ -1878,8 +2462,7 @@ def _write_kv_meta(meta_path, data):
     for k, v in data.items():
         val_s = str(v).replace("'", "")
         lines.append(f"{k}='{val_s}'\n")
-    with open(meta_path, "w", encoding="utf-8", newline="\n") as f:
-        f.writelines(lines)
+    _write_text_safe(meta_path, "".join(lines))
 
 def discover_vpn_sources():
     """
@@ -1888,8 +2471,8 @@ def discover_vpn_sources():
     1) 单订阅模式（自动保留原订阅名称或自定义策略组）
     2) 多订阅自适应融合模式（每个订阅生成独立策略组，支持按客户端 IP 分流）
     """
-    subs_dir = "/etc/mu300/vpn/subscriptions"
-    profs_dir = "/etc/mu300/vpn/profiles"
+    subs_dir = f"{VPN_BASE_DIR}/subscriptions"
+    profs_dir = f"{VPN_BASE_DIR}/profiles"
     sources = []
 
     if os.path.exists(subs_dir):
@@ -1955,7 +2538,12 @@ def build_merged_vpn_config(apply_live=True):
     - 自动注入客户端固定 IP 分流规则 (SRC-IP-CIDR)
     - 限制 Sniffer 仅嗅探 80/443/8443，杜绝 8080 WebUI 出现 502 Bad Gateway
     """
-    merged_dir = "/etc/mu300/vpn/profiles/mihomo"
+    with _vpn_config_file_lock():
+        return _build_merged_vpn_config_locked(apply_live=apply_live)
+
+
+def _build_merged_vpn_config_locked(apply_live=True):
+    merged_dir = f"{VPN_BASE_DIR}/profiles/mihomo"
     merged_yaml = os.path.join(merged_dir, "config.yaml")
     sources = discover_vpn_sources()
 
@@ -2009,18 +2597,15 @@ def build_merged_vpn_config(apply_live=True):
             pname = p["name"]
             if pname in used_names:
                 new_name = f"{pname} ({grp_name})"
-                p_lines = []
-                for l in p["lines"]:
-                    if l.strip().startswith("name:") or l.strip().startswith("- name:"):
-                        l = l.replace(pname, new_name, 1)
-                    p_lines.append(l)
+                p_lines = _rename_proxy_lines(p["lines"], new_name)
                 pname = new_name
                 all_proxy_lines.extend(p_lines)
             else:
                 all_proxy_lines.extend(p["lines"])
             used_names.add(pname)
             p_text = "".join(p.get("lines", []))
-            if "port: 443" in p_text and "ip-version: ipv6" not in p_text and ":" not in p_text.split("server:")[-1].splitlines()[0]:
+            srv_tok = p_text.split("server:")[-1].splitlines()[0].split(",")[0].rstrip("}").strip() if "server:" in p_text else ""
+            if re.search(r"\bport:\s*['\"]?443['\"]?\b", p_text) and not re.search(r"\bip-version:\s*ipv6\b", p_text) and ":" not in _yaml_unquote(srv_tok):
                 port443_nodes.append(pname)
             else:
                 other_nodes.append(pname)
@@ -2049,8 +2634,7 @@ def build_merged_vpn_config(apply_live=True):
 
     try:
         os.makedirs(merged_dir, exist_ok=True)
-        with open(sel_path, "w", encoding="utf-8") as f:
-            json.dump(saved_sel, f, ensure_ascii=False, indent=2)
+        _write_text_safe(sel_path, json.dumps(saved_sel, ensure_ascii=False, indent=2))
     except Exception:
         pass
 
@@ -2087,18 +2671,29 @@ def build_merged_vpn_config(apply_live=True):
         proxy_rule_list.append(f"DOMAIN,ipv4.icanhazip.com,{group_names[1]}")
         proxy_rule_list.append(f"DOMAIN,ident.me,{group_names[1]}")
 
+    reject_rule_list = []
     for r in base_rules:
-        if r.startswith("MATCH,"):
+        parts = _split_mihomo_rule(r)
+        if not parts:
             continue
-        parts = [x.strip() for x in r.split(",")]
-        if len(parts) >= 3 and parts[2].upper() == "DIRECT":
-            if r not in direct_rule_list:
-                direct_rule_list.append(r)
-        elif len(parts) >= 3:
-            parts[2] = default_group if default_group != "DIRECT" else (group_names[0] if group_names else "DIRECT")
-            rewritten = ",".join(parts)
-            if rewritten not in proxy_rule_list:
-                proxy_rule_list.append(rewritten)
+        rtype = parts[0].upper()
+        if rtype == "MATCH":
+            continue
+        if rtype in ("RULE-SET", "SUB-RULE"):
+            continue
+        if len(parts) >= 3:
+            act_up = parts[2].upper()
+            if act_up == "DIRECT":
+                if r not in direct_rule_list:
+                    direct_rule_list.append(r)
+            elif act_up in ("REJECT", "REJECT-DROP"):
+                if r not in reject_rule_list:
+                    reject_rule_list.append(r)
+            else:
+                parts[2] = default_group if default_group != "DIRECT" else (group_names[0] if group_names else "DIRECT")
+                rewritten = ",".join(parts)
+                if rewritten not in proxy_rule_list:
+                    proxy_rule_list.append(rewritten)
 
     # 生成客户端静态 IP 分流规则
     mac_live_ips = get_mac_to_live_ips()
@@ -2139,6 +2734,7 @@ def build_merged_vpn_config(apply_live=True):
     final_rules = []
     final_rules.extend(client_pure_direct_rules)
     final_rules.extend(direct_rule_list)
+    final_rules.extend(reject_rule_list)
     final_rules.extend(client_proxy_rules)
     final_rules.extend(proxy_rule_list)
     final_rules.append(f"MATCH,{default_group}")
@@ -2155,11 +2751,11 @@ def build_merged_vpn_config(apply_live=True):
     out.extend(all_proxy_lines)
     out.append("proxy-groups:\n")
     for bg in built_groups:
-        out.append(f"  - name: {bg['name']}\n")
+        out.append(f"  - name: {_yaml_quote(bg['name'])}\n")
         out.append("    type: select\n")
         out.append("    proxies:\n")
         for n in bg["nodes"]:
-            out.append(f"    - {n}\n")
+            out.append(f"    - {_yaml_quote(n)}\n")
     out.append("rules:\n")
     for r in final_rules:
         out.append(f"  - {r}\n")
@@ -2180,28 +2776,27 @@ def build_merged_vpn_config(apply_live=True):
     )
 
     os.makedirs(merged_dir, exist_ok=True)
-    with open(merged_yaml, "w", encoding="utf-8", newline="\n") as f:
-        f.writelines(out)
+    _write_text_safe(merged_yaml, "".join(out))
 
     profile_title = " + ".join(group_names) if len(group_names) > 1 else (group_names[0] if group_names else "Mihomo")
     meta_path = os.path.join(merged_dir, "meta")
+    existing_added = _read_kv_meta(meta_path).get("ADDED") or str(int(time.time()))
     _write_kv_meta(meta_path, {
         "NAME": f"自适应分流 ({profile_title})" if len(group_names) > 1 else profile_title,
         "TYPE": "mihomo",
         "SOURCE": "merged",
-        "ADDED": str(int(time.time()))
+        "ADDED": existing_added
     })
 
     if apply_live:
         try:
-            active_file = "/etc/mu300/vpn/active"
+            active_file = f"{VPN_BASE_DIR}/active"
             need_full_restart = False
             if os.path.exists(active_file):
                 with open(active_file, "r", encoding="utf-8") as af:
                     cur_act = af.read().strip()
                 if cur_act != "mihomo":
-                    with open(active_file, "w", encoding="utf-8", newline="\n") as af:
-                        af.write("mihomo\n")
+                    _write_text_safe(active_file, "mihomo\n")
                     need_full_restart = True
 
             hot_reloaded = False
@@ -2214,8 +2809,7 @@ def build_merged_vpn_config(apply_live=True):
                     if m_tail:
                         rt_tail = rt_content[m_tail.start():]
                         full_rt_yaml = "".join(out) + "\n" + rt_tail
-                        with open(runtime_yaml_path, "w", encoding="utf-8", newline="\n") as wf:
-                            wf.write(full_rt_yaml)
+                        _write_text_safe(runtime_yaml_path, full_rt_yaml)
                         code, _ = mihomo_controller_request("PUT", "/configs?force=true", body={"payload": full_rt_yaml}, timeout=3.5)
                         if code in (200, 204):
                             hot_reloaded = True
@@ -2271,17 +2865,23 @@ def parse_mihomo_proxies_and_groups(yaml_path):
 
         if current_section == 'proxies':
             lead_spaces = len(line) - len(line.lstrip(' '))
-            if stripped.startswith('- ') and (item_dash_indent is None or lead_spaces <= item_dash_indent):
+            if (stripped.startswith('- ') or stripped == '-') and (item_dash_indent is None or lead_spaces <= item_dash_indent):
                 if item_dash_indent is None:
                     item_dash_indent = lead_spaces
                 base_sub_indent = None
                 curr_proxy = {}
                 proxies.append(curr_proxy)
-                item_content = stripped[2:].strip()
-                if ':' in item_content:
+                item_content = stripped[2:].strip() if len(stripped) > 1 else ''
+                if item_content.startswith('{'):
+                    flow_obj = _parse_flow_mapping(item_content)
+                    if isinstance(flow_obj, dict):
+                        for fk in ('name', 'type', 'server', 'port', 'udp'):
+                            if fk in flow_obj and flow_obj[fk] != '':
+                                curr_proxy[fk] = str(flow_obj[fk])
+                elif ':' in item_content:
                     k, v = item_content.split(':', 1)
-                    k = k.strip()
-                    v = v.strip().strip("'\"")
+                    k = _yaml_unquote(k)
+                    v = _yaml_unquote(v)
                     if k in ('name', 'type', 'server', 'port', 'udp'):
                         curr_proxy[k] = v
             elif curr_proxy is not None:
@@ -2290,20 +2890,39 @@ def parse_mihomo_proxies_and_groups(yaml_path):
                         base_sub_indent = lead_spaces
                     if lead_spaces == base_sub_indent and ':' in stripped:
                         k, v = stripped.split(':', 1)
-                        k = k.strip()
-                        v = v.strip().strip("'\"")
+                        k = _yaml_unquote(k)
+                        v = _yaml_unquote(v)
                         if k in ('name', 'type', 'server', 'port', 'udp'):
                             curr_proxy[k] = v
 
         elif current_section == 'proxy-groups':
-            if stripped.startswith('- name:'):
-                g_name = stripped.split(':', 1)[1].strip().strip("'\"")
-                curr_group = {'name': g_name, 'proxies': []}
+            lead_spaces = len(line) - len(line.lstrip(' '))
+            if (stripped.startswith('- ') or stripped == '-') and (item_dash_indent is None or lead_spaces <= item_dash_indent):
+                if item_dash_indent is None:
+                    item_dash_indent = lead_spaces
+                after_dash = stripped[2:].strip() if len(stripped) > 1 else ''
+                if after_dash.startswith('{'):
+                    flow_grp = _parse_flow_mapping(after_dash) or {}
+                    g_name = str(flow_grp.get('name', ''))
+                    g_prx = [str(x) for x in (flow_grp.get('proxies') or [])] if isinstance(flow_grp.get('proxies'), list) else []
+                    curr_group = {'name': g_name, 'proxies': g_prx}
+                elif ':' in after_dash:
+                    gk, gv = after_dash.split(':', 1)
+                    curr_group = {'name': _yaml_unquote(gv) if _yaml_unquote(gk) == 'name' else '', 'proxies': []}
+                else:
+                    curr_group = {'name': '', 'proxies': []}
                 proxy_groups.append(curr_group)
             elif curr_group is not None:
                 if stripped.startswith('- '):
-                    node_name = stripped[2:].strip().strip("'\"")
+                    node_name = _yaml_unquote(stripped[2:].strip())
                     curr_group['proxies'].append(node_name)
+                elif ':' in stripped:
+                    gk, gv = stripped.split(':', 1)
+                    gk_u = _yaml_unquote(gk)
+                    if gk_u == 'name' and not curr_group['name']:
+                        curr_group['name'] = _yaml_unquote(gv)
+                    elif gk_u == 'proxies' and gv.strip().startswith('['):
+                        curr_group['proxies'].extend(_parse_flow_sequence(gv.strip()))
 
     proxy_map = {}
     for p in proxies:
@@ -2498,86 +3117,87 @@ def select_vpn_node(profile_id, group_name, node_name):
     if len(sources) > 1 and any(s["id"] == profile_id for s in sources):
         profile_id = 'mihomo'
 
-    sel_path = f'/etc/mu300/vpn/profiles/{profile_id}/panel-selection.json'
-    saved = {}
-    if os.path.exists(sel_path):
+    with _vpn_config_file_lock():
+        sel_path = f'{VPN_BASE_DIR}/profiles/{profile_id}/panel-selection.json'
+        saved = {}
+        if os.path.exists(sel_path):
+            try:
+                with open(sel_path, 'r', encoding='utf-8') as f:
+                    saved = json.load(f)
+                if not isinstance(saved, dict):
+                    saved = {}
+            except Exception:
+                saved = {}
+        saved[group_name] = node_name
         try:
-            with open(sel_path, 'r', encoding='utf-8') as f:
-                saved = json.load(f)
-        except Exception:
-            pass
-    saved[group_name] = node_name
-    try:
-        os.makedirs(os.path.dirname(sel_path), exist_ok=True)
-        with open(sel_path, 'w', encoding='utf-8') as f:
-            json.dump(saved, f, ensure_ascii=False, indent=2)
-    except Exception as e:
-        print(f"[VPN Node Select] 保存选择配置失败: {e}")
+            os.makedirs(os.path.dirname(sel_path), exist_ok=True)
+            _write_text_safe(sel_path, json.dumps(saved, ensure_ascii=False, indent=2))
+        except Exception as e:
+            print(f"[VPN Node Select] 保存选择配置失败: {e}")
 
-    for cfg_path in [f'/etc/mu300/vpn/profiles/{profile_id}/config.yaml', '/run/mu300-vpn/mihomo.yaml']:
-        if not os.path.exists(cfg_path):
-            continue
-        try:
-            with open(cfg_path, 'r', encoding='utf-8', errors='ignore') as f:
-                lines = f.readlines()
-            
-            new_lines = []
-            in_pg = False
-            cur_g_name = None
-            cur_g_proxies = []
-            in_g_proxies = False
+        for cfg_path in [f'{VPN_BASE_DIR}/profiles/{profile_id}/config.yaml', '/run/mu300-vpn/mihomo.yaml']:
+            if not os.path.exists(cfg_path):
+                continue
+            try:
+                with open(cfg_path, 'r', encoding='utf-8', errors='ignore') as f:
+                    lines = f.readlines()
 
-            def flush_group():
-                if cur_g_name and cur_g_proxies:
-                    reordered = list(cur_g_proxies)
-                    if cur_g_name == group_name and node_name in reordered:
-                        reordered.remove(node_name)
-                        reordered.insert(0, node_name)
-                    for px in reordered:
-                        new_lines.append(f"    - {px}\n")
+                new_lines = []
+                in_pg = False
+                cur_g_name = None
+                cur_g_proxies = []
+                in_g_proxies = False
 
-            for line in lines:
-                st = line.strip()
-                if not line.startswith(' ') and not line.startswith('\t') and st.endswith(':'):
-                    sec = st[:-1].strip()
-                    if in_g_proxies:
-                        flush_group()
-                        in_g_proxies = False
-                    in_pg = (sec == 'proxy-groups')
-                    new_lines.append(line)
-                    continue
+                def flush_group():
+                    if cur_g_name and cur_g_proxies:
+                        reordered = list(cur_g_proxies)
+                        if cur_g_name == group_name and node_name in reordered:
+                            reordered.remove(node_name)
+                            reordered.insert(0, node_name)
+                        for px in reordered:
+                            new_lines.append(f"    - {_yaml_quote(px)}\n")
 
-                if in_pg:
-                    if st.startswith('- name:'):
+                for line in lines:
+                    st = line.strip()
+                    if not line.startswith(' ') and not line.startswith('\t') and st.endswith(':'):
+                        sec = st[:-1].strip()
                         if in_g_proxies:
                             flush_group()
                             in_g_proxies = False
-                        cur_g_name = st.split(':', 1)[1].strip().strip("'\"")
-                        cur_g_proxies = []
+                        in_pg = (sec == 'proxy-groups')
                         new_lines.append(line)
-                    elif st.startswith('proxies:'):
-                        in_g_proxies = True
-                        new_lines.append(line)
-                    elif in_g_proxies:
-                        if st.startswith('- '):
-                            pname = st[2:].strip().strip("'\"")
-                            cur_g_proxies.append(pname)
+                        continue
+
+                    if in_pg:
+                        if st.startswith('- name:'):
+                            if in_g_proxies:
+                                flush_group()
+                                in_g_proxies = False
+                            cur_g_name = _yaml_unquote(st.split(':', 1)[1])
+                            cur_g_proxies = []
+                            new_lines.append(f"  - name: {_yaml_quote(cur_g_name)}\n")
+                        elif st.startswith('proxies:'):
+                            in_g_proxies = True
+                            new_lines.append(line)
+                        elif in_g_proxies:
+                            if st.startswith('- '):
+                                pname = _yaml_unquote(st[2:].strip())
+                                cur_g_proxies.append(pname)
+                            else:
+                                flush_group()
+                                in_g_proxies = False
+                                new_lines.append(line)
                         else:
-                            flush_group()
-                            in_g_proxies = False
                             new_lines.append(line)
                     else:
                         new_lines.append(line)
-                else:
-                    new_lines.append(line)
 
-            if in_g_proxies:
-                flush_group()
+                if in_g_proxies:
+                    flush_group()
 
-            with open(cfg_path, 'w', encoding='utf-8') as f:
-                f.writelines(new_lines)
-        except Exception as e:
-            print(f"[VPN Node Select] 重排失败: {e}")
+                _write_text_safe(cfg_path, "".join(new_lines))
+            except Exception as e:
+                print(f"[VPN Node Select] 重排失败: {e}")
 
     code, _ = mihomo_controller_request(
         "PUT",
@@ -2640,10 +3260,9 @@ def add_vpn_subscription(req):
             slug = f"sub-{int(time.time()) % 100000}"
         sub_id = slug[:24]
 
-    s_dir = f"/etc/mu300/vpn/subscriptions/{sub_id}"
+    s_dir = f"{VPN_BASE_DIR}/subscriptions/{sub_id}"
     os.makedirs(s_dir, exist_ok=True)
-    with open(os.path.join(s_dir, "url"), "w", encoding="utf-8", newline="\n") as f:
-        f.write(url + "\n")
+    _write_text_safe(os.path.join(s_dir, "url"), url + "\n")
     _write_kv_meta(os.path.join(s_dir, "meta"), {
         "NAME": name,
         "GROUP": group,
@@ -2899,7 +3518,7 @@ def refresh_vpn_subscription(sub_id="all", only_if_changed=False, force=False, s
         if os.path.isdir(os.path.join(subs_dir, sid_str)):
             targets = [sid_str]
         else:
-            targets = sorted(d for d in os.listdir(subs_dir) if os.path.isdir(os.path.join(subs_dir, d)))
+            return {"ok": 0, "error": f"未找到订阅: {sid_str}"}
 
     if not targets:
         return {"ok": 0, "error": "未找到匹配的订阅"}
@@ -3226,7 +3845,14 @@ def run_mu300_api(method, req=None):
             return {"ok": 1, "text": stdout.strip()}
         return {"ok": 0, "error": stderr.strip() or "empty_response"}
     except subprocess.TimeoutExpired:
-        proc.kill()
+        try:
+            proc.kill()
+        except Exception:
+            pass
+        try:
+            proc.communicate(timeout=2)
+        except Exception:
+            pass
         return {"ok": 0, "error": "timeout"}
     except Exception as e:
         return {"ok": 0, "error": str(e)}
@@ -3259,8 +3885,7 @@ def load_log_policy():
 
 def save_log_policy(policy):
     try:
-        with open(LOG_POLICY_FILE, "w", encoding="utf-8") as f:
-            json.dump(policy, f, ensure_ascii=False, indent=2)
+        _atomic_write_text(LOG_POLICY_FILE, json.dumps(policy, ensure_ascii=False, indent=2), mode=0o644)
     except Exception:
         pass
 
@@ -3332,8 +3957,7 @@ def apply_journald_policy(max_journal_mb=8, retention_days=3):
             f"SystemMaxFileSize={file_max}M\n"
             f"MaxRetentionSec={int(retention_days)}day\n"
         )
-        with open(conf_file, "w", encoding="utf-8") as f:
-            f.write(content)
+        _atomic_write_text(conf_file, content, mode=0o644)
         subprocess.run(["systemctl", "kill", "--kill-who=main", "--signal=SIGUSR2", "systemd-journald.service"], capture_output=True, timeout=5)
     except Exception as e:
         print(f"[Journald Policy Error] {e}")
@@ -3363,8 +3987,7 @@ def apply_mihomo_log_level(level="warning"):
             else:
                 new_txt = f"log-level: {level}\n" + txt
             if new_txt != txt:
-                with open(yp, "w", encoding="utf-8") as f:
-                    f.write(new_txt)
+                _write_text_safe(yp, new_txt)
         except Exception:
             pass
 
@@ -3536,11 +4159,16 @@ def start_log_guardian():
 
 def get_bluetooth_status():
     """读取蓝牙服务状态 (bluetooth.service & mu300-bluetooth.service)"""
-    proc = subprocess.run(["systemctl", "is-active", "bluetooth.service"], capture_output=True, text=True)
-    proc_mu = subprocess.run(["systemctl", "is-active", "mu300-bluetooth.service"], capture_output=True, text=True)
-    running = (proc.stdout.strip() == "active") or (proc_mu.stdout.strip() == "active")
-    proc_en = subprocess.run(["systemctl", "is-enabled", "mu300-bluetooth.service"], capture_output=True, text=True)
-    enabled = proc_en.stdout.strip() == "enabled"
+    running = False
+    enabled = False
+    try:
+        proc = subprocess.run(["systemctl", "is-active", "bluetooth.service"], capture_output=True, text=True, timeout=4)
+        proc_mu = subprocess.run(["systemctl", "is-active", "mu300-bluetooth.service"], capture_output=True, text=True, timeout=4)
+        running = (proc.stdout.strip() == "active") or (proc_mu.stdout.strip() == "active")
+        proc_en = subprocess.run(["systemctl", "is-enabled", "mu300-bluetooth.service"], capture_output=True, text=True, timeout=4)
+        enabled = proc_en.stdout.strip() == "enabled"
+    except Exception:
+        pass
     return {"ok": 1, "running": running, "enabled": enabled}
 
 def toggle_bluetooth_service(desired=None):
@@ -4023,6 +4651,8 @@ COMM_EVENTS_FILE = "/run/mu300/webui-comm-events.json"
 
 AT_SLOT_LOCKS = [AT_LOCK, threading.RLock()]
 SIM_SWITCH_LOCK = threading.Lock()
+SIM_CARDS_DB_LOCK = threading.RLock()
+COMM_EVENTS_LOCK = threading.Lock()
 FLASH_CANCEL_EVENT = threading.Event()
 TRAFFIC_SWAP_LOCK = threading.Lock()
 TRAFFIC_API_CACHE = {"time": 0.0, "data": None}
@@ -4176,14 +4806,16 @@ def _load_json_dict(path, default=None):
     return dict(default)
 
 def load_sim_cards_db():
-    return _load_json_dict(SIM_CARDS_FILE, {"cards": {}})
+    with SIM_CARDS_DB_LOCK:
+        return _load_json_dict(SIM_CARDS_FILE, {"cards": {}})
 
 def save_sim_cards_db(db):
-    if not isinstance(db, dict):
-        db = {"cards": {}}
-    if not isinstance(db.get("cards"), dict):
-        db["cards"] = {}
-    _atomic_write_text(SIM_CARDS_FILE, json.dumps(db, ensure_ascii=False, indent=2), mode=0o600)
+    with SIM_CARDS_DB_LOCK:
+        if not isinstance(db, dict):
+            db = {"cards": {}}
+        if not isinstance(db.get("cards"), dict):
+            db["cards"] = {}
+        _atomic_write_text(SIM_CARDS_FILE, json.dumps(db, ensure_ascii=False, indent=2), mode=0o600)
 
 def load_sim_slot_cache():
     return _load_json_dict(SIM_SLOT_CACHE_FILE, {"0": {}, "1": {}})
@@ -4528,6 +5160,52 @@ def _cycle_start_ymd(reset_day):
     eff_prev = min(rd, calendar.monthrange(py, pm)[1])
     return datetime.date(py, pm, eff_prev).strftime("%Y-%m-%d")
 
+def _safe_int_val(raw, default=0):
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return default
+
+
+def _parse_traffic_ledger_totals(ledger_path, start_ymd, today_ymd):
+    """逐行容错解析流量账本：单行损坏仅跳过该行，绝不将整月累计清零"""
+    cyc_total = 0
+    tdy_total = 0
+    if not os.path.exists(ledger_path):
+        return 0, 0
+    try:
+        with open(ledger_path, "r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                parts = line.strip().split()
+                if len(parts) < 4:
+                    continue
+                kind = parts[0]
+                if kind in ("day", "d"):
+                    d_str = parts[1]
+                    try:
+                        rx_b, tx_b = int(parts[2]), int(parts[3])
+                    except (TypeError, ValueError):
+                        continue
+                    if rx_b < 0 or tx_b < 0:
+                        continue
+                    if d_str >= start_ymd:
+                        cyc_total += (rx_b + tx_b)
+                    if d_str == today_ymd:
+                        tdy_total += (rx_b + tx_b)
+                elif kind == "pending":
+                    try:
+                        p_rx, p_tx = int(parts[2]), int(parts[3])
+                    except (TypeError, ValueError):
+                        continue
+                    if p_rx < 0 or p_tx < 0:
+                        continue
+                    cyc_total += (p_rx + p_tx)
+                    tdy_total += (p_rx + p_tx)
+    except OSError:
+        pass
+    return cyc_total, tdy_total
+
+
 def read_iccid_traffic_summary(iccid, is_active=False, force=False):
     """读取指定 ICCID 的流量账本摘要（当前活动卡直接调 mu300-traffic 实时统计，非活动卡从归档账本零进程秒读）"""
     if is_active:
@@ -4583,33 +5261,15 @@ def read_iccid_traffic_summary(iccid, is_active=False, force=False):
         return {"active": False, "today_bytes": 0, "cycle_bytes": 0, "cap_bytes": 0, "daily_cap_bytes": 0, "pct": 0.0, "used_pct": 0.0, "warn_pct": 90, "reset_day": 1, "plan": ""}
     arc_dir = os.path.join(get_traffic_store_dir(), "by-iccid", clean_id)
     conf = _parse_kv_file(os.path.join(arc_dir, "conf"))
-    reset_day = int(conf.get("RESET_DAY", 1) or 1)
-    cap_b = int(conf.get("CAP", 0) or 0)
-    daily_b = int(conf.get("DAILY", 0) or 0)
-    warn_pct = int(conf.get("WARN", 90) or 90)
+    reset_day = max(1, min(31, _safe_int_val(conf.get("RESET_DAY", 1), 1) or 1))
+    cap_b = max(0, _safe_int_val(conf.get("CAP", 0), 0))
+    daily_b = max(0, _safe_int_val(conf.get("DAILY", 0), 0))
+    warn_pct = max(1, min(100, _safe_int_val(conf.get("WARN", 90), 90) or 90))
     plan = str(conf.get("PLAN", "") or "")
     start_ymd = _cycle_start_ymd(reset_day)
     today_ymd = time.strftime("%Y-%m-%d")
-    cyc_total = 0
-    tdy_total = 0
     ledger_p = os.path.join(arc_dir, "ledger")
-    if os.path.exists(ledger_p):
-        try:
-            with open(ledger_p, "r", encoding="utf-8", errors="ignore") as f:
-                for line in f:
-                    parts = line.strip().split()
-                    if len(parts) >= 4 and parts[0] in ("day", "d"):
-                        d_str = parts[1]
-                        rx_b, tx_b = int(parts[2]), int(parts[3])
-                        if d_str >= start_ymd:
-                            cyc_total += (rx_b + tx_b)
-                        if d_str == today_ymd:
-                            tdy_total += (rx_b + tx_b)
-                    elif len(parts) >= 4 and parts[0] == "pending":
-                        cyc_total += (int(parts[2]) + int(parts[3]))
-                        tdy_total += (int(parts[2]) + int(parts[3]))
-        except Exception:
-            pass
+    cyc_total, tdy_total = _parse_traffic_ledger_totals(ledger_p, start_ymd, today_ymd)
     pct = round((cyc_total / cap_b) * 100.0, 1) if cap_b > 0 else 0.0
     return {
         "active": False,
@@ -4763,34 +5423,35 @@ def save_sim_card_profile(req_data):
     if len(iccid) < 15:
         return {"ok": 0, "error": "请先点击「检测卡槽触点」读取有效 ICCID 后再保存卡片档案"}
 
-    db = load_sim_cards_db()
-    cards = db.setdefault("cards", {})
-    cur = dict(cards.get(iccid) or {})
-    if "nickname" in req_data:
-        cur["nickname"] = str(req_data.get("nickname") or "").strip()[:40]
-    if "phone" in req_data:
-        raw_ph = str(req_data.get("phone") or "").strip()
-        cur["phone"] = re.sub(r"[^0-9+\- ]", "", raw_ph).strip()[:24]
-        cur["phone_source"] = "manual" if cur["phone"] else ""
-    if "carrier_custom" in req_data:
-        cur["carrier_custom"] = str(req_data.get("carrier_custom") or "").strip()[:32]
-    if "notes" in req_data:
-        cur["notes"] = str(req_data.get("notes") or "").strip()[:120]
-    if "reset_day" in req_data:
-        cur["reset_day"] = max(1, min(31, int(req_data.get("reset_day") or 1)))
-    if "cap_gb" in req_data:
-        cur["cap_gb"] = max(0.0, round(float(req_data.get("cap_gb") or 0), 2))
-    if "daily_gb" in req_data:
-        cur["daily_gb"] = max(0.0, round(float(req_data.get("daily_gb") or 0), 2))
-    if "warn_pct" in req_data:
-        cur["warn_pct"] = max(1, min(100, int(req_data.get("warn_pct") or 90)))
-    if "over_limit_action" in req_data:
-        act = str(req_data.get("over_limit_action") or "none")
-        if act in ("none", "cut_data", "switch_sim"):
-            cur["over_limit_action"] = act
-    cur["updated_at"] = int(time.time())
-    cards[iccid] = cur
-    save_sim_cards_db(db)
+    with SIM_CARDS_DB_LOCK:
+        db = load_sim_cards_db()
+        cards = db.setdefault("cards", {})
+        cur = dict(cards.get(iccid) or {})
+        if "nickname" in req_data:
+            cur["nickname"] = str(req_data.get("nickname") or "").strip()[:40]
+        if "phone" in req_data:
+            raw_ph = str(req_data.get("phone") or "").strip()
+            cur["phone"] = re.sub(r"[^0-9+\- ]", "", raw_ph).strip()[:24]
+            cur["phone_source"] = "manual" if cur["phone"] else ""
+        if "carrier_custom" in req_data:
+            cur["carrier_custom"] = str(req_data.get("carrier_custom") or "").strip()[:32]
+        if "notes" in req_data:
+            cur["notes"] = str(req_data.get("notes") or "").strip()[:120]
+        if "reset_day" in req_data:
+            cur["reset_day"] = max(1, min(31, int(req_data.get("reset_day") or 1)))
+        if "cap_gb" in req_data:
+            cur["cap_gb"] = max(0.0, round(float(req_data.get("cap_gb") or 0), 2))
+        if "daily_gb" in req_data:
+            cur["daily_gb"] = max(0.0, round(float(req_data.get("daily_gb") or 0), 2))
+        if "warn_pct" in req_data:
+            cur["warn_pct"] = max(1, min(100, int(req_data.get("warn_pct") or 90)))
+        if "over_limit_action" in req_data:
+            act = str(req_data.get("over_limit_action") or "none")
+            if act in ("none", "cut_data", "switch_sim"):
+                cur["over_limit_action"] = act
+        cur["updated_at"] = int(time.time())
+        cards[iccid] = cur
+        save_sim_cards_db(db)
 
     # 若该 ICCID 正是当前主用上网卡，立即同步至 mu300-traffic；否则同步至其归档账本配置
     active_idx = get_active_sim_slot_idx()
@@ -4898,53 +5559,54 @@ def _sync_vowifi_msisdn_to_cards_db(msisdn, iccid_masked="", iccid=""):
     if not phone:
         return False
 
-    target_iccid = re.sub(r"[^0-9A-Fa-f]", "", str(iccid or "")).upper()
-    db = load_sim_cards_db()
-    cards = db.get("cards") if isinstance(db.get("cards"), dict) else {}
+    with SIM_CARDS_DB_LOCK:
+        target_iccid = re.sub(r"[^0-9A-Fa-f]", "", str(iccid or "")).upper()
+        db = load_sim_cards_db()
+        cards = db.get("cards") if isinstance(db.get("cards"), dict) else {}
 
-    if len(target_iccid) < 15 and im_target:
-        for k in cards:
-            kc = re.sub(r"[^0-9A-Fa-f]", "", str(k or "")).upper()
-            if len(kc) >= 15 and mask_iccid(kc) == im_target:
-                target_iccid = kc
-                break
-
-    if len(target_iccid) < 15 and im_target:
-        for s_idx in (2, 1):
-            ov = (EUICC_OVERVIEW_CACHE.get(s_idx) or {}).get("data") or {}
-            for p in (ov.get("profiles") or []):
-                if str(p.get("iccid_masked") or "").strip() == im_target and p.get("iccid"):
-                    kc = re.sub(r"[^0-9A-Fa-f]", "", str(p.get("iccid") or "")).upper()
-                    if len(kc) >= 15:
-                        target_iccid = kc
-                        break
-            if len(target_iccid) >= 15:
-                break
-
-    if len(target_iccid) < 15 and im_target:
-        slot_cache = load_sim_slot_cache()
-        for rec in slot_cache.values():
-            if isinstance(rec, dict) and rec.get("iccid"):
-                kc = re.sub(r"[^0-9A-Fa-f]", "", str(rec.get("iccid") or "")).upper()
+        if len(target_iccid) < 15 and im_target:
+            for k in cards:
+                kc = re.sub(r"[^0-9A-Fa-f]", "", str(k or "")).upper()
                 if len(kc) >= 15 and mask_iccid(kc) == im_target:
                     target_iccid = kc
                     break
 
-    if len(target_iccid) < 15:
-        return False
+        if len(target_iccid) < 15 and im_target:
+            for s_idx in (2, 1):
+                ov = (EUICC_OVERVIEW_CACHE.get(s_idx) or {}).get("data") or {}
+                for p in (ov.get("profiles") or []):
+                    if str(p.get("iccid_masked") or "").strip() == im_target and p.get("iccid"):
+                        kc = re.sub(r"[^0-9A-Fa-f]", "", str(p.get("iccid") or "")).upper()
+                        if len(kc) >= 15:
+                            target_iccid = kc
+                            break
+                if len(target_iccid) >= 15:
+                    break
 
-    cur = dict(cards.get(target_iccid) or {})
-    if cur.get("phone") and cur.get("phone_source") == "manual":
-        return False
-    if cur.get("phone") == phone and cur.get("phone_source") == "ims":
-        return False
-    cur["phone"] = phone
-    cur["phone_source"] = "ims"
-    cur["updated_at"] = int(time.time())
-    cards[target_iccid] = cur
-    db["cards"] = cards
-    save_sim_cards_db(db)
-    return True
+        if len(target_iccid) < 15 and im_target:
+            slot_cache = load_sim_slot_cache()
+            for rec in slot_cache.values():
+                if isinstance(rec, dict) and rec.get("iccid"):
+                    kc = re.sub(r"[^0-9A-Fa-f]", "", str(rec.get("iccid") or "")).upper()
+                    if len(kc) >= 15 and mask_iccid(kc) == im_target:
+                        target_iccid = kc
+                        break
+
+        if len(target_iccid) < 15:
+            return False
+
+        cur = dict(cards.get(target_iccid) or {})
+        if cur.get("phone") and cur.get("phone_source") == "manual":
+            return False
+        if cur.get("phone") == phone and cur.get("phone_source") == "ims":
+            return False
+        cur["phone"] = phone
+        cur["phone_source"] = "ims"
+        cur["updated_at"] = int(time.time())
+        cards[target_iccid] = cur
+        db["cards"] = cards
+        save_sim_cards_db(db)
+        return True
 
 
 def _collect_card_phones(mod=None):
@@ -5459,18 +6121,19 @@ def save_comm_push_conf(req_data):
     return res
 
 def record_comm_event(kind, title, detail, ok=True):
-    os.makedirs("/run/mu300", exist_ok=True)
-    cur = _load_json_dict(COMM_EVENTS_FILE, {"items": []})
-    items = cur.get("items") if isinstance(cur.get("items"), list) else []
-    items.insert(0, {
-        "time": time.strftime("%Y-%m-%d %H:%M:%S"),
-        "kind": kind,
-        "title": str(title)[:80],
-        "detail": str(detail)[:160],
-        "ok": bool(ok),
-    })
-    cur["items"] = items[:30]
-    _atomic_write_text(COMM_EVENTS_FILE, json.dumps(cur, ensure_ascii=False), mode=0o600)
+    with COMM_EVENTS_LOCK:
+        os.makedirs("/run/mu300", exist_ok=True)
+        cur = _load_json_dict(COMM_EVENTS_FILE, {"items": []})
+        items = cur.get("items") if isinstance(cur.get("items"), list) else []
+        items.insert(0, {
+            "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "kind": kind,
+            "title": str(title)[:80],
+            "detail": str(detail)[:160],
+            "ok": bool(ok),
+        })
+        cur["items"] = items[:30]
+        _atomic_write_text(COMM_EVENTS_FILE, json.dumps(cur, ensure_ascii=False), mode=0o600)
 
 def _post_bytes_url(url, raw_bytes, headers=None, timeout=8):
     hdrs = {"Content-Type": "application/json; charset=utf-8", "User-Agent": "U30Air-WebUI/1.0"}
@@ -6092,12 +6755,138 @@ def handle_sim_comm_api(method, req_data):
 
     return None
 
+QUOTA_FAILOVER_COOLDOWN_SEC = 300
+RING_ALERT_DEBOUNCE_SEC = 25.0
+
+
+def _seen_sms_from_list(items, max_items=200):
+    od = collections.OrderedDict()
+    for raw in (items or []):
+        k = str(raw or "").strip()
+        if not k:
+            continue
+        if k in od:
+            od.move_to_end(k)
+        else:
+            od[k] = None
+    while len(od) > max_items:
+        od.popitem(last=False)
+    return od
+
+
+def _seen_sms_add(seen_od, sig, max_items=200):
+    k = str(sig or "").strip()
+    if not k or k in seen_od:
+        return False
+    seen_od[k] = None
+    while len(seen_od) > max_items:
+        seen_od.popitem(last=False)
+    return True
+
+
+def _should_emit_ring_alert(ring_cache, slot_num, disp_num, now=None, window_sec=RING_ALERT_DEBOUNCE_SEC):
+    cur_now = float(time.time() if now is None else now)
+    for rk, rts in list(ring_cache.items()):
+        if (cur_now - float(rts)) > max(300.0, window_sec * 4):
+            ring_cache.pop(rk, None)
+    key = (int(slot_num), str(disp_num or "未知来电号码"))
+    last_ts = ring_cache.get(key)
+    if last_ts is not None and (cur_now - last_ts) < window_sec:
+        return False
+    if key[1] == "未知来电号码":
+        slot_any_ts = ring_cache.get((int(slot_num), "__ANY__"))
+        if slot_any_ts is not None and (cur_now - slot_any_ts) < window_sec:
+            return False
+    ring_cache[key] = cur_now
+    ring_cache[(int(slot_num), "__ANY__")] = cur_now
+    return True
+
+
+def _check_and_trigger_quota_failover(slot_idx, failover_ctx, now=None):
+    cur_now = float(time.time() if now is None else now)
+    auto_switched = failover_ctx.setdefault("auto_switched", set())
+    cooldown_map = failover_ctx.setdefault("cooldown", {})
+    pending = failover_ctx.get("pending")
+
+    if pending is not None:
+        if SIM_SWITCH_STATE.get("running"):
+            return False
+        p_key = pending["key"]
+        if SIM_SWITCH_STATE.get("ok") == 1 and (get_active_sim_slot_idx() + 1) == pending["target_slot"]:
+            auto_switched.add(p_key)
+            cooldown_map.pop(p_key, None)
+        else:
+            cooldown_map[p_key] = cur_now + QUOTA_FAILOVER_COOLDOWN_SEC
+        failover_ctx["pending"] = None
+
+    slot_cache = load_sim_slot_cache()
+    cur_iccid = re.sub(r"[^0-9A-Fa-f]", "", str((slot_cache.get(str(slot_idx)) or {}).get("iccid") or "")).upper()
+    if not cur_iccid:
+        return False
+
+    sync_iccid_traffic_ledger(cur_iccid, slot_idx)
+    cards_map = load_sim_cards_db().get("cards") or {}
+    prof = cards_map.get(cur_iccid) or {}
+    if prof.get("over_limit_action") != "switch_sim":
+        return False
+
+    tr = read_iccid_traffic_summary(cur_iccid, is_active=True, force=True)
+    over_month = tr.get("cap_bytes", 0) > 0 and tr.get("cycle_bytes", 0) >= tr.get("cap_bytes", 0)
+    over_day = tr.get("daily_cap_bytes", 0) > 0 and tr.get("today_bytes", 0) >= tr.get("daily_cap_bytes", 0)
+    if not (over_month or over_day):
+        return False
+
+    reset_day = max(1, min(31, _safe_int_val(prof.get("reset_day", tr.get("reset_day", 1)), 1) or 1))
+    cycle_key = f"month:{_cycle_start_ymd(reset_day)}" if over_month else f"day:{time.strftime('%Y-%m-%d', time.localtime(cur_now))}"
+    sw_key = (cur_iccid, cycle_key)
+    if sw_key in auto_switched:
+        return False
+    if cur_now < float(cooldown_map.get(sw_key, 0)):
+        return False
+
+    backup_slot = 2 if int(slot_idx) == 0 else 1
+    probe_res = probe_sim_slot(backup_slot, power_sim=True, check_euicc=False) or {}
+    standby_iccid = re.sub(r"[^0-9A-Fa-f]", "", str(probe_res.get("iccid") or "")).upper()
+    standby_cpin = str(probe_res.get("cpin") or "").upper()
+    if not probe_res.get("ok") or standby_cpin != "READY" or len(standby_iccid) < 15:
+        cooldown_map[sw_key] = cur_now + QUOTA_FAILOVER_COOLDOWN_SEC
+        return False
+
+    standby_tr = read_iccid_traffic_summary(standby_iccid, is_active=False)
+    standby_prof = cards_map.get(standby_iccid) or {}
+    st_cap_b = int(standby_tr.get("cap_bytes", 0) or 0) or int(round(float(standby_prof.get("cap_gb", 0) or 0) * 1073741824))
+    st_daily_b = int(standby_tr.get("daily_cap_bytes", 0) or 0) or int(round(float(standby_prof.get("daily_gb", 0) or 0) * 1073741824))
+    if (st_cap_b > 0 and standby_tr.get("cycle_bytes", 0) >= st_cap_b) or (
+        st_daily_b > 0 and standby_tr.get("today_bytes", 0) >= st_daily_b
+    ):
+        cooldown_map[sw_key] = cur_now + QUOTA_FAILOVER_COOLDOWN_SEC
+        return False
+
+    sw_r = start_live_sim_switch(backup_slot, wan_wait=45, make_default=False, reason="quota_failover") or {}
+    if not sw_r.get("ok"):
+        cooldown_map[sw_key] = cur_now + QUOTA_FAILOVER_COOLDOWN_SEC
+        return False
+
+    if SIM_SWITCH_STATE.get("running"):
+        failover_ctx["pending"] = {"key": sw_key, "target_slot": backup_slot}
+    else:
+        auto_switched.add(sw_key)
+        cooldown_map.pop(sw_key, None)
+
+    dispatch_comm_push(
+        f"[流量超限自动切卡] SIM {slot_idx + 1} -> SIM {backup_slot}",
+        f"SIM {slot_idx + 1} ({prof.get('nickname') or mask_iccid(cur_iccid)}) 已达设定流量上限，正在自动热切换至备用卡 SIM {backup_slot}。",
+        category="quota_switch",
+    )
+    return True
+
+
 def start_comm_and_quota_watcher():
     """
     极轻量后台通信与配额守护线程 (零额外常驻进程):
-    1. 实时监控 URC 日志中的来电 (+CLIP / RING) 与新短信提示 (+CMTI)，按策略自动拒接来电并推送通知
-    2. 新短信自动识别 4~8 位验证码推送到 Bark / Telegram / Webhook
-    3. 检查当前 SIM 独立流量上限：若配置了 over_limit_action == 'switch_sim' 且达到 100%，自动热切至备用流量卡
+    1. 实时监控 URC 日志中的来电 (+CLIP / RING) 与新短信提示 (+CMTI)，按策略自动拒接来电并防抖推送通知
+    2. 新短信按触发卡槽独立读取并识别 4~8 位验证码推送到 Bark / Telegram / Webhook
+    3. 检查当前 SIM 独立流量上限：若配置了 over_limit_action == 'switch_sim' 且达到 100%，校验副卡在位与配额后自动热切
     """
     def _watcher_loop():
         time.sleep(8)
@@ -6106,18 +6895,18 @@ def start_comm_and_quota_watcher():
         last_sms_poll = 0.0
         last_quota_poll = 0.0
         last_keepalive_poll = 0.0
-        auto_switched_iccids = set()
+        failover_ctx = {"auto_switched": set(), "cooldown": {}, "pending": None}
+        ring_debounce_cache = {}
         _sync_tg_bot_worker()
 
-        # 初始化已有短信已读指纹，避免服务重启时重复推送历史旧短信
         seen_data = _load_json_dict(COMM_PUSH_SEEN_FILE, {"sms": []})
-        seen_sms = set(seen_data.get("sms") or [])
+        seen_sms = _seen_sms_from_list(seen_data.get("sms") or [], max_items=200)
         if not seen_sms:
             init_msgs = list_slot_sms().get("messages") or []
-            for m in init_msgs:
-                seen_sms.add(f"{m.get('slot', 1)}:{m.get('id')}:{m.get('time')}")
+            for m in reversed(init_msgs):
+                _seen_sms_add(seen_sms, f"{m.get('slot', 1)}:{m.get('id')}:{m.get('time')}", max_items=200)
             if seen_sms:
-                _atomic_write_text(COMM_PUSH_SEEN_FILE, json.dumps({"sms": list(seen_sms)[-200:]}), mode=0o600)
+                _atomic_write_text(COMM_PUSH_SEEN_FILE, json.dumps({"sms": list(seen_sms.keys())}), mode=0o600)
 
         while True:
             time.sleep(10)
@@ -6131,8 +6920,8 @@ def start_comm_and_quota_watcher():
                     if ok_clip:
                         clip_armed_slot = slot_idx
 
-                # 1. 零 AT 开销增量扫描内存 URC 日志 (/run/mu300-at*/urc/*.log)
-                cmti_hit = False
+                cmti_slots = set()
+                now_scan = time.time()
                 for s_i, urc_p in ((0, "/run/mu300-at/urc/stty_nr0.log"), (1, "/run/mu300-at4/urc/stty_nr3.log")):
                     if not os.path.exists(urc_p):
                         continue
@@ -6154,7 +6943,7 @@ def start_comm_and_quota_watcher():
                     for raw_l in chunk.splitlines():
                         l = raw_l.strip()
                         if "+CMTI:" in l:
-                            cmti_hit = True
+                            cmti_slots.add(s_i + 1)
                         elif l.startswith("+CLIP:"):
                             m_cl = re.search(r'\+CLIP:\s*"([^"]*)"', l)
                             if m_cl and m_cl.group(1):
@@ -6169,61 +6958,50 @@ def start_comm_and_quota_watcher():
                         if p_cfg.get("auto_hangup_calls"):
                             _slot_at(s_i, "AT+CHUP", timeout=4)
                             hung = True
-                        act_str = "已自动挂断防打扰" if hung else "正在振铃"
-                        record_comm_event("call", f"SIM {s_i + 1} 来电: {disp_num}", act_str, ok=True)
-                        if p_cfg.get("enabled") and p_cfg.get("push_calls", True):
-                            dispatch_comm_push(
-                                f"[SIM {s_i + 1} 来电提醒] {disp_num}",
-                                f"来电号码: {disp_num}\n处理状态: {act_str}\n时间: {time.strftime('%Y-%m-%d %H:%M:%S')}",
-                                category="call",
-                                meta={"slot": s_i + 1, "caller": disp_num, "auto_hung_up": hung},
-                            )
+                        if _should_emit_ring_alert(ring_debounce_cache, s_i + 1, disp_num, now=now_scan):
+                            act_str = "已自动挂断防打扰" if hung else "正在振铃"
+                            record_comm_event("call", f"SIM {s_i + 1} 来电: {disp_num}", act_str, ok=True)
+                            if p_cfg.get("enabled") and p_cfg.get("push_calls", True):
+                                dispatch_comm_push(
+                                    f"[SIM {s_i + 1} 来电提醒] {disp_num}",
+                                    f"来电号码: {disp_num}\n处理状态: {act_str}\n时间: {time.strftime('%Y-%m-%d %H:%M:%S')}",
+                                    category="call",
+                                    meta={"slot": s_i + 1, "caller": disp_num, "auto_hung_up": hung},
+                                )
 
-                # 2. 新短信轮询与 Bark / TG / Webhook 推送 (URC 命中立即读，平时每 35s 巡检一次)
                 now = time.time()
                 p_cfg = load_comm_push_conf()
-                if cmti_hit or (p_cfg.get("enabled") and p_cfg.get("push_sms", True) and (now - last_sms_poll >= 35)):
+                slots_to_read = sorted(cmti_slots)
+                if p_cfg.get("enabled") and p_cfg.get("push_sms", True) and (now - last_sms_poll >= 35):
                     last_sms_poll = now
-                    sms_res = list_slot_sms(slot_idx + 1)
-                    msgs = sms_res.get("messages") or []
-                    dirty_seen = False
-                    for m in reversed(msgs):
-                        sig = f"{slot_idx + 1}:{m.get('id')}:{m.get('time')}"
-                        if sig in seen_sms:
-                            continue
-                        seen_sms.add(sig)
-                        dirty_seen = True
-                        if p_cfg.get("enabled") and p_cfg.get("push_sms", True):
-                            otp = m.get("otp_code") or extract_sms_otp(m.get("text", ""))
-                            sender = m.get("sender") or "未知号码"
-                            title = f"[SIM {slot_idx + 1} 新短信] {('验证码 ' + otp) if otp else ('来自 ' + sender)}"
-                            body = f"发件人: {sender}\n时间: {m.get('time', '')}\n内容: {m.get('text', '')}"
-                            dispatch_comm_push(title, body, category="sms", otp_code=otp, meta={"slot": slot_idx + 1, "sender": sender})
-                    if dirty_seen:
-                        _atomic_write_text(COMM_PUSH_SEEN_FILE, json.dumps({"sms": list(seen_sms)[-200:]}), mode=0o600)
+                    if (slot_idx + 1) not in slots_to_read:
+                        slots_to_read.append(slot_idx + 1)
+                elif cmti_slots and (slot_idx + 1) in cmti_slots:
+                    last_sms_poll = now
 
-                # 3. 独立流量超额自动切换备用 SIM 卡巡检 (每 60s 一次)
-                if now - last_quota_poll >= 60:
-                    last_quota_poll = now
-                    slot_cache = load_sim_slot_cache()
-                    cur_iccid = str((slot_cache.get(str(slot_idx)) or {}).get("iccid") or "")
-                    if cur_iccid and cur_iccid not in auto_switched_iccids:
-                        sync_iccid_traffic_ledger(cur_iccid, slot_idx)
-                        prof = (load_sim_cards_db().get("cards") or {}).get(cur_iccid) or {}
-                        if prof.get("over_limit_action") == "switch_sim":
-                            tr = read_iccid_traffic_summary(cur_iccid, is_active=True, force=True)
-                            over_month = tr["cap_bytes"] > 0 and tr["cycle_bytes"] >= tr["cap_bytes"]
-                            over_day = tr["daily_cap_bytes"] > 0 and tr["today_bytes"] >= tr["daily_cap_bytes"]
-                            if over_month or over_day:
-                                backup_slot = 2 if slot_idx == 0 else 1
-                                auto_switched_iccids.add(cur_iccid)
-                                sw_r = start_live_sim_switch(backup_slot, wan_wait=45, make_default=False, reason="quota_failover")
-                                if sw_r.get("ok"):
-                                    dispatch_comm_push(
-                                        f"[流量超限自动切卡] SIM {slot_idx + 1} -> SIM {backup_slot}",
-                                        f"SIM {slot_idx + 1} ({prof.get('nickname') or mask_iccid(cur_iccid)}) 已达设定流量上限，正在自动热切换至备用卡 SIM {backup_slot}。",
-                                        category="quota_switch",
-                                    )
+                if slots_to_read:
+                    dirty_seen = False
+                    for target_slot in slots_to_read:
+                        sms_res = list_slot_sms(target_slot)
+                        msgs = sms_res.get("messages") or []
+                        for m in reversed(msgs):
+                            sig = f"{target_slot}:{m.get('id')}:{m.get('time')}"
+                            if not _seen_sms_add(seen_sms, sig, max_items=200):
+                                continue
+                            dirty_seen = True
+                            if p_cfg.get("enabled") and p_cfg.get("push_sms", True):
+                                otp = m.get("otp_code") or extract_sms_otp(m.get("text", ""))
+                                sender = m.get("sender") or "未知号码"
+                                title = f"[SIM {target_slot} 新短信] {('验证码 ' + otp) if otp else ('来自 ' + sender)}"
+                                body = f"发件人: {sender}\n时间: {m.get('time', '')}\n内容: {m.get('text', '')}"
+                                dispatch_comm_push(title, body, category="sms", otp_code=otp, meta={"slot": target_slot, "sender": sender})
+                    if dirty_seen:
+                        _atomic_write_text(COMM_PUSH_SEEN_FILE, json.dumps({"sms": list(seen_sms.keys())}), mode=0o600)
+
+                if failover_ctx.get("pending") is not None or (now - last_quota_poll >= 60):
+                    if now - last_quota_poll >= 60:
+                        last_quota_poll = now
+                    _check_and_trigger_quota_failover(slot_idx, failover_ctx, now=now)
 
                 # 4. 消费 Phase 3 VoWiFi 守护进程产出的短信/来电推送队列
                 _drain_vowifi_push_events()
@@ -6243,10 +7021,61 @@ def start_comm_and_quota_watcher():
 
     threading.Thread(target=_watcher_loop, daemon=True).start()
 
+MAX_LOGIN_FAILURE_IPS = 256
+LOGIN_FAILURE_RECORD_TTL_SEC = 900
+
+
+def _prune_and_get_login_failure(client_ip, now):
+    with STATE_LOCK:
+        for ip_k, rec in list(LOGIN_FAILURES.items()):
+            if not isinstance(rec, dict):
+                LOGIN_FAILURES.pop(ip_k, None)
+                continue
+            until_ts = float(rec.get("until", 0) or 0)
+            last_ts = float(rec.get("last", 0) or 0)
+            if (until_ts > 0 and until_ts <= now and (last_ts == 0 or (now - last_ts) >= 60)) or (
+                until_ts == 0 and last_ts > 0 and (now - last_ts) > LOGIN_FAILURE_RECORD_TTL_SEC
+            ):
+                LOGIN_FAILURES.pop(ip_k, None)
+        return dict(LOGIN_FAILURES.get(client_ip, {"count": 0, "until": 0, "last": 0}))
+
+
+def _record_login_failure(client_ip, now):
+    with STATE_LOCK:
+        _prune_and_get_login_failure(client_ip, now)
+        cur = LOGIN_FAILURES.get(client_ip, {"count": 0, "until": 0, "last": 0})
+        if cur.get("until", 0) and float(cur["until"]) <= now:
+            cnt = 1
+        else:
+            cnt = int(cur.get("count", 0)) + 1
+        LOGIN_FAILURES[client_ip] = {
+            "count": cnt,
+            "until": (now + 60) if cnt >= 5 else 0,
+            "last": now,
+        }
+        while len(LOGIN_FAILURES) > MAX_LOGIN_FAILURE_IPS:
+            evict_k = min(
+                LOGIN_FAILURES.keys(),
+                key=lambda k: (
+                    1 if float(LOGIN_FAILURES[k].get("until", 0) or 0) > now else 0,
+                    float(LOGIN_FAILURES[k].get("last", 0) or 0),
+                ),
+            )
+            if evict_k == client_ip and len(LOGIN_FAILURES) > 1:
+                other_keys = [k for k in LOGIN_FAILURES.keys() if k != client_ip]
+                evict_k = min(
+                    other_keys,
+                    key=lambda k: (
+                        1 if float(LOGIN_FAILURES[k].get("until", 0) or 0) > now else 0,
+                        float(LOGIN_FAILURES[k].get("last", 0) or 0),
+                    ),
+                )
+            LOGIN_FAILURES.pop(evict_k, None)
+
+
 def handle_login_request(client_ip, req_json):
     now = time.time()
-    with STATE_LOCK:
-        fail_rec = dict(LOGIN_FAILURES.get(client_ip, {"count": 0, "until": 0}))
+    fail_rec = _prune_and_get_login_failure(client_ip, now)
     if fail_rec["until"] > now:
         wait_s = max(1, int(fail_rec["until"] - now))
         return 429, {"ok": 0, "error": f"密码错误次数过多，请等待 {wait_s} 秒后再试"}, None
@@ -6254,6 +7083,12 @@ def handle_login_request(client_ip, req_json):
     username = str(req_json.get("username", "")).strip()
     password = str(req_json.get("password", ""))
     remember = bool(req_json.get("remember", True))
+
+    if not _is_webui_login_user_allowed(username):
+        _record_login_failure(client_ip, now)
+        if username == "root":
+            return 403, {"ok": 0, "error": "已禁止 root 账号直接登录 Web 面板，请使用普通系统账号 (如 ubuntu)"}, None
+        return 401, {"ok": 0, "error": "用户名或密码错误"}, None
 
     if verify_system_password(username, password):
         token = secrets.token_hex(32)
@@ -6267,15 +7102,9 @@ def handle_login_request(client_ip, req_json):
         save_sessions()
         cookie = f"u30_session={token}; Path=/; Max-Age={duration}; SameSite=Lax; HttpOnly"
         print(f"[Auth] 用户 {username} 登录成功")
-        return 200, {"ok": 1, "username": username, "token": token}, cookie
+        return 200, {"ok": 1, "username": username}, cookie
 
-    with STATE_LOCK:
-        cur = LOGIN_FAILURES.get(client_ip, {"count": 0, "until": 0})
-        cnt = int(cur.get("count", 0)) + 1
-        LOGIN_FAILURES[client_ip] = {
-            "count": cnt,
-            "until": (now + 60) if cnt >= 5 else 0
-        }
+    _record_login_failure(client_ip, now)
     return 401, {"ok": 0, "error": "用户名或密码错误"}, None
 
 def handle_logout_request(token):
@@ -6291,8 +7120,7 @@ def handle_logout_request(token):
 
 def handle_password_change_request(client_ip, current_token, username, req_json):
     now = time.time()
-    with STATE_LOCK:
-        fail_rec = dict(LOGIN_FAILURES.get(client_ip, {"count": 0, "until": 0}))
+    fail_rec = _prune_and_get_login_failure(client_ip, now)
     if fail_rec["until"] > now:
         wait_s = max(1, int(fail_rec["until"] - now))
         return 429, {"ok": 0, "error": f"密码错误次数过多，请等待 {wait_s} 秒后再试"}, None
@@ -6318,13 +7146,7 @@ def handle_password_change_request(client_ip, current_token, username, req_json)
         return 400, {"ok": 0, "error": "新密码不能与当前密码相同"}, None
 
     if not verify_system_password(username, old_password):
-        with STATE_LOCK:
-            cur = LOGIN_FAILURES.get(client_ip, {"count": 0, "until": 0})
-            cnt = int(cur.get("count", 0)) + 1
-            LOGIN_FAILURES[client_ip] = {
-                "count": cnt,
-                "until": (now + 60) if cnt >= 5 else 0
-            }
+        _record_login_failure(client_ip, now)
         return 403, {"ok": 0, "error": "当前密码不正确"}, None
 
     ok, msg = update_system_password(username, new_password)
@@ -6355,15 +7177,161 @@ def handle_password_change_request(client_ip, current_token, username, req_json)
     return 200, {
         "ok": 1,
         "username": username,
-        "token": new_token,
         "revoked_sessions": revoked_others,
         "msg": f"系统与面板密码已同步更新（已清理其他登录会话 {revoked_others} 个）"
     }, cookie
+
+MAX_HTTP_WORKER_THREADS = 32
+_TAILSCALE_CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
+_LOCAL_IFACE_IPS_CACHE = {"time": 0.0, "ips": set()}
+
+
+def _get_local_interface_ips():
+    now = time.time()
+    if (now - _LOCAL_IFACE_IPS_CACHE["time"]) < 15.0 and _LOCAL_IFACE_IPS_CACHE["ips"]:
+        return _LOCAL_IFACE_IPS_CACHE["ips"]
+    ips = {"127.0.0.1", "::1", "192.168.78.1"}
+    try:
+        _, gw_ip = get_lan_subnet()
+        if gw_ip:
+            ips.add(gw_ip)
+    except Exception:
+        pass
+    if sys.platform.startswith("linux"):
+        try:
+            proc = subprocess.run(["ip", "-o", "addr", "show"], capture_output=True, text=True, timeout=1.2)
+            if proc.returncode == 0:
+                for m in re.finditer(r"\binet6?\s+([^\s/]+)", proc.stdout):
+                    ips.add(m.group(1).split("%", 1)[0].lower())
+        except Exception:
+            pass
+    _LOCAL_IFACE_IPS_CACHE["time"] = now
+    _LOCAL_IFACE_IPS_CACHE["ips"] = ips
+    return ips
+
+
+def _parse_host_port_header(raw_host):
+    s = str(raw_host or "").strip()
+    if not s or any(ch in s for ch in ("/", "\\", "@", " ", "\t", "\r", "\n")):
+        return None, None
+    if s.startswith("["):
+        m = re.fullmatch(r"\[([^\]]+)\](?::(\d{1,5}))?", s)
+        if not m:
+            return None, None
+        h_raw, p_raw = m.group(1), m.group(2)
+        h_clean = h_raw.split("%", 1)[0]
+        try:
+            ip6 = ipaddress.IPv6Address(h_clean)
+        except ValueError:
+            return None, None
+        port = int(p_raw) if p_raw is not None else None
+        if port is not None and not (1 <= port <= 65535):
+            return None, None
+        return ip6.compressed.lower(), port
+    if ":" in s:
+        h_part, p_part = s.rsplit(":", 1)
+        if ":" in h_part or not p_part.isdigit():
+            return None, None
+        port = int(p_part)
+        if not (1 <= port <= 65535):
+            return None, None
+    else:
+        h_part, port = s, None
+    h_norm = h_part.lower().rstrip(".")
+    if not h_norm:
+        return None, None
+    return h_norm, port
+
+
+def _is_allowed_host(host_hdr):
+    h_norm, _port = _parse_host_port_header(host_hdr)
+    if not h_norm:
+        return False
+    if h_norm == "localhost":
+        return True
+    extra_allowed = os.environ.get("U30_ALLOWED_HOSTS", "").strip()
+    if extra_allowed:
+        allowed_set = {x.strip().lower().rstrip(".") for x in extra_allowed.split(",") if x.strip()}
+        if h_norm in allowed_set:
+            return True
+    if ":" in h_norm:
+        try:
+            ipaddress.IPv6Address(h_norm)
+            return True
+        except ValueError:
+            return False
+    try:
+        ip4 = ipaddress.IPv4Address(h_norm)
+    except ValueError:
+        return False
+    if ip4.is_loopback or ip4.is_private or ip4.is_link_local or (ip4 in _TAILSCALE_CGNAT_NET):
+        return True
+    return str(ip4) in _get_local_interface_ips()
+
+
+def _check_post_csrf_headers(headers):
+    if headers is None:
+        return True
+    host_hdr = headers.get("Host", "")
+    req_host, req_port = _parse_host_port_header(host_hdr)
+    if not req_host:
+        return False
+
+    origin_hdr = headers.get("Origin")
+    if origin_hdr is not None:
+        origin_s = origin_hdr.strip()
+        if not origin_s or origin_s.lower() == "null":
+            return False
+        parsed = urllib.parse.urlsplit(origin_s)
+        if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+            return False
+        o_host, o_port = _parse_host_port_header(parsed.netloc)
+        if not o_host:
+            return False
+        def_port = 443 if parsed.scheme.lower() == "https" else 80
+        return (o_host == req_host) and ((o_port or def_port) == (req_port or def_port))
+
+    referer_hdr = headers.get("Referer")
+    if referer_hdr is not None:
+        ref_s = referer_hdr.strip()
+        if not ref_s:
+            return False
+        parsed = urllib.parse.urlsplit(ref_s)
+        if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+            return False
+        r_host, r_port = _parse_host_port_header(parsed.netloc)
+        if not r_host:
+            return False
+        def_port = 443 if parsed.scheme.lower() == "https" else 80
+        return (r_host == req_host) and ((r_port or def_port) == (req_port or def_port))
+
+    return True
+
 
 class ThreadedHTTPServer(ThreadingMixIn, HTTPServer):
     daemon_threads = True
     allow_reuse_address = True
     request_queue_size = 64
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._worker_sem = threading.BoundedSemaphore(MAX_HTTP_WORKER_THREADS)
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._worker_sem.release()
+
+    def process_request(self, request, client_address):
+        if not self._worker_sem.acquire(timeout=10.0):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._worker_sem.release()
+            raise
 
 MAX_POST_BODY_BYTES = 2 * 1024 * 1024
 
@@ -6398,6 +7366,7 @@ class WebUIHandler(BaseHTTPRequestHandler):
         token = self.get_token_from_request()
         if not token:
             return False, None
+        _ensure_sessions_loaded()
         expired = False
         user = None
         with STATE_LOCK:
@@ -6426,9 +7395,6 @@ class WebUIHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Encoding", "gzip")
             self.send_header("Vary", "Accept-Encoding")
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         if set_cookie:
             self.send_header("Set-Cookie", set_cookie)
         self.end_headers()
@@ -6490,17 +7456,26 @@ class WebUIHandler(BaseHTTPRequestHandler):
         if getattr(self, "command", "GET") != "HEAD":
             self.wfile.write(payload)
 
+    def _check_request_host(self):
+        host_hdr = self.headers.get("Host", "") if hasattr(self, "headers") and self.headers else ""
+        if not _is_allowed_host(host_hdr):
+            self.send_json({"ok": 0, "error": "forbidden_host", "detail": "非法 Host 请求头已被拒绝"}, code=403)
+            return False
+        return True
+
     def do_OPTIONS(self):
+        if not self._check_request_host():
+            return
         self.send_response(204)
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Allow", "GET, POST, HEAD, OPTIONS")
         self.end_headers()
 
     def do_HEAD(self):
         self.do_GET()
 
     def do_GET(self):
+        if not self._check_request_host():
+            return
         path = self.path.split("?")[0]
 
         if path == "/api/ping":
@@ -6517,7 +7492,7 @@ class WebUIHandler(BaseHTTPRequestHandler):
             if not auth_ok:
                 self.send_json({"ok": 0, "error": "unauthorized"}, code=401)
                 return
-            proc = subprocess.run(["systemctl", "is-active", "cockpit.socket"], capture_output=True, text=True)
+            proc = subprocess.run(["systemctl", "is-active", "cockpit.socket"], capture_output=True, text=True, timeout=5)
             active = proc.stdout.strip() == "active"
             self.send_json({"ok": 1, "running": active})
             return
@@ -6549,14 +7524,28 @@ class WebUIHandler(BaseHTTPRequestHandler):
             if isinstance(bname, str) and bname.startswith("mu300-"):
                 bname = "u30air-" + bname[len("mu300-"):]
             if bfile and os.path.exists(bfile):
-                with open(bfile, "rb") as f:
-                    content = f.read()
-                self.send_response(200)
-                self.send_header("Content-Type", "application/gzip")
-                self.send_header("Content-Disposition", f'attachment; filename="{bname}"')
-                self.send_header("Content-Length", str(len(content)))
-                self.end_headers()
-                self.wfile.write(content)
+                try:
+                    fsize = os.path.getsize(bfile)
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/gzip")
+                    self.send_header("Content-Disposition", f'attachment; filename="{bname}"')
+                    self.send_header("Content-Length", str(fsize))
+                    self.end_headers()
+                    if getattr(self, "command", "GET") != "HEAD":
+                        with open(bfile, "rb") as f:
+                            while True:
+                                chunk = f.read(65536)
+                                if not chunk:
+                                    break
+                                self.wfile.write(chunk)
+                finally:
+                    try:
+                        real_bf = os.path.normcase(os.path.realpath(bfile)).replace("\\", "/")
+                        real_tmp = os.path.normcase(os.path.realpath(tempfile.gettempdir())).replace("\\", "/").rstrip("/") + "/"
+                        if real_bf.startswith("/tmp/") or real_bf.startswith(real_tmp):
+                            os.unlink(bfile)
+                    except OSError:
+                        pass
                 return
             self.send_json({"ok": 0, "error": "backup_failed"}, code=500)
             return
@@ -6637,6 +7626,10 @@ class WebUIHandler(BaseHTTPRequestHandler):
             })
             return
 
+        if path == "/api" or path.startswith("/api/"):
+            self.send_json({"ok": 0, "error": "not_found"}, code=404)
+            return
+
         # 静态文件服务
         web_root = os.path.realpath(WEB_DIR)
         if path == "/favicon.ico" and not os.path.isfile(os.path.join(web_root, "favicon.ico")):
@@ -6698,6 +7691,13 @@ class WebUIHandler(BaseHTTPRequestHandler):
         return req_json
 
     def do_POST(self):
+        if not self._check_request_host():
+            self.close_connection = True
+            return
+        if not _check_post_csrf_headers(self.headers):
+            self.close_connection = True
+            self.send_json({"ok": 0, "error": "csrf_blocked", "detail": "跨站请求已被拦截"}, code=403)
+            return
         path = self.path.split("?")[0]
         req_json = self._read_json_body()
         if req_json is None:
@@ -8489,7 +9489,7 @@ def _fetch_github_json(url, timeout=14):
     try:
         req = urllib.request.Request(url, headers=headers)
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+            return json.loads(resp.read(4 * 1024 * 1024).decode("utf-8"))
     except Exception as first_err:
         if "_fetch_url_direct_uplink" in globals() and sys.platform.startswith("linux"):
             try:
@@ -8891,10 +9891,17 @@ def handle_mihomo_updater_api(method, req_data):
         return get_mihomo_update_status()
     return None
 
+def init_server_runtime():
+    """仅在服务进程真正启动时初始化会话与 iptables 黑名单，避免单元测试 import server.py 产生副作用"""
+    load_sessions()
+    init_blocklist_iptables()
+
+
 def main():
     print(f"[*] 启动 U30 Air 极轻量 Web 控制台服务 (带身份鉴权与日志守护)...")
     print(f"[*] 静态文件根目录: {WEB_DIR}")
     print(f"[*] 监听端口: {PORT}")
+    init_server_runtime()
     _ensure_i2c_dev_ready()
     apply_perf_tuning()
     update_public_ip_async()
@@ -8906,6 +9913,9 @@ def main():
     except KeyboardInterrupt:
         print("\n[*] 正在关闭服务...")
         server.server_close()
+
+
+run_server = main
 
 if __name__ == "__main__":
     main()

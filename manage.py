@@ -21,22 +21,29 @@ BASE_DIR = Path(__file__).resolve().parent
 def load_env() -> dict:
     env_file = BASE_DIR / ".env"
     config = {
-        "SSH_HOST": os.environ.get("SSH_HOST", "192.168.78.1"),
-        "SSH_PORT": os.environ.get("SSH_PORT", "22"),
-        "SSH_USER": os.environ.get("SSH_USER", "ubuntu"),
-        "SSH_KEY_PASS": os.environ.get("SSH_PASSWORD", ""),
+        "SSH_HOST": "192.168.78.1",
+        "SSH_PORT": "22",
+        "SSH_USER": "ubuntu",
+        "SSH_PASSWORD": "",
+        "SSH_KEY_PASS": "",
+        "SSH_KNOWN_HOSTS_FILE": "",
+        "SSH_HOST_KEY_ALIAS": "",
         "NAME": "U30 Air",
     }
     if env_file.exists():
-        with open(env_file, "r", encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if not line or line.startswith("#") or "=" not in line:
-                    continue
-                k, v = line.split("=", 1)
-                config[k.strip()] = v.strip().strip('"').strip("'")
-    if "SSH_PASSWORD" in config and not config.get("SSH_KEY_PASS"):
-        config["SSH_KEY_PASS"] = config["SSH_PASSWORD"]
+        for line in env_file.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if line.startswith("export "):
+                line = line[7:].strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, _, v = line.partition("=")
+            config[k.strip()] = " ".join(shlex.split(v, comments=True))
+    for k in list(config):
+        if k in os.environ:
+            config[k] = os.environ[k]
+    config["SSH_PASSWORD"] = config.get("SSH_PASSWORD") or config.get("SSH_KEY_PASS", "")
+    config["SSH_KEY_PASS"] = config.get("SSH_KEY_PASS") or config["SSH_PASSWORD"]
     return config
 
 
@@ -97,7 +104,11 @@ def cmd_run(config: dict, command: str, use_sudo: bool = False):
         ssh = get_ssh_client(config)
         print(f"[$] {command}")
         password = config.get("SSH_KEY_PASS", "")
-        out, err = exec_remote(ssh, command, password=password, use_sudo=(use_sudo or command.lstrip().startswith("sudo ")))
+        stripped = command.lstrip()
+        if stripped.startswith("sudo "):
+            use_sudo = True
+            command = stripped[5:].lstrip()
+        out, err = exec_remote(ssh, command, password=password, use_sudo=use_sudo)
         if out:
             print(out, end="")
         if err:

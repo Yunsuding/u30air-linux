@@ -8,16 +8,21 @@ Strictly restricts control to allowlisted `tg_chat_id` chats and enforces
 2-step inline-keyboard confirmation for outbound SMS and eSIM profile switching.
 """
 
+import hashlib
 import html
 import json
+import os
 import re
 import secrets
 import ssl
+import tempfile
 import threading
 import time
 import urllib.request
 
 _TG_MAX_LEN = 3900
+DEFAULT_OFFSET_FILE = os.environ.get("MU300_TG_OFFSET_FILE", "/run/mu300-vowifi/tg-offset.json")
+_SENSITIVE_GROUP_CMDS = ("/send", "/esim", "/wfc", "/vowifi")
 
 BOT_COMMANDS = [
     {"command": "status", "description": "查看 VoWiFi 注册与双卡状态"},
@@ -51,6 +56,31 @@ _PHONE_LOOKALIKE_RE = re.compile(r"\+?[0-9]{3,20}")
 
 def _h(val) -> str:
     return html.escape(str(val if val is not None else ""), quote=False)
+
+
+def _atomic_write_json(path: str, obj, mode: int = 0o600):
+    abs_path = os.path.abspath(path)
+    parent = os.path.dirname(abs_path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=f".{os.path.basename(abs_path)}.", suffix=".tmp", dir=parent or None)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(obj, f, ensure_ascii=False, indent=2)
+            f.write("\n")
+            f.flush()
+        try:
+            os.chmod(tmp, mode)
+        except OSError:
+            pass
+        os.replace(tmp, abs_path)
+    except Exception:
+        try:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def _strip_html(val) -> str:
@@ -267,6 +297,7 @@ class TelegramBotWorker:
         api_call_cb=None,
         confirm_ttl: float = 120.0,
         poll_timeout: int = 25,
+        offset_file: str = None,
     ):
         self.get_config_cb = get_config_cb
         self.get_status_cb = get_status_cb
@@ -279,12 +310,15 @@ class TelegramBotWorker:
         self.api_call_cb = api_call_cb
         self.confirm_ttl = float(confirm_ttl or 120.0)
         self.poll_timeout = max(5, int(poll_timeout or 25))
+        self.offset_file = DEFAULT_OFFSET_FILE if offset_file is None else str(offset_file)
 
         self._lock = threading.Lock()
         self._stop_evt = threading.Event()
         self._thread = None
         self._pending = {}  # tok -> {"kind": str, "expires_at": float, ...}
         self._offset = 0
+        self._offset_initialized = False
+        self._started_ts = time.time()
         self._last_poll_at = ""
         self._last_error = ""
         self._handled_count = 0
@@ -294,6 +328,97 @@ class TelegramBotWorker:
     def _allowed_chats(cfg: dict) -> set:
         raw = str((cfg or {}).get("tg_chat_id") or "")
         return {x.strip() for x in re.split(r"[\s,]+", raw) if x.strip()}
+
+    @staticmethod
+    def _allowed_users(cfg: dict) -> set:
+        raw = (cfg or {}).get("allowed_user_ids")
+        if raw in (None, ""):
+            raw = (cfg or {}).get("tg_allowed_user_ids")
+        if isinstance(raw, (list, tuple, set)):
+            return {str(x).strip() for x in raw if str(x or "").strip()}
+        return {x.strip() for x in re.split(r"[\s,]+", str(raw or "")) if x.strip()}
+
+    @staticmethod
+    def _is_group_chat(chat_obj: dict, chat_id: str) -> bool:
+        ctype = str((chat_obj or {}).get("type") or "").strip().lower()
+        if ctype:
+            return ctype != "private"
+        return str(chat_id or "").strip().startswith("-")
+
+    def _is_sender_authorized(self, cfg: dict, chat_obj: dict, chat_id: str, sender_id: str, is_sensitive: bool) -> bool:
+        allowed_users = self._allowed_users(cfg)
+        if allowed_users:
+            return bool(sender_id and sender_id in allowed_users)
+        if self._is_group_chat(chat_obj, chat_id):
+            allow_group = bool((cfg or {}).get("allow_group_commands") or (cfg or {}).get("tg_allow_group_commands"))
+            if not allow_group and is_sensitive:
+                return False
+        return True
+
+    @staticmethod
+    def _token_fingerprint(token: str) -> str:
+        return hashlib.sha256(str(token or "").encode("utf-8")).hexdigest()[:12]
+
+    def _resolve_offset_path(self, cfg: dict = None) -> str:
+        override = str((cfg or {}).get("tg_offset_file") or "").strip()
+        return override if override else self.offset_file
+
+    def _load_saved_offset(self, token: str = "", cfg: dict = None):
+        path = self._resolve_offset_path(cfg)
+        if not path or not os.path.exists(path):
+            return None
+        try:
+            with open(path, "r", encoding="utf-8", errors="ignore") as f:
+                data = json.load(f)
+            if not isinstance(data, dict) or "offset" not in data:
+                return None
+            saved_fp = str(data.get("token_fp") or "")
+            if token and saved_fp and saved_fp != self._token_fingerprint(token):
+                return None
+            val = int(data.get("offset") or 0)
+            return val if val >= 0 else None
+        except Exception:
+            return None
+
+    def _save_offset(self, offset: int, token: str = "", cfg: dict = None):
+        path = self._resolve_offset_path(cfg)
+        if not path:
+            return
+        try:
+            _atomic_write_json(
+                path,
+                {
+                    "offset": int(offset),
+                    "token_fp": self._token_fingerprint(token) if token else "",
+                    "updated_at": int(time.time()),
+                },
+                mode=0o600,
+            )
+        except OSError:
+            pass
+
+    def _init_offset_if_needed(self, token: str, api_base: str, cfg: dict = None):
+        if self._offset_initialized:
+            return
+        saved = self._load_saved_offset(token, cfg)
+        if saved is not None:
+            self._offset = saved
+            self._offset_initialized = True
+            return
+        # Cold start without saved offset: drain tail via offset=-1 so stale queued commands aren't replayed
+        res = self._api_call(
+            token,
+            "getUpdates",
+            {"offset": -1, "timeout": 0, "allowed_updates": ["message", "callback_query"]},
+            timeout=10.0,
+            api_base=api_base,
+        )
+        for upd in (res.get("result") or []):
+            uid = int(upd.get("update_id") or 0)
+            if uid >= self._offset:
+                self._offset = uid + 1
+        self._save_offset(self._offset, token, cfg)
+        self._offset_initialized = True
 
     def _should_run(self, cfg: dict) -> bool:
         return bool(
@@ -310,6 +435,8 @@ class TelegramBotWorker:
             alive = bool(self._thread and self._thread.is_alive())
             if want and not alive:
                 self._stop_evt.clear()
+                self._started_ts = time.time()
+                self._offset_initialized = False
                 self._thread = threading.Thread(target=self._poll_loop, name="u30air-tg-bot", daemon=True)
                 self._thread.start()
             elif not want and alive:
@@ -507,7 +634,7 @@ class TelegramBotWorker:
 
         return (header + "\n\n" + "\n\n".join(blocks), kb)
 
-    def _render_esim(self, now: float) -> tuple:
+    def _render_esim(self, now: float, chat_id: str = "", sender_id: str = "") -> tuple:
         ov = self.list_esim_cb() or {}
         profiles = ov.get("profiles") or []
         if not profiles:
@@ -534,6 +661,8 @@ class TelegramBotWorker:
                     "title": title,
                     "phone": phone,
                     "iccid_masked": p.get("iccid_masked", ""),
+                    "chat_id": chat_id,
+                    "requester_id": sender_id,
                 }, now=now)
                 btn_lbl = f"切换启用 {title}" + (f" ({phone})" if phone else "")
                 kb.append([{"text": btn_lbl[:64], "callback_data": f"cb:esim:{tok}"}])
@@ -581,23 +710,36 @@ class TelegramBotWorker:
         if "callback_query" in update and isinstance(update["callback_query"], dict):
             cq = update["callback_query"]
             msg = cq.get("message") or {}
-            chat_id = str(((msg.get("chat") or {}).get("id")) or ((cq.get("from") or {}).get("id")) or "")
+            chat_obj = msg.get("chat") if isinstance(msg.get("chat"), dict) else {}
+            chat_id = str(chat_obj.get("id") or ((cq.get("from") or {}).get("id")) or "")
             if not chat_id or chat_id not in allowed:
+                return []
+            sender_id = str(((cq.get("from") or {}).get("id")) or "").strip()
+            if not self._is_sender_authorized(cfg, chat_obj, chat_id, sender_id, is_sensitive=True):
                 return []
             cq_id = str(cq.get("id") or "")
             cdata = str(cq.get("data") or "")
             message_id = msg.get("message_id")
+            cb_actions = self._handle_callback(chat_id, cdata, ts, message_id=message_id, sender_id=sender_id)
+            if not cb_actions and cdata.startswith(("cb:esim:", "cb:ok:", "cb:no:")):
+                return []
             if cq_id:
                 actions.append(("answerCallbackQuery", {"callback_query_id": cq_id}))
-            actions.extend(self._handle_callback(chat_id, cdata, ts, message_id=message_id))
+            actions.extend(cb_actions)
         elif "message" in update and isinstance(update["message"], dict):
             msg = update["message"]
-            chat_id = str(((msg.get("chat") or {}).get("id")) or "")
+            chat_obj = msg.get("chat") if isinstance(msg.get("chat"), dict) else {}
+            chat_id = str(chat_obj.get("id") or "")
             if not chat_id or chat_id not in allowed:
                 return []
             text = str(msg.get("text") or "").strip()
             if text:
-                actions.extend(self._handle_command(chat_id, text, ts))
+                cmd_head = text.split(None, 1)[0].split("@", 1)[0].lower()
+                sender_id = str(((msg.get("from") or {}).get("id")) or "").strip()
+                is_sens = cmd_head in _SENSITIVE_GROUP_CMDS
+                if not self._is_sender_authorized(cfg, chat_obj, chat_id, sender_id, is_sensitive=is_sens):
+                    return []
+                actions.extend(self._handle_command(chat_id, text, ts, sender_id=sender_id))
 
         if actions:
             self._handled_count += 1
@@ -628,7 +770,7 @@ class TelegramBotWorker:
                     self._last_error = f"{meth}: {err_s[:100]}"
         return actions
 
-    def _handle_command(self, chat_id: str, text: str, now: float) -> list:
+    def _handle_command(self, chat_id: str, text: str, now: float, sender_id: str = "") -> list:
         parts = text.split(None, 2)
         cmd = parts[0].split("@", 1)[0].lower()
 
@@ -657,7 +799,10 @@ class TelegramBotWorker:
                 return [_msg_payload(chat_id, "⚠️ 收件号码格式不合法（例：<code>+447xxxxxxxxx</code>）")]
             if not (1 <= len(msg_body) <= 600):
                 return [_msg_payload(chat_id, "⚠️ 短信长度需在 1~600 字之间")]
-            tok = self._register_pending({"kind": "send_sms", "to": to_num, "text": msg_body}, now=now)
+            tok = self._register_pending(
+                {"kind": "send_sms", "to": to_num, "text": msg_body, "chat_id": chat_id, "requester_id": sender_id},
+                now=now,
+            )
             confirm_txt = (
                 f"<b>📤 确认通过 VoWiFi 发送短信？</b>\n\n"
                 f"• 收件人：<code>{_h(to_num)}</code>\n\n"
@@ -687,7 +832,7 @@ class TelegramBotWorker:
             return [_msg_payload(chat_id, txt, self._quick_nav_kb())]
 
         if cmd == "/esim":
-            txt, kb = self._render_esim(now)
+            txt, kb = self._render_esim(now, chat_id=chat_id, sender_id=sender_id)
             return [_msg_payload(chat_id, txt, kb)]
 
         if cmd == "/keepalive":
@@ -696,12 +841,21 @@ class TelegramBotWorker:
 
         return [_msg_payload(chat_id, "未知指令，发送 <code>/help</code> 查看可用命令。")]
 
-    def _handle_callback(self, chat_id: str, cdata: str, now: float, message_id=None) -> list:
+    @staticmethod
+    def _pending_owner_matches(item: dict, chat_id: str, sender_id: str) -> bool:
+        if item.get("chat_id") and str(item["chat_id"]) != str(chat_id):
+            return False
+        req_id = str(item.get("requester_id") or "")
+        if req_id and sender_id and req_id != str(sender_id):
+            return False
+        return True
+
+    def _handle_callback(self, chat_id: str, cdata: str, now: float, message_id=None, sender_id: str = "") -> list:
         if cdata == "cb:cmd:status":
             txt, kb = self._render_status()
             return [_msg_payload(chat_id, txt, kb, message_id=message_id)]
         if cdata == "cb:cmd:esim":
-            txt, kb = self._render_esim(now)
+            txt, kb = self._render_esim(now, chat_id=chat_id, sender_id=sender_id)
             return [_msg_payload(chat_id, txt, kb, message_id=message_id)]
         if cdata == "cb:cmd:keepalive":
             txt, kb = self._render_keepalive()
@@ -724,6 +878,8 @@ class TelegramBotWorker:
             if not item or item.get("kind") != "esim_pick" or now > float(item.get("expires_at") or 0):
                 self._pending.pop(tok, None)
                 return [_msg_payload(chat_id, "⚠️ 该切号选择已过期，请重新发送 <code>/esim</code>。", message_id=message_id)]
+            if not self._pending_owner_matches(item, chat_id, sender_id):
+                return []
             self._pending.pop(tok, None)
             phone = str(item.get("phone") or "").strip()
             tail = _iccid_tail(item.get("iccid_masked", ""), item.get("iccid", ""))
@@ -734,6 +890,8 @@ class TelegramBotWorker:
                 "title": item["title"],
                 "phone": phone,
                 "iccid_masked": item.get("iccid_masked", ""),
+                "chat_id": chat_id,
+                "requester_id": sender_id or item.get("requester_id", ""),
             }, now=now)
             lines = [
                 f"<b>💳 确认切换 SIM 2 eSIM？</b>",
@@ -752,11 +910,17 @@ class TelegramBotWorker:
 
         if cdata.startswith("cb:no:"):
             tok = cdata[6:]
+            existing = self._pending.get(tok)
+            if existing and not self._pending_owner_matches(existing, chat_id, sender_id):
+                return []
             self._pending.pop(tok, None)
             return [_msg_payload(chat_id, "已取消该操作。", self._quick_nav_kb(), message_id=message_id)]
 
         if cdata.startswith("cb:ok:"):
             tok = cdata[6:]
+            existing = self._pending.get(tok)
+            if existing and not self._pending_owner_matches(existing, chat_id, sender_id):
+                return []
             item = self._pending.pop(tok, None)
             if not item or now > float(item.get("expires_at") or 0):
                 return [_msg_payload(chat_id, "⚠️ 确认已过期或已处理，请重新发起指令。", self._quick_nav_kb(), message_id=message_id)]
@@ -802,6 +966,7 @@ class TelegramBotWorker:
                     pass
                 self._commands_synced_token = token
             try:
+                self._init_offset_if_needed(token, api_base, cfg)
                 res = self._api_call(
                     token,
                     "getUpdates",
@@ -815,6 +980,7 @@ class TelegramBotWorker:
                     uid = int(upd.get("update_id") or 0)
                     if uid >= self._offset:
                         self._offset = uid + 1
+                        self._save_offset(self._offset, token, cfg)
                     self.handle_update(upd, cfg=cfg, dispatch=True)
             except Exception as exc:
                 err_s = str(exc).replace(token, "<TOKEN>") if token else str(exc)

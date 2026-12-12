@@ -749,20 +749,25 @@ def derive_eap_aka_keys(identity_bytes: bytes, ck: bytes, ik: bytes):
 
 def derive_eap_aka_prime_keys(identity_bytes: bytes, ck: bytes, ik: bytes, network_name_bytes: bytes, sqn_xor_ak: bytes):
     """
-    RFC 5448 Section 3.3 / 3.4 key derivation for EAP-AKA':
-    CK' || IK' = PRF'(IK || CK, "EAP-AKA'" || Network Name || SQN ^ AK)
-    K_encr (16), K_aut (32), K_re (32), MSK (64), EMSK (64) = PRF'(IK' || CK', "EAP-AKA'" || Identity)
+    RFC 5448 Section 3.3 / 3GPP TS 33.402 Annex A.2 key derivation for EAP-AKA':
+    CK' || IK' = HMAC-SHA-256(CK || IK, FC(0x20) || P0(NetName) || L0 || P1(SQN^AK) || L1)
+    MK = prf'(IK' || CK', "EAP-AKA'" || Identity) -> K_encr(16), K_aut(32), K_re(32), MSK(64), EMSK(64)
     """
+    if len(ck) != 16 or len(ik) != 16:
+        raise ValueError("CK and IK must each be 16 bytes")
     if len(sqn_xor_ak) != 6:
         raise ValueError("SQN ^ AK (AUTN[0:6]) must be 6 bytes")
 
-    # RFC 5448 prf'(K, S) = HMAC-SHA256 iterated with 1-byte counter
-    s1 = b"EAP-AKA'" + network_name_bytes + sqn_xor_ak
-    ck_ik_p = ike_prf_plus(5, ik + ck, s1, 32)
+    p0 = bytes(network_name_bytes or b"")
+    l0 = struct.pack(">H", len(p0))
+    p1 = bytes(sqn_xor_ak)
+    l1 = b"\x00\x06"
+    s1 = b"\x20" + p0 + l0 + p1 + l1
+    ck_ik_p = hmac.new(bytes(ck) + bytes(ik), s1, hashlib.sha256).digest()
     ck_p = ck_ik_p[0:16]
     ik_p = ck_ik_p[16:32]
 
-    s2 = b"EAP-AKA'" + identity_bytes
+    s2 = b"EAP-AKA'" + bytes(identity_bytes)
     key_mat = ike_prf_plus(5, ik_p + ck_p, s2, 208)
     k_encr = key_mat[0:16]
     k_aut = key_mat[16:48]

@@ -49,10 +49,23 @@ umask 077
 CONF=${MU300_FWD_CONF:-/etc/mu300/sms-forward.conf}
 STATE=${MU300_FWD_STATE:-/etc/mu300/sms-forward.d}
 RUN=${MU300_FWD_RUN:-/run/mu300-sms-forward}
-[ -d "${RUN%/*}" ] || RUN=${TMPDIR:-/tmp}/mu300-sms-forward
+RUN_FALLBACK=0
+own_dir() { [ -n "${1:-}" ] && [ -d "$1" ] && [ ! -L "$1" ] && [ -O "$1" ]; }
+if ! { { own_dir "$RUN" && [ -w "$RUN" ]; } ||
+       { [ ! -e "$RUN" ] && [ ! -L "$RUN" ] && [ -d "${RUN%/*}" ] && [ -w "${RUN%/*}" ]; }; }; then
+    RUN_FALLBACK=1
+    RUN=
+    if own_dir "$STATE" && [ -f "$STATE/.run-dir" ] && [ ! -L "$STATE/.run-dir" ]; then
+        _saved_run=$(cat "$STATE/.run-dir" 2>/dev/null || true)
+        if own_dir "$_saved_run" && [ -w "$_saved_run" ]; then
+            chmod 700 "$_saved_run" 2>/dev/null || true
+            RUN=$_saved_run
+        fi
+    fi
+fi
 QUEUE=$STATE/queue
-LOG=$RUN/log
-RETRY=$RUN/retry
+LOG=${RUN:+$RUN/log}
+RETRY=${RUN:+$RUN/retry}
 POOL=${MU300_SMS_POOL:-/etc/mu300/sms-pool}
 SMS=${MU300_SMS_BIN:-/opt/mu300/bin/mu300-sms}
 HTTP=${MU300_FWD_HTTP:-/opt/mu300/lib/sms-forward-http.uc}
@@ -150,13 +163,28 @@ unlock() { rm -rf "$RUN/$1.lock"; }
 # the RAM directory and the state on flash are ours alone (0700): never one someone else made or a link to one (the
 # log, the retries, the mail password's file and an HTTP request's body are written there)
 state_init() {
-    mkdir -p "$RUN" "$STATE" 2>/dev/null
-    for _d in "$RUN" "$STATE"; do
-        if [ -L "$_d" ] || [ ! -d "$_d" ] || [ ! -O "$_d" ]; then
-            say "refusing $_d: not a directory of our own"; exit 1
-        fi
-    done
-    chmod 700 "$RUN" "$STATE" 2>/dev/null
+    mkdir -p "$STATE" 2>/dev/null
+    if ! own_dir "$STATE"; then
+        say "refusing $STATE: not a directory of our own"; exit 1
+    fi
+    chmod 700 "$STATE" 2>/dev/null
+    if [ "$RUN_FALLBACK" = 1 ] && ! own_dir "$RUN"; then
+        _tmpbase=${TMPDIR:-/tmp}
+        [ -d "$_tmpbase" ] && [ -w "$_tmpbase" ] || { say "refusing $_tmpbase: no writable temporary directory"; exit 1; }
+        RUN=$(umask 077 && mktemp -d "${_tmpbase%/}/mu300-sms-forward.XXXXXX" 2>/dev/null) || RUN=
+        [ -n "$RUN" ] || { say "could not create private runtime directory in $_tmpbase"; exit 1; }
+        rm -f "$STATE/.run-dir" 2>/dev/null
+        printf '%s\n' "$RUN" > "$STATE/.run-dir"
+        chmod 600 "$STATE/.run-dir" 2>/dev/null
+    else
+        mkdir -p "$RUN" 2>/dev/null
+    fi
+    if ! own_dir "$RUN"; then
+        say "refusing $RUN: not a directory of our own"; exit 1
+    fi
+    chmod 700 "$RUN" 2>/dev/null
+    LOG=$RUN/log
+    RETRY=$RUN/retry
 }
 
 # log ID TARGET RESULT [DETAIL]: one line in the RAM log (the last LOG_MAX are kept)
@@ -786,7 +814,7 @@ cmd_log_clear() {
 
 cmd_status() {
     _q=0; [ -s "$QUEUE" ] && _q=$(wc -l < "$QUEUE" | tr -d ' ')
-    _w=0; alive "$(cat "$RUN/worker.lock/pid" 2>/dev/null)" && _w=1
+    _w=0; own_dir "$RUN" && alive "$(cat "$RUN/worker.lock/pid" 2>/dev/null)" && _w=1
     _m=0; command -v msmtp >/dev/null 2>&1 && _m=1
     printf 'queued %s\nrunning %s\nemail %s\nbattery %s\n' "$_q" "$_w" "$_m" "$(has_battery && echo 1 || echo 0)"
 }
@@ -847,7 +875,7 @@ case ${1:-} in
     test-gate) cmd_test_gate ;;
     clear)   cmd_clear ;;
     status)  cmd_status ;;
-    log)     cat "$LOG" 2>/dev/null; true ;;
+    log)     own_dir "$RUN" && [ -n "$LOG" ] && [ ! -L "$LOG" ] && [ -O "$LOG" ] && cat "$LOG" 2>/dev/null; true ;;
     log-clear) cmd_log_clear ;;
     power)   shift; cmd_power "$@" ;;
     *) sed -n '5,16p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;

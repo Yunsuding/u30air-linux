@@ -132,7 +132,8 @@ if [ -p "$DIR/cmd" ]; then
         if [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null; then
             rm -rf "$lock" 2>/dev/null && continue
         # a daemon from before the split left its ownership directory here, and it will never release it
-        elif [ -n "$owner" ] && { tr '\0' ' ' < "/proc/$owner/cmdline"; } 2>/dev/null | grep -q mu300-atd; then
+        elif [ -n "$owner" ] && [ ! -d "$DIR/owner" ] && [ ! -e "$lock/until" ] &&
+             { tr '\0' ' ' < "/proc/$owner/cmdline"; } 2>/dev/null | grep -Eq '(^|[ /])mu300-atd([ ]|$)'; then
             rm -rf "$lock" 2>/dev/null && continue
         fi
         # A live holder past the time it gave itself ($lock/until: its whole budget and 10 s more) is stuck - a
@@ -142,7 +143,7 @@ if [ -p "$DIR/cmd" ]; then
         due=$(cat "$lock/until" 2>/dev/null || true)
         case $due in ''|*[!0-9]*) ;; *)
             if [ -n "$owner" ] && [ "$(date +%s)" -gt "$due" ] &&
-               { tr '\0' ' ' < "/proc/$owner/cmdline"; } 2>/dev/null | grep -q mu300-at; then
+               { tr '\0' ' ' < "/proc/$owner/cmdline"; } 2>/dev/null | grep -Eq '(^|[ /])mu300-at([ ]|$)'; then
                 echo "mu300-at: pid $owner held the AT lock past its own deadline; ending it" >&2
                 kill -9 "$owner" 2>/dev/null
                 rm -rf "$lock" 2>/dev/null && continue

@@ -7,9 +7,12 @@ import importlib.util
 import json
 import os
 import re
+import socket
 import struct
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -549,6 +552,127 @@ class OpenSourcePhase3VoWiFiTests(unittest.TestCase):
         self.assertEqual([k for k, c in collections.Counter(dom_ids).items() if c > 1], [])
         for req_id in ("vowifi-engine-select", "vowifi-imsgo-tools-card", "vowifi-ussd-code", "vowifi-ts43-output", "vowifi-call-state"):
             self.assertIn(req_id, dom_ids)
+
+    def test_security_and_reliability_hardening_c1_c2_h1_m1_m2_m4(self):
+        # C2: RFC 5448 Appendix C Case 1 vector
+        ck_vec = bytes.fromhex("5349fbe098649f948f5d2e973a81c00f")
+        ik_vec = bytes.fromhex("9744871ad32bf9bbd1dd5ce54e3e2e5a")
+        sqn_ak_vec = bytes.fromhex("bb52e91c747a")
+        ck_p, ik_p, k_encr, k_aut, k_re, msk, emsk = crypto.derive_eap_aka_prime_keys(
+            b"0555444333222111", ck_vec, ik_vec, b"WLAN", sqn_ak_vec
+        )
+        self.assertEqual(ck_p.hex(), "0093962d0dd84aa5684b045c9edffa04")
+        self.assertEqual(ik_p.hex(), "ccfc230ca74fcc96c0a5d61164f5a76c")
+        self.assertEqual(k_encr.hex(), "766fa0a6c317174b812d52fbcd11a179")
+        self.assertEqual(k_aut.hex(), "0842ea722ff6835bfa2032499fc3ec23c2f0e388b4f07543ffc677f1696d71ea")
+        self.assertEqual(k_re.hex(), "cf83aa8bc7e0aced892acc98e76a9b2095b558c7795c7094715cb3393aa7d17a")
+        self.assertEqual(msk[:16].hex(), "67c42d9aa56c1b79e295e3459fc3d187")
+        self.assertEqual(emsk[:16].hex(), "f861703cd775590e16c7679ea3874ada")
+
+        # H1 & M1: Bad/unencrypted IKE rejected, responder replay rejected, DPD retransmit & timeout
+        ike_cli = ikev2_esp.SwuIkeClient("epdg.example.org", "0555@nai.example.org")
+        ike_cli.spi_i = b"\x11" * 8
+        ike_cli.spi_r = b"\x22" * 8
+        ike_cli.epdg_ip = "198.51.100.10"
+        ike_cli.active_port = 4500
+        ike_cli.natt_active = True
+        ike_cli.msg_id = 1
+        ike_cli.sa_cfg = {
+            "encr": ikev2_esp.ENCR_AES_CBC,
+            "key_bits": 128,
+            "prf": ikev2_esp.PRF_HMAC_SHA2_256,
+            "integ": ikev2_esp.INTEG_HMAC_SHA2_256_128,
+            "dh": 14,
+        }
+        ike_cli.keys = {"sk_ei": b"\xa1" * 16, "sk_er": b"\xa2" * 16, "sk_ai": b"\xb1" * 32, "sk_ar": b"\xb2" * 32}
+        sent_wire = []
+        ike_cli.transport = mock.MagicMock()
+        ike_cli.transport.sendto.side_effect = lambda data, addr: sent_wire.append(data)
+
+        unenc = ike_cli.spi_i + ike_cli.spi_r + struct.pack(
+            "!BBBBII", ikev2_esp.PL_NONE, ikev2_esp.IKE_VERSION, ikev2_esp.EXCH_INFORMATIONAL, 0, 0, ikev2_esp.IKE_HDR_LEN
+        )
+        with self.assertRaises(ValueError):
+            ike_cli.handle_inbound_ike(unenc)
+        self.assertEqual(sent_wire, [])
+
+        def _peer_pkt(mid, is_resp=False, with_del=False):
+            fl = ikev2_esp.FLAG_RESPONSE if is_resp else 0
+            fp, pl = ikev2_esp.pack_payload_chain([(ikev2_esp.PL_D, struct.pack("!BBH", 1, 0, 0))]) if with_del else (ikev2_esp.PL_NONE, b"")
+            hp = ike_cli.spi_i + ike_cli.spi_r + struct.pack("!BBBBII", ikev2_esp.PL_SK, ikev2_esp.IKE_VERSION, ikev2_esp.EXCH_INFORMATIONAL, fl, mid, 0)
+            return ikev2_esp._encrypt_ike_sk(ike_cli.sa_cfg, ike_cli.keys["sk_er"], ike_cli.keys["sk_ar"], hp, fp, pl)
+
+        p0 = _peer_pkt(0)
+        p1 = _peer_pkt(1, with_del=True)
+        self.assertEqual(ike_cli.handle_inbound_ike(p0), "dpd_req")
+        self.assertEqual(ike_cli.handle_inbound_ike(p1), "deleted")
+        with self.assertRaises(ValueError):
+            ike_cli.handle_inbound_ike(p0)
+        with self.assertRaises(ValueError):
+            ike_cli.handle_inbound_ike(p1)
+
+        sent_wire.clear()
+        ike_cli.dpd_max_misses = 2
+        ike_cli.send_dpd()
+        w0 = sent_wire[-1]
+        ike_cli.send_dpd()
+        self.assertEqual(sent_wire[-1], w0)
+        ike_cli.send_dpd()
+        self.assertEqual(sent_wire[-1], w0)
+        with self.assertRaises(RuntimeError):
+            ike_cli.send_dpd()
+        self.assertEqual(ike_cli.handle_inbound_ike(_peer_pkt(2, is_resp=True)), "dpd_ack")
+
+        # M2: GmEspSa SPI allowlist, replay window & null integrity refusal
+        gm_peer = ikev2_esp.GmEspSa(300, 400, b"\x11" * 16, b"\x22" * 20, pcscf_ip="10.0.0.2", port_s=5062)
+        gm_ue = ikev2_esp.GmEspSa(100, 200, b"\x11" * 16, b"\x22" * 20, pcscf_ip="10.1.0.1", port_s=5060, local_spi_c=300, local_spi_s=400)
+        pkt_in = b"\x45\x00\x00\x20\x00\x01\x00\x00\x40\x11\x00\x00\x0a\x01\x00\x01\x0a\x00\x00\x02" + struct.pack("!HHHH", 5060, 5062, 12, 0) + b"ABCD"
+        wrapped_in = gm_peer.wrap_ip_packet(pkt_in)
+        self.assertEqual(gm_ue.unwrap_ip_packet(wrapped_in)[20:], pkt_in[20:])
+        with self.assertRaises(ValueError):
+            gm_ue.unwrap_ip_packet(wrapped_in)
+
+        # C1 & M4: Off-pump ctl dispatch + group chat sender auth
+        with tempfile.TemporaryDirectory(prefix="u30air-oss-c1-m4-") as td:
+            td_p = Path(td)
+            with mock.patch.object(VOWIFI_CLI, "CONF_FILE", str(td_p / "vowifi.json")), \
+                 mock.patch.object(VOWIFI_CLI, "STATUS_FILE", str(td_p / "status.json")), \
+                 mock.patch.object(VOWIFI_CLI, "MESSAGES_FILE", str(td_p / "messages.json")):
+                daemon = VOWIFI_CLI.VowifiDaemon()
+                gate = threading.Event()
+                daemon.sip = mock.MagicMock(registered=True, last_reg_ts=time.time(), expires=3600)
+                daemon.sip.send_sms.side_effect = lambda to, txt, smsc="", timeout=20.0: (gate.wait(2.0), {"parts": 1, "delivery_status": "ack"})[1]
+                c_a, c_b = socket.socketpair()
+                try:
+                    c_a.sendall(b'{"cmd":"send_sms","to":"+447123456789","text":"ok"}\n')
+                    daemon._dispatch_ctl_conn(c_b)
+                    gate.set()
+                    c_a.settimeout(2.0)
+                    self.assertEqual(json.loads(c_a.recv(4096).decode("utf-8"))["ok"], 1)
+                finally:
+                    c_a.close()
+
+            g_cfg = {"tg_bot_enabled": True, "tg_bot_token": "1:T", "tg_chat_id": "-10099"}
+            g_bot = tg_bot.TelegramBotWorker(
+                get_config_cb=lambda: g_cfg,
+                get_status_cb=lambda: {"status": {"state_label": "ok"}},
+                list_sms_cb=lambda n=5: {"items": []},
+                send_sms_cb=lambda to, txt: {"ok": 1},
+                control_vowifi_cb=lambda act: {"ok": 1},
+                list_esim_cb=lambda: {"profiles": []},
+                enable_esim_cb=lambda i, a="": {"ok": 1},
+                list_keepalive_cb=lambda: [],
+                offset_file=str(td_p / "offset.json"),
+            )
+            self.assertEqual(
+                g_bot.handle_update({"message": {"chat": {"id": -10099, "type": "supergroup"}, "from": {"id": 5}, "text": "/wfc off"}}, cfg=g_cfg, dispatch=False),
+                [],
+            )
+            g_cfg["allowed_user_ids"] = [5]
+            self.assertEqual(
+                len(g_bot.handle_update({"message": {"chat": {"id": -10099, "type": "supergroup"}, "from": {"id": 5}, "text": "/wfc off"}}, cfg=g_cfg, dispatch=False)),
+                1,
+            )
 
 
 if __name__ == "__main__":

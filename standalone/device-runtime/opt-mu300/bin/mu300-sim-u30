@@ -255,6 +255,15 @@ unknown_radio() {
     fi
 }
 SEQPID=
+cleanup_switch() {
+    rm -f "$R/sim-sequence" "$R/sim-switching"
+    if [ "$(cat "$R/sim-phase" 2>/dev/null || true)" != idle ]; then
+        atomic "$R/sim-phase" idle
+    fi
+    if [ "$(cat "$R/sim-result" 2>/dev/null || true)" = switching ]; then
+        unknown_radio
+    fi
+}
 interrupt_switch() {
     [ -z "$SEQPID" ] || kill -TERM -- "-$SEQPID" 2>/dev/null || true
     exit 143
@@ -277,12 +286,15 @@ run_sequence() {
 # not receive blind restart loops. True when the old card is back; false leaves the radio state unknown.
 roll_back() {
     local old=$1
+    : > "$R/sim-sequence"
     atomic "$R/sim-phase" rolling_back
     if cmd "$(main 0)" 'AT+CFUN?' >/dev/null && cmd "$(main 1)" 'AT+CFUN?' >/dev/null && run_sequence "$old"; then
+        rm -f "$R/sim-sequence"
         publish "$old"
         atomic "$R/sim-phase" idle
         return 0
     fi
+    rm -f "$R/sim-sequence"
     unknown_radio
     return 1
 }
@@ -336,19 +348,21 @@ live_switch() {
     { check "$old" 1 || { ! rf_allowed "$old" && { check "$old" 0 || check "$old" 2 || check "$old" 4; }; }; } &&
         check "$target" 0 ||
         { fail 'Unexpected radio state; reboot first'; return 1; }
+    # Gate other AT/eUICC clients before preflight toggles target SIM power (AT+SFUN=2/3); however this ends,
+    # EXIT/ERR traps clear the sequence and switching markers.
+    trap cleanup_switch EXIT
+    trap 'rm -f "$R/sim-sequence" "$R/sim-switching"' ERR
+    trap interrupt_switch INT TERM
+    : > "$R/sim-sequence"
     local refusal
-    refusal=$(preflight "$target") || { fail "$refusal"; return 1; }
+    refusal=$(preflight "$target") || { rm -f "$R/sim-sequence"; fail "$refusal"; return 1; }
     # Did the card in use have data? It decides what a target without data means, below.
     if wan_up; then had_data=1; fi
     # Prevent new dial/watch rounds before netifd cancels the old protocol task.
     : > "$R/sim-switching"
     atomic "$R/sim-result" switching
     atomic "$R/sim-phase" switching
-    # However this ends, the markers go; a result still "switching" then is a switch that was cut short (the
-    # deadline, a TERM): which card the radio is on is not known.
-    trap 'atomic "$R/sim-phase" idle; rm -f "$R/sim-sequence" "$R/sim-switching"; if [ "$(cat "$R/sim-result")" = switching ]; then unknown_radio; fi' EXIT
-    trap interrupt_switch INT TERM
-    wan_stop || { atomic "$R/sim-result" failed; fail 'Cannot stop WAN'; return 1; }
+    wan_stop || { atomic "$R/sim-result" failed; rm -f "$R/sim-sequence" "$R/sim-switching"; fail 'Cannot stop WAN'; return 1; }
     # the network LED blinks the target card's colour, as ZTE's firmware does while it switches (FINDINGS 154);
     # the next dial's "data on" shows the card that ends up in use, a rollback's too. Cosmetic: never a failure.
     "$LED" data switching "$target" </dev/null >/dev/null 2>&1 || true
@@ -406,6 +420,7 @@ live_switch() {
         atomic "$R/sim-phase" idle
         fail 'Target SIM has no data yet and the previous SIM had none either; staying on the target, boot default unchanged'; return 1
     fi
+    : > "$R/sim-sequence"
     : > "$R/sim-switching"
     wan_stop || true
     if roll_back "$old"; then

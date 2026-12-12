@@ -1311,8 +1311,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 160823,
-      "sha256": "73681cbba7e068da83ae4a2b4d4c025416f580c54e8ee4859291c50a4e4b558c"
+      "size": 161216,
+      "sha256": "0aa1aecbcb149390877bb71f5401d0db4d0fc451777af8a2fa9704b5550abe72"
     },
     {
       "device_path": "/mnt/mu300-disk/extra/vpn/components",
@@ -1785,8 +1785,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 15338,
-      "sha256": "de903956c3e86b4d88281bba2d4c985cad7832b85117710b715d6633f79f819d"
+      "size": 15438,
+      "sha256": "d07bfc9441733d7b02c3ef68baee0ae66e9c8c07c57adaa9144de9857e107185"
     },
     {
       "device_path": "/opt/mu300/bin/mu300-atd",
@@ -1875,8 +1875,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 50866,
-      "sha256": "9433bb28634892f48870ad13b779245484c063ca1fd0f885dc6892be2a47eb2c"
+      "size": 56707,
+      "sha256": "105d6c72ed6b64a1a77016316fe1d8863cad988eef9cdb835db5834b2d99e5e3"
     },
     {
       "device_path": "/opt/mu300/bin/mu300-extra",
@@ -1995,8 +1995,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 54309,
-      "sha256": "01325c1e21760b2802af9fb458b2b11cabbbf86264a22c0bd92bd457ddcb49b7"
+      "size": 56350,
+      "sha256": "b8715e980ee92a799e16a251fd3351623cf290d3524c5f7988031551d8bc8025"
     },
     {
       "device_path": "/opt/mu300/bin/mu300-sim",
@@ -2045,8 +2045,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 25693,
-      "sha256": "a7592d2e41a07a3e43775401ef8a08f8c39805061c8d66fa3ac15a6630457c51"
+      "size": 26111,
+      "sha256": "c8050d636bc45e1015dbd4d94c23561f94dfe9ce2bdfe256808cc5d8f24857e3"
     },
     {
       "device_path": "/opt/mu300/bin/mu300-sim2-start",
@@ -2075,8 +2075,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 41154,
-      "sha256": "126936f28cb621b3394a9c2c31d13618aa3b46e8c641e304db39505ea81749ef"
+      "size": 42468,
+      "sha256": "a0978ccc76ed1a3e5695496f6e9ce74f61531be8e2b36b0ed6122f7173ed080f"
     },
     {
       "device_path": "/opt/mu300/bin/mu300-sqc-charge",

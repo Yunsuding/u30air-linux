@@ -386,6 +386,8 @@ def parse_sa_payload(sa_body: bytes) -> dict:
     if len(sa_body) < 8:
         raise ValueError("Truncated SA payload")
     _last, _res, plen, prop_num, proto_id, spi_size, num_tr = struct.unpack("!BBHBBBB", sa_body[:8])
+    if plen < 8 + spi_size or plen > len(sa_body):
+        raise ValueError(f"Invalid SA proposal length: {plen} (body={len(sa_body)}, spi_size={spi_size})")
     pos = 8
     spi = sa_body[pos:pos + spi_size]
     pos += spi_size
@@ -398,23 +400,38 @@ def parse_sa_payload(sa_body: bytes) -> dict:
         "prf": None,
         "integ": INTEG_NONE,
         "dh": None,
-        "esn": 0,
+        "esn": None,
+        "multi_proposal": (_last != 0),
+        "duplicate_ttypes": False,
     }
+    seen_ttypes = set()
     for _ in range(num_tr):
-        if pos + 8 > len(sa_body):
-            break
+        if pos + 8 > plen:
+            raise ValueError("Truncated SA transform header")
         _tlast, _tres, tlen, ttype, _tres2, tid = struct.unpack("!BBHBBH", sa_body[pos:pos + 8])
+        if tlen < 8 or pos + tlen > plen:
+            raise ValueError(f"Invalid SA transform length: {tlen}")
+        if ttype in seen_ttypes:
+            out["duplicate_ttypes"] = True
+        seen_ttypes.add(ttype)
         attr_bytes = sa_body[pos + 8:pos + tlen]
         key_bits = None
         apos = 0
-        while apos + 4 <= len(attr_bytes):
+        while apos < len(attr_bytes):
+            if apos + 4 > len(attr_bytes):
+                raise ValueError("Truncated SA transform attribute header")
             atype, aval = struct.unpack("!HH", attr_bytes[apos:apos + 4])
-            if (atype & 0x8000) and (atype & 0x7FFF) == 14:
-                key_bits = aval
-            apos += 4 if (atype & 0x8000) else (4 + aval)
+            if atype & 0x8000:
+                if (atype & 0x7FFF) == 14:
+                    key_bits = aval
+                apos += 4
+            else:
+                if apos + 4 + aval > len(attr_bytes):
+                    raise ValueError("Truncated SA TLV transform attribute")
+                apos += 4 + aval
         if ttype == TT_ENCR:
             out["encr"] = tid
-            if key_bits:
+            if key_bits is not None:
                 out["key_bits"] = key_bits
         elif ttype == TT_PRF:
             out["prf"] = tid
@@ -425,7 +442,76 @@ def parse_sa_payload(sa_body: bytes) -> dict:
         elif ttype == TT_ESN:
             out["esn"] = tid
         pos += tlen
+    if out["esn"] is None:
+        out["esn"] = 0
     return out
+
+
+def validate_selected_ike_sa(sa: dict, expected_dh: int, include_gcm: bool = True, broaden: bool = True):
+    """Verify responder selected a single valid IKE SA transform suite from our proposal."""
+    if not isinstance(sa, dict):
+        raise ValueError("Missing responder IKE SA selection")
+    if sa.get("multi_proposal") or sa.get("duplicate_ttypes"):
+        raise ValueError("Responder returned multiple proposals or duplicate transform types in IKE SA")
+    if sa.get("proto_id") != 1:
+        raise ValueError(f"Unexpected IKE SA protocol ID: {sa.get('proto_id')}")
+    if sa.get("key_bits") not in (128, 256):
+        raise ValueError(f"Unproposed IKE SA key length: {sa.get('key_bits')}")
+    if sa.get("dh") != int(expected_dh):
+        raise ValueError(f"Responder selected DH group {sa.get('dh')} != expected {expected_dh}")
+
+    encr = sa.get("encr")
+    prf = sa.get("prf")
+    integ = sa.get("integ", INTEG_NONE)
+    if encr == ENCR_AES_CBC:
+        allowed_prfs = {PRF_HMAC_SHA2_256, PRF_HMAC_SHA1, PRF_AES128_XCBC}
+        allowed_integs = {INTEG_HMAC_SHA2_256_128, INTEG_HMAC_SHA1_96, INTEG_AES_XCBC_96}
+        if broaden:
+            allowed_prfs.add(PRF_HMAC_SHA2_384)
+            allowed_integs.add(INTEG_HMAC_SHA2_384_192)
+        if prf not in allowed_prfs:
+            raise ValueError(f"Unproposed IKE PRF transform: {prf}")
+        if integ not in allowed_integs:
+            raise ValueError(f"Unproposed or missing IKE integrity transform for AES-CBC: {integ}")
+    elif encr == ENCR_AES_GCM_16 and include_gcm:
+        allowed_prfs = {PRF_HMAC_SHA2_256, PRF_HMAC_SHA1}
+        if prf not in allowed_prfs:
+            raise ValueError(f"Unproposed IKE PRF transform for AES-GCM: {prf}")
+        if integ not in (INTEG_NONE, None):
+            raise ValueError(f"AEAD IKE SA must not select non-NONE integrity transform: {integ}")
+    else:
+        raise ValueError(f"Unproposed IKE encryption transform: {encr}")
+
+
+def validate_selected_child_sa(sa: dict, include_gcm: bool = True):
+    """Verify responder selected a single valid ESP Child SA suite from our proposal."""
+    if not isinstance(sa, dict):
+        raise ValueError("Missing responder Child SA selection")
+    if sa.get("multi_proposal") or sa.get("duplicate_ttypes"):
+        raise ValueError("Responder returned multiple proposals or duplicate transform types in Child SA")
+    if sa.get("proto_id") != 3:
+        raise ValueError(f"Unexpected Child SA protocol ID: {sa.get('proto_id')}")
+    spi = sa.get("spi") or b""
+    if len(spi) != 4 or struct.unpack("!I", spi)[0] == 0:
+        raise ValueError("Invalid or zero responder ESP SPI in Child SA")
+    if sa.get("key_bits") not in (128, 256):
+        raise ValueError(f"Unproposed Child SA key length: {sa.get('key_bits')}")
+    if sa.get("esn", 0) != 0:
+        raise ValueError(f"Unproposed Child SA ESN value: {sa.get('esn')}")
+    if sa.get("dh") is not None:
+        raise ValueError(f"Unproposed DH transform in initial Child SA: {sa.get('dh')}")
+
+    encr = sa.get("encr")
+    integ = sa.get("integ", INTEG_NONE)
+    if encr == ENCR_AES_CBC:
+        allowed_integs = {INTEG_HMAC_SHA2_256_128, INTEG_HMAC_SHA1_96, INTEG_AES_XCBC_96}
+        if integ not in allowed_integs:
+            raise ValueError(f"Non-AEAD Child SA missing or unproposed integrity transform: {integ}")
+    elif encr == ENCR_AES_GCM_16 and include_gcm:
+        if integ not in (INTEG_NONE, None):
+            raise ValueError(f"AEAD Child SA must not select non-NONE integrity transform: {integ}")
+    else:
+        raise ValueError(f"Unproposed Child SA encryption transform: {encr}")
 
 
 def compute_nat_detection_hash(spi_i: bytes, spi_r: bytes, ip_str: str, port: int) -> bytes:
@@ -717,18 +803,41 @@ def probe_epdg(
 class IkeFragmentReassembler:
     """RFC 7383 IKEv2 Encrypted Fragment (SKF, type 53) reassembler."""
 
-    def __init__(self):
+    MAX_FRAGS = 64
+    MAX_BUCKETS = 8
+    TTL_SEC = 30.0
+
+    def __init__(self, max_frags: int = MAX_FRAGS, max_buckets: int = MAX_BUCKETS, ttl_sec: float = TTL_SEC):
+        self.max_frags = int(max_frags)
+        self.max_buckets = int(max_buckets)
+        self.ttl_sec = float(ttl_sec)
         self._buckets = {}
 
-    def add_fragment(self, msg_id: int, frag_num: int, total_frags: int, first_payload: int, plain_chunk: bytes):
+    def _evict_stale(self, now: float):
+        stale = [mid for mid, b in self._buckets.items() if (now - float(b.get("ts") or 0.0)) > self.ttl_sec]
+        for mid in stale:
+            del self._buckets[mid]
+
+    def add_fragment(self, msg_id: int, frag_num: int, total_frags: int, first_payload: int, plain_chunk: bytes, now: float = None):
         """
         Store one decrypted SKF fragment plaintext per RFC 7383 Section 2.5.
         Returns `(inner_first_payload, reassembled_plaintext)` once all fragments arrive, else None.
         """
-        if frag_num < 1 or total_frags < 1 or frag_num > total_frags:
-            raise ValueError(f"Invalid SKF fragment indices {frag_num}/{total_frags}")
-        bucket = self._buckets.setdefault(msg_id, {"total": total_frags, "parts": {}, "first_payload": 0, "ts": time.time()})
-        bucket["total"] = total_frags
+        ts = time.time() if now is None else float(now)
+        self._evict_stale(ts)
+        if frag_num < 1 or total_frags < 1 or frag_num > total_frags or total_frags > self.max_frags:
+            raise ValueError(f"Invalid SKF fragment indices {frag_num}/{total_frags} (max={self.max_frags})")
+        if msg_id in self._buckets:
+            bucket = self._buckets[msg_id]
+            if bucket["total"] != total_frags:
+                del self._buckets[msg_id]
+                raise ValueError(f"Conflicting SKF total_frags {total_frags} != {bucket['total']}")
+        else:
+            if len(self._buckets) >= self.max_buckets:
+                oldest_mid = min(self._buckets, key=lambda k: self._buckets[k]["ts"])
+                del self._buckets[oldest_mid]
+            bucket = {"total": total_frags, "parts": {}, "first_payload": 0, "ts": ts}
+            self._buckets[msg_id] = bucket
         bucket["parts"][frag_num] = plain_chunk
         if frag_num == 1:
             bucket["first_payload"] = first_payload
@@ -1014,9 +1123,29 @@ def handle_eap_aka_request(raw_eap: bytes, identity: str, auth_cb) -> tuple:
 
     id_bytes = identity.encode("utf-8")
     if etype == EAP_TYPE_AKA_PRIME:
-        kdf_in = attr_map.get(AT_KDF_INPUT, b"")
-        net_name_len = struct.unpack("!H", kdf_in[:2])[0] if len(kdf_in) >= 2 else 0
-        net_name = kdf_in[2:2 + net_name_len]
+        kdf_vals = []
+        for k, v in parsed["attrs"]:
+            if k == AT_KDF:
+                if len(v) < 2:
+                    raise ValueError("Truncated EAP-AKA' AT_KDF attribute")
+                kdf_vals.append(struct.unpack("!H", v[:2])[0])
+        if kdf_vals:
+            if 1 not in kdf_vals:
+                raise ValueError(f"Unsupported EAP-AKA' AT_KDF values: {kdf_vals}")
+            if kdf_vals[0] != 1:
+                return build_eap_aka_packet(
+                    EAP_RESPONSE, eap_id, etype, AKA_SUB_CHALLENGE, [(AT_KDF, struct.pack("!H", 1))]
+                ), None
+        if AT_KDF_INPUT in attr_map:
+            kdf_in = attr_map[AT_KDF_INPUT]
+            if len(kdf_in) < 2:
+                raise ValueError("Truncated EAP-AKA' AT_KDF_INPUT attribute")
+            net_name_len = struct.unpack("!H", kdf_in[:2])[0]
+            if 2 + net_name_len > len(kdf_in):
+                raise ValueError("Invalid EAP-AKA' AT_KDF_INPUT network name length")
+            net_name = kdf_in[2:2 + net_name_len]
+        else:
+            net_name = b""
         _ckp, _ikp, _kencr, k_aut, _kre, msk, _emsk = derive_eap_aka_prime_keys(
             id_bytes, ck, ik, net_name, autn_bytes[:6]
         )
@@ -1048,8 +1177,12 @@ class EspSa:
     def __init__(self, spi: int, encr_id: int, encr_key: bytes, integ_id: int = INTEG_NONE, integ_key: bytes = b""):
         self.spi = int(spi) & 0xFFFFFFFF
         self.encr_id = int(encr_id)
+        if self.encr_id not in (ENCR_AES_CBC, ENCR_AES_GCM_16):
+            raise ValueError(f"Unsupported ESP encryption algorithm: {self.encr_id}")
         self.encr_key = bytes(encr_key)
-        self.integ_id = int(integ_id)
+        self.integ_id = int(integ_id or 0)
+        if self.encr_id != ENCR_AES_GCM_16 and INTEG_TRUNC_LEN.get(self.integ_id, 0) <= 0:
+            raise ValueError("Non-AEAD ESP SA requires a valid integrity algorithm")
         self.integ_key = bytes(integ_key)
         self.seq_out = 0
         self.rx_max_seq = 0
@@ -1126,16 +1259,15 @@ class EspSa:
             plain = aes_gcm_decrypt(key, salt + iv8, esp_pkt[:8], ct, tag)
         else:
             trunc = INTEG_TRUNC_LEN.get(self.integ_id, 0)
+            if trunc <= 0:
+                raise ValueError("Non-AEAD ESP packet rejected: missing integrity transform")
             if len(esp_pkt) < 8 + 16 + trunc:
                 raise ValueError("Truncated CBC ESP packet")
-            if trunc:
-                icv_rx = esp_pkt[-trunc:]
-                icv_calc = ike_integ(self.integ_id, self.integ_key, esp_pkt[:-trunc])
-                if not hmac.compare_digest(icv_rx, icv_calc):
-                    raise ValueError("ESP integrity check failed")
-                payload_area = esp_pkt[8:-trunc]
-            else:
-                payload_area = esp_pkt[8:]
+            icv_rx = esp_pkt[-trunc:]
+            icv_calc = ike_integ(self.integ_id, self.integ_key, esp_pkt[:-trunc])
+            if not hmac.compare_digest(icv_rx, icv_calc):
+                raise ValueError("ESP integrity check failed")
+            payload_area = esp_pkt[8:-trunc]
             iv16 = payload_area[:16]
             ct = payload_area[16:]
             plain = aes_cbc_decrypt(self.encr_key, iv16, ct)
@@ -1183,9 +1315,13 @@ class GmEspSa:
         port_s: int = 0,
         local_port_c: int = 0,
         local_port_s: int = 0,
+        local_spi_c: int = 0,
+        local_spi_s: int = 0,
     ):
         self.spi_c = int(spi_c) & 0xFFFFFFFF
         self.spi_s = int(spi_s) & 0xFFFFFFFF
+        self.local_spi_c = int(local_spi_c or 0) & 0xFFFFFFFF
+        self.local_spi_s = int(local_spi_s or 0) & 0xFFFFFFFF
         self.ck_esp = bytes(ck_esp or b"")
         self.ik_esp = bytes(ik_esp or b"")
         self.ealg = str(ealg or "null").lower()
@@ -1203,6 +1339,7 @@ class GmEspSa:
         self.tx_c_count = 0
         self.rx_count = 0
         self.last_rx_spi = 0
+        self._rx_replay = {}  # spi -> [max_seq, bitmap_64]
 
     def _select_outbound_sa(self, sport: int, dport: int) -> tuple:
         if self.local_port_s and sport == self.local_port_s and self.spi_c:
@@ -1255,16 +1392,51 @@ class GmEspSa:
             return hmac.new(self.ik_esp[:16].ljust(16, b"\x00"), data, hashlib.md5).digest()[:12]
         return b""
 
+    def _check_and_update_replay(self, spi: int, seq: int) -> bool:
+        if seq <= 0 or seq > 0xFFFFFFFF:
+            return False
+        win = self._rx_replay.get(spi)
+        if win is None:
+            if len(self._rx_replay) >= 8:
+                oldest_spi = next(iter(self._rx_replay))
+                del self._rx_replay[oldest_spi]
+            self._rx_replay[spi] = [seq, 1]
+            return True
+        max_seq, bitmap = win
+        if seq > max_seq:
+            diff = seq - max_seq
+            if diff >= 64:
+                bitmap = 1
+            else:
+                bitmap = ((bitmap << diff) | 1) & 0xFFFFFFFFFFFFFFFF
+            win[0] = seq
+            win[1] = bitmap
+            return True
+        diff = max_seq - seq
+        if diff >= 64:
+            return False
+        mask = 1 << diff
+        if bitmap & mask:
+            return False
+        win[1] = bitmap | mask
+        return True
+
     def wrap_ip_packet(self, ip_pkt: bytes) -> bytes:
         ok, meta = self._matches_outbound(ip_pkt)
         if not ok:
             return ip_pkt
+        if self.alg not in ("hmac-sha-1-96", "hmac-md5-96"):
+            raise ValueError(f"Gm ESP requires non-null integrity algorithm (got '{self.alg}')")
         ver, hdr_len, proto, _sp, _dp, target_spi, is_c_dir = meta
         if is_c_dir:
+            if self.seq_out_c >= 0xFFFFFFFF:
+                raise OverflowError("Gm ESP SA-c 32-bit sequence number exhausted; rekey required")
             self.seq_out_c += 1
             self.tx_c_count += 1
             seq = self.seq_out_c
         else:
+            if self.seq_out_s >= 0xFFFFFFFF:
+                raise OverflowError("Gm ESP SA-s 32-bit sequence number exhausted; rekey required")
             self.seq_out_s += 1
             self.seq_out = self.seq_out_s
             self.tx_count += 1
@@ -1311,20 +1483,29 @@ class GmEspSa:
         else:
             return ip_pkt
 
-        esp = ip_pkt[hdr_len:]
         trunc = 12 if self.alg in ("hmac-sha-1-96", "hmac-md5-96") else 0
-        if len(esp) < 12 + trunc:
-            return ip_pkt
-        if trunc:
-            icv_rx = esp[-trunc:]
-            icv_calc = self._compute_icv(esp[:-trunc])
-            if not hmac.compare_digest(icv_rx, icv_calc):
-                raise ValueError("Gm ESP integrity check failed")
-            core = esp[:-trunc]
-        else:
-            core = esp
+        if trunc <= 0:
+            raise ValueError(f"Gm ESP refuses empty/null integrity algorithm: '{self.alg}'")
+        esp = ip_pkt[hdr_len:]
+        if len(esp) < 10 + trunc:
+            raise ValueError("Truncated Gm ESP packet")
 
-        spi, _seq = struct.unpack("!II", core[:8])
+        spi, seq = struct.unpack("!II", esp[:8])
+        if spi == 0:
+            raise ValueError("Invalid Gm ESP zero SPI")
+        expected_in_spis = {s for s in (self.local_spi_c, self.local_spi_s) if s}
+        if expected_in_spis and spi not in expected_in_spis:
+            raise ValueError(f"Unexpected Gm ESP inbound SPI 0x{spi:08x}")
+
+        icv_rx = esp[-trunc:]
+        icv_calc = self._compute_icv(esp[:-trunc])
+        if not hmac.compare_digest(icv_rx, icv_calc):
+            raise ValueError("Gm ESP integrity check failed")
+
+        if not self._check_and_update_replay(spi, seq):
+            raise ValueError(f"Gm ESP replay rejected (spi=0x{spi:08x}, seq={seq})")
+
+        core = esp[:-trunc]
         if "aes" in self.ealg:
             if len(core) < 24:
                 raise ValueError("Truncated Gm AES ESP")
@@ -1467,6 +1648,19 @@ class SwuIkeClient:
         self.cp_info = {}
         self.frag_reassembler = IkeFragmentReassembler()
 
+        # Initiator DPD tracking (RFC 7296 window=1)
+        self.dpd_max_misses = 4
+        self._pending_dpd_msg_id = None
+        self._pending_dpd_pkt = None
+        self._pending_dpd_ts = 0.0
+        self._pending_dpd_misses = 0
+
+        # Responder request Message ID anti-replay tracking
+        self._max_peer_req_id = -1
+        self._last_peer_act = ""
+        self._last_peer_resp_pkt = None
+        self._peer_dup_count = 0
+
     def _send_ike(self, pkt: bytes, port: int = None):
         p = int(port or self.active_port)
         wire = (b"\x00\x00\x00\x00" + pkt) if (p == 4500 or self.natt_active) else pkt
@@ -1565,10 +1759,19 @@ class SwuIkeClient:
         if not init_rep or not init_rep.get("sa") or not init_rep.get("ke_data"):
             raise RuntimeError("IKE_SA_INIT 未收到完整的 SA 或 KE 响应")
 
+        nr = init_rep.get("nonce") or b""
+        if not (16 <= len(nr) <= 256):
+            raise ValueError(f"Invalid responder IKE_SA_INIT nonce length: {len(nr)}")
+        if init_rep.get("ke_group") != cur_dh:
+            raise ValueError(f"Responder KE DH group {init_rep.get('ke_group')} != expected {cur_dh}")
+        validate_selected_ike_sa(init_rep["sa"], expected_dh=cur_dh, include_gcm=True, broaden=True)
+
         self.spi_r = init_rep["spi_r"]
+        if self.spi_r == b"\x00" * 8:
+            raise ValueError("Responder returned invalid zero SPI_r")
         self.sa_cfg = init_rep["sa"]
-        shared = compute_dh_shared(self.sa_cfg["dh"] or cur_dh, dh_priv, init_rep["ke_data"])
-        skeyseed = ike_prf(self.sa_cfg["prf"], nonce_i + init_rep["nonce"], shared)
+        shared = compute_dh_shared(cur_dh, dh_priv, init_rep["ke_data"])
+        skeyseed = _derive_skeyseed(self.sa_cfg["prf"], nonce_i, nr, shared)
         self.keys = _compute_ike_sk_keys(
             self.sa_cfg["prf"],
             self.sa_cfg["encr"],
@@ -1576,7 +1779,7 @@ class SwuIkeClient:
             self.sa_cfg["integ"],
             skeyseed,
             nonce_i,
-            init_rep["nonce"],
+            nr,
             self.spi_i,
             self.spi_r,
         )
@@ -1701,6 +1904,8 @@ class SwuIkeClient:
                 raise RuntimeError("IKE_AUTH 缺少服务端 Shared-Key AUTH 或 IDr 认证载荷")
             _verify_ike_auth(self.sa_cfg["prf"], self.keys["sk_pr"], msk, init_rep_raw, nonce_i, idr_rx_body, msk_auth_rx_body)
 
+        validate_selected_child_sa(child_sa_cfg, include_gcm=True)
+
         # Derive Child SA KEYMAT: KEYMAT = prf+(SK_d, Ni | Nr)
         c_encr = child_sa_cfg["encr"]
         c_kbits = child_sa_cfg["key_bits"]
@@ -1734,31 +1939,87 @@ class SwuIkeClient:
     def send_dpd(self):
         if not self.transport or not self.sa_cfg:
             return
+        if self._pending_dpd_msg_id is not None and self._pending_dpd_pkt is not None:
+            if self._pending_dpd_misses >= self.dpd_max_misses:
+                raise RuntimeError("ePDG DPD 心跳超时")
+            self._pending_dpd_misses += 1
+            self._send_ike(self._pending_dpd_pkt)
+            return
         self.msg_id += 1
         hdr_p = self.spi_i + self.spi_r + struct.pack("!BBBBII", PL_SK, IKE_VERSION, EXCH_INFORMATIONAL, FLAG_INITIATOR, self.msg_id, 0)
         pkt = _encrypt_ike_sk(self.sa_cfg, self.keys["sk_ei"], self.keys["sk_ai"], hdr_p, PL_NONE, b"")
+        self._pending_dpd_msg_id = self.msg_id
+        self._pending_dpd_pkt = pkt
+        self._pending_dpd_ts = time.time()
+        self._pending_dpd_misses = 0
         self._send_ike(pkt)
 
     def handle_inbound_ike(self, ike_raw: bytes) -> str:
-        """Handle inbound DPD request or DELETE informational packets."""
+        """Handle inbound encrypted DPD request/ACK or DELETE informational packets."""
+        if not self.sa_cfg or not self.keys:
+            raise ValueError("IKE SA not established")
         hdr = parse_ike_header(ike_raw)
+        if hdr["spi_i"] != self.spi_i:
+            raise ValueError("IKE SPI_i mismatch")
+        if self.spi_r != (b"\x00" * 8) and hdr["spi_r"] != self.spi_r:
+            raise ValueError("IKE SPI_r mismatch")
+        if hdr["first_payload"] not in (PL_SK, PL_SKF):
+            raise ValueError(f"Unencrypted inbound IKE packet rejected (first_payload={hdr['first_payload']})")
+
+        if hdr["first_payload"] == PL_SKF:
+            inner_fp, plain_chunk, (frag_num, total_frags) = _decrypt_ike_sk_body(
+                self.sa_cfg, self.keys["sk_er"], self.keys["sk_ar"], ike_raw, is_skf=True
+            )
+            done = self.frag_reassembler.add_fragment(hdr["msg_id"], frag_num, total_frags, inner_fp, plain_chunk)
+            if done is None:
+                return "fragment"
+            inner_f, plain = done
+        else:
+            inner_f, plain = _decrypt_ike_sk(self.sa_cfg, self.keys["sk_er"], self.keys["sk_ar"], ike_raw)
+
         if hdr["exchange"] != EXCH_INFORMATIONAL:
             return "ignored"
+
+        pls = parse_payload_chain(inner_f, plain)
+        has_delete = any(pt == PL_D for pt, _fl, _bd in pls)
         is_resp = bool(hdr["flags"] & FLAG_RESPONSE)
-        if hdr["first_payload"] == PL_SK:
-            inner_f, plain = _decrypt_ike_sk(self.sa_cfg, self.keys["sk_er"], self.keys["sk_ar"], ike_raw)
-            pls = parse_payload_chain(inner_f, plain)
-            for pt, _fl, _bd in pls:
-                if pt == PL_D:
-                    if not is_resp:
-                        resp_hdr = self.spi_i + self.spi_r + struct.pack("!BBBBII", PL_SK, IKE_VERSION, EXCH_INFORMATIONAL, FLAG_INITIATOR | FLAG_RESPONSE, hdr["msg_id"], 0)
-                        self._send_ike(_encrypt_ike_sk(self.sa_cfg, self.keys["sk_ei"], self.keys["sk_ai"], resp_hdr, PL_NONE, b""))
-                    return "deleted"
-        if not is_resp:
-            resp_hdr = self.spi_i + self.spi_r + struct.pack("!BBBBII", PL_SK, IKE_VERSION, EXCH_INFORMATIONAL, FLAG_INITIATOR | FLAG_RESPONSE, hdr["msg_id"], 0)
-            self._send_ike(_encrypt_ike_sk(self.sa_cfg, self.keys["sk_ei"], self.keys["sk_ai"], resp_hdr, PL_NONE, b""))
-            return "dpd_req"
-        return "dpd_ack"
+        msg_id = hdr["msg_id"]
+
+        if is_resp:
+            if self._pending_dpd_msg_id is not None and msg_id == self._pending_dpd_msg_id:
+                self._pending_dpd_msg_id = None
+                self._pending_dpd_pkt = None
+                self._pending_dpd_ts = 0.0
+                self._pending_dpd_misses = 0
+                return "deleted" if has_delete else "dpd_ack"
+            return "ignored"
+
+        # Responder-initiated INFORMATIONAL request: enforce monotonic Message ID anti-replay
+        if msg_id < self._max_peer_req_id:
+            raise ValueError(f"Replayed IKE responder request msg_id={msg_id} < {self._max_peer_req_id}")
+        if msg_id == self._max_peer_req_id:
+            if self._last_peer_act == "deleted" or has_delete or not self._last_peer_resp_pkt:
+                raise ValueError(f"Replayed IKE responder request msg_id={msg_id} rejected")
+            self._peer_dup_count += 1
+            if self._peer_dup_count > 3:
+                raise ValueError(f"Excessive duplicate IKE request msg_id={msg_id}")
+            self._send_ike(self._last_peer_resp_pkt)
+            return "dpd_dup"
+
+        self._max_peer_req_id = msg_id
+        self._peer_dup_count = 0
+        resp_hdr = self.spi_i + self.spi_r + struct.pack(
+            "!BBBBII", PL_SK, IKE_VERSION, EXCH_INFORMATIONAL, FLAG_INITIATOR | FLAG_RESPONSE, msg_id, 0
+        )
+        resp_pkt = _encrypt_ike_sk(self.sa_cfg, self.keys["sk_ei"], self.keys["sk_ai"], resp_hdr, PL_NONE, b"")
+        self._send_ike(resp_pkt)
+        if has_delete:
+            self._last_peer_act = "deleted"
+            self._last_peer_resp_pkt = None
+            return "deleted"
+        self._last_peer_act = "dpd_req"
+        self._last_peer_resp_pkt = resp_pkt
+        return "dpd_req"
 
     def send_delete(self):
         if not self.transport or not self.sa_cfg:
@@ -1776,6 +2037,17 @@ class SwuIkeClient:
         if self.transport:
             self.transport.close()
             self.transport = None
+
+
+def _derive_skeyseed(prf_id: int, ni: bytes, nr: bytes, shared: bytes) -> bytes:
+    """RFC 7296 Section 2.14 SKEYSEED derivation (64-bit nonce truncation for AES-XCBC-PRF-128)."""
+    if int(prf_id) == PRF_AES128_XCBC:
+        if len(ni) < 8 or len(nr) < 8:
+            raise ValueError("Nonces must be at least 8 bytes for PRF_AES128_XCBC")
+        key = ni[:8] + nr[:8]
+    else:
+        key = ni + nr
+    return ike_prf(int(prf_id), key, shared)
 
 
 def _compute_ike_auth(prf_id: int, sk_p: bytes, shared_auth_key: bytes, init_msg: bytes, peer_nonce: bytes, id_body: bytes) -> bytes:

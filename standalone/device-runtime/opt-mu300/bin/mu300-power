@@ -420,7 +420,11 @@ cpu() {  # cpu eco|full
 }
 
 # --- the state machine
-set_state() { echo "$1" > "$ST/state"; echo "$2" > "$ST/reason"; say "$1: $2"; }
+set_state() {
+    _ss_prev=$(rd "$ST/state")
+    [ -z "$_ss_prev" ] || [ "$_ss_prev" = "$1" ] || rm -f "$ST/switch-backoff" "$ST/switch-failed"
+    echo "$1" > "$ST/state"; echo "$2" > "$ST/reason"; say "$1: $2"
+}
 # One idle entry or restore at a time (the daemon, a key's wake, the self-check): $ST/busy, a symbolic link made in
 # one step whose target is "PID:UPTIME:KIND". A dead holder's, or one held past MU300_POWER_BUSY_STALE seconds (far
 # beyond every deadline), is taken over. The daemon's TERM trap, inside its own idle entry, already holds it.
@@ -666,18 +670,44 @@ switch_read() {
         *) rd "$1" ;;
     esac
 }
-switch_write() {  # switch_write NODE VALUE: a failed write turns the guard off for this boot, with one log line
+switch_backoff_clear() {
+    rm -f "$ST/switch-backoff" "$ST/switch-failed"
+}
+switch_backoff_active() {
+    [ -s "$ST/switch-backoff" ] || return 1
+    read -r _sbc _sbu < "$ST/switch-backoff" 2>/dev/null || return 1
+    _sbnow=$(num "$(uptime_s)"); _sbu=$(num "$_sbu")
+    [ "$_sbnow" -lt "$_sbu" ] && [ $((_sbu - _sbnow)) -le 600 ]
+}
+switch_backoff_note() {
+    _sbc=0
+    if [ -s "$ST/switch-backoff" ]; then
+        read -r _sbc _ < "$ST/switch-backoff" 2>/dev/null || _sbc=0
+    fi
+    _sbc=$(( $(num "$_sbc") + 1 ))
+    case $_sbc in
+        1) _sbd=30 ;;
+        2) _sbd=60 ;;
+        3) _sbd=120 ;;
+        4) _sbd=300 ;;
+        *) _sbd=600 ;;
+    esac
+    _sbnow=$(num "$(uptime_s)")
+    echo "$_sbc $((_sbnow + _sbd))" > "$ST/switch-backoff"
+    echo "$_sbd"
+}
+switch_write() {  # switch_write NODE VALUE: failed writes back off 30..600 s; success clears backoff
     case $1 in
         */dev/sqc_chg_node)
             case $2 in 'N/A') _sqc=off ;; Fast) _sqc=on ;; *) return 1 ;; esac
-            if mu300-sqc-charge "$_sqc" >/dev/null; then return 0; fi ;;
-        *) if { echo "$2" > "$1"; } 2>/dev/null; then return 0; fi ;;
+            if mu300-sqc-charge "$_sqc" >/dev/null; then switch_backoff_clear; return 0; fi ;;
+        *) if { echo "$2" > "$1"; } 2>/dev/null; then switch_backoff_clear; return 0; fi ;;
     esac
-    say "writing $2 to $1 failed: the charge guard is off until the next boot"
-    : > "$ST/switch-failed"
+    _sbd=$(switch_backoff_note)
+    say "writing $2 to $1 failed: retrying after ${_sbd} s"
     return 1
 }
-set_charging() {  # set_charging on|off REASON: logs only when the marker $ST/charge-off changes
+set_charging() {  # set_charging on|off REASON [rescue]: logs only when the marker $ST/charge-off changes
     _sw=$(charging_switch) || return 0
     _cur=$(switch_read "$_sw") || { say 'cannot read the charging switch; no change'; return 0; }
     _was=$(rd "$ST/charge-off")
@@ -686,7 +716,12 @@ set_charging() {  # set_charging on|off REASON: logs only when the marker $ST/ch
         [ "$_was" = "$2" ] || say "charging off: $2"
         echo "$2" > "$ST/charge-off"
     else
-        [ -e "$ST/charge-off" ] || return 0   # not ours to turn on
+        if [ ! -e "$ST/charge-off" ]; then
+            case "${3:-}:$_sw:$_cur" in
+                rescue:*/dev/sqc_chg_node:'N/A') ;;
+                *) return 0 ;;   # not ours to turn on
+            esac
+        fi
         if [ "$_cur" = 'N/A' ]; then switch_write "$_sw" Fast || return 0; fi
         rm -f "$ST/charge-off"
         say "charging on: $2"
@@ -696,11 +731,15 @@ set_charging() {  # set_charging on|off REASON: logs only when the marker $ST/ch
 hiz_clear() {
     if [ -e "$ST/hiz-drain" ] || [ -e "$ST/hiz-force" ]; then
         if [ -e "$R/dev/sqc_chg_node" ] && command -v mu300-sqc-charge >/dev/null 2>&1; then
-            mu300-sqc-charge hiz-off >/dev/null 2>&1 || true
+            if ! mu300-sqc-charge hiz-off >/dev/null 2>&1; then
+                say "hiz drain off failed (${1:-done}): will retry"
+                return 1
+            fi
         fi
         [ ! -e "$ST/hiz-drain" ] || say "hiz drain off: ${1:-done}"
         rm -f "$ST/hiz-drain" "$ST/hiz-force"
     fi
+    return 0
 }
 guard() {  # temp in 0.1 C: off above 45.0 or below 0, back on under 40.0 and over 3.0; then a pause by hand
     # (CHARGE_PAUSE=1); then the charge limit (CHARGE_TO, RESUME_AT): N of 1-99 off at N %, on under N-5, or under
@@ -708,9 +747,15 @@ guard() {  # temp in 0.1 C: off above 45.0 or below 0, back on under 40.0 and ov
     # RESUME_AT: off at 100 %, on under RESUME_AT. FULL_ONCE=1 sets the limit aside until the battery says Full at
     # 100 %. The temperature keeps the last word; the limit and the pause are never held under 5 %: a load the
     # charger's input does not cover still drains the battery with charging off (kanoqwq 61bb5a30's controls)
-    [ ! -e "$ST/switch-failed" ] || return 0
-    battery_dir >/dev/null || return 0   # no battery (the F50): nothing to guard, whatever the limit says
-    charging_switch >/dev/null || { [ -e "$ST/no-switch-logged" ] || { say "no charge switch: the guard does nothing"; : > "$ST/no-switch-logged"; }; return 0; }
+    if ! battery_dir >/dev/null; then   # no battery (the F50): nothing to guard, whatever the limit says
+        hiz_clear "no battery"
+        return 0
+    fi
+    _gsup=battery; plugged && _gsup=plugged
+    _gosup=$(rd "$ST/supply"); _goprof=$(rd "$ST/profile"); _gprof=$(pick_profile)
+    if { [ -n "$_gosup" ] && [ "$_gosup" != "$_gsup" ]; } || { [ -n "$_goprof" ] && [ "$_goprof" != "$_gprof" ]; }; then
+        switch_backoff_clear
+    fi
     _gt=$(battery_temp); _gcap=$(capacity); _goff=$(rd "$ST/charge-off"); _glim=$(conf_get CHARGE_TO)
     _gres=$(conf_get RESUME_AT); _gfull=$(conf_get FULL_ONCE)
     case $_gcap in ''|*[!0-9]*) _gcap= ;; esac
@@ -724,10 +769,10 @@ guard() {  # temp in 0.1 C: off above 45.0 or below 0, back on under 40.0 and ov
     _glact=   # the limit is in force
     { [ "$_glim" != 100 ] || [ "$_gres" != 0 ]; } && [ "$_gfull" != 1 ] && _glact=1
     case $_goff in   # off for a reason whose reading is gone: fail safe, keep it off (unless the limit is gone)
-        temp) case ${_gt#-} in ''|*[!0-9]*) return 0 ;; esac ;;
-        limit) [ -n "$_gcap" ] || [ -z "$_glact" ] || return 0 ;;
+        temp) case ${_gt#-} in ''|*[!0-9]*) hiz_clear "missing temperature reading"; return 0 ;; esac ;;
+        limit) if [ -z "$_gcap" ] && [ -n "$_glact" ]; then hiz_clear "missing capacity reading"; return 0; fi ;;
     esac
-    _gwant=on _gwhy= _gon="back in range"
+    _gwant=on _gwhy= _gon="back in range" _grescue=
     case ${_gt#-} in ''|*[!0-9]*) ;; *)
         if [ "$_gt" -gt 450 ] || [ "$_gt" -lt 0 ]; then _gwant=off _gwhy=temp
         elif [ "$_goff" = temp ] && { [ "$_gt" -ge 400 ] || [ "$_gt" -le 30 ]; }; then _gwant=off _gwhy=temp; fi ;;
@@ -745,28 +790,41 @@ guard() {  # temp in 0.1 C: off above 45.0 or below 0, back on under 40.0 and ov
         fi
         [ "$_gwant" = on ] || _gwhy=limit
     fi
-    if [ "$_gwhy" != temp ] && [ "$_gwant" = off ] && [ -n "$_gcap" ] && [ "$_gcap" -lt 5 ]; then
-        _gwant=on _gon="battery under 5 %"
+    if [ "$_gwhy" != temp ] && [ -n "$_gcap" ] && [ "$_gcap" -lt 5 ]; then
+        _grescue=1
+        if [ "$_gwant" = off ]; then _gwant=on _gon="battery under 5 %"; fi
     fi
-    if [ "$_gwant" = off ]; then
-        set_charging off "$_gwhy"
-        if [ "$_gwhy" = limit ]; then echo "$_glim" > "$ST/charge-limit"; else rm -f "$ST/charge-limit"; fi
-    else
-        set_charging on "$_gon"
-        [ -e "$ST/charge-off" ] || rm -f "$ST/charge-limit"
-    fi
+    _ghiz_want=
     if [ "$_gwant" = off ] && [ "$_gwhy" = limit ] &&
        [ "$_glim" -ge 25 ] && [ "$_glim" -le 95 ] &&
        [ -n "$_gcap" ] && [ "$_gcap" -gt "$_glim" ] && [ "$_gcap" -gt 25 ] &&
        [ ! -e "$R/etc/mu300/hiz-drain-disabled" ] &&
        plugged && [ -e "$R/dev/sqc_chg_node" ] && command -v mu300-sqc-charge >/dev/null 2>&1 &&
        { [ -e "$ST/hiz-drain" ] || [ -e "$ST/hiz-force" ] || [ "$_gcap" -ge $((_glim + 3)) ]; }; then
+        _ghiz_want=1
+    fi
+    [ -n "$_ghiz_want" ] || hiz_clear "battery at ${_gcap:-?} % (target ${_glim:-?} %)"
+    charging_switch >/dev/null || { [ -e "$ST/no-switch-logged" ] || { say "no charge switch: the guard does nothing"; : > "$ST/no-switch-logged"; }; return 0; }
+    if [ -n "$_grescue" ]; then
+        set_charging on "$_gon" rescue
+        [ -e "$ST/charge-off" ] || rm -f "$ST/charge-limit"
+        return 0
+    fi
+    if switch_backoff_active; then
+        return 0
+    fi
+    if [ "$_gwant" = off ]; then
+        set_charging off "$_gwhy"
+        if [ -e "$ST/charge-off" ] && [ "$_gwhy" = limit ]; then echo "$_glim" > "$ST/charge-limit"; elif [ ! -e "$ST/charge-off" ] || [ "$_gwhy" != limit ]; then rm -f "$ST/charge-limit"; fi
+    else
+        set_charging on "$_gon"
+        [ -e "$ST/charge-off" ] || rm -f "$ST/charge-limit"
+    fi
+    if [ -n "$_ghiz_want" ] && [ -e "$ST/charge-off" ]; then
         if mu300-sqc-charge hiz-on >/dev/null 2>&1; then
             [ -e "$ST/hiz-drain" ] || say "hiz drain on: discharging $_gcap % -> $_glim % without unplugging"
             echo "$_glim" > "$ST/hiz-drain"
         fi
-    else
-        hiz_clear "battery at ${_gcap:-?} % (target ${_glim:-?} %)"
     fi
 }
 

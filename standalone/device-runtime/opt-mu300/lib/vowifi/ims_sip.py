@@ -373,6 +373,8 @@ class ImsSipClient:
         self._multipart = MultipartSmsBuffer(ttl_sec=60.0)
         self._sec_verify_hdr = ""
         self._sec_client_hdr = ""
+        self.local_spi_c = 0
+        self.local_spi_s = 0
 
     def _log(self, msg: str):
         if self.on_log:
@@ -620,6 +622,8 @@ class ImsSipClient:
         if self.ipsec_3gpp_mode != "off":
             spi_c = int.from_bytes(os.urandom(4), "big") | 0x01000000
             spi_s = int.from_bytes(os.urandom(4), "big") | 0x02000000
+            self.local_spi_c = spi_c
+            self.local_spi_s = spi_s
             port_c = self.local_port
             port_s = self.local_port_s or (self.local_port + 1)
             self._sec_client_hdr = (
@@ -689,6 +693,8 @@ class ImsSipClient:
                     "pcscf_ip": self.pcscf_ip,
                     "local_port_c": self.local_port,
                     "local_port_s": self.local_port_s,
+                    "local_spi_c": self.local_spi_c,
+                    "local_spi_s": self.local_spi_s,
                 })
                 self._sec_verify_hdr = ", ".join(sec_srv_hdrs) if sec_srv_hdrs else sec_srv["raw"]
                 srv_port_s = int(sec_srv.get("port_s") or 0)

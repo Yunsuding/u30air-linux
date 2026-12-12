@@ -6,6 +6,7 @@ per-card thread grouping, offline HTML/JSON/CSV archive export, and SIM
 keep-alive countdown/alert tracking. Pure Python stdlib, zero apt deps.
 """
 
+import contextlib
 import csv
 from datetime import date, datetime, timedelta
 import html
@@ -13,7 +14,14 @@ import io
 import json
 import os
 import re
+import tempfile
+import threading
 import time
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 
 DEFAULT_MESSAGES_FILE = os.environ.get("MU300_VOWIFI_MESSAGES", "/etc/mu300/vowifi-messages.json")
 DEFAULT_KEEPALIVE_FILE = os.environ.get("MU300_SIM_KEEPALIVE", "/etc/mu300/sim-keepalive.json")
@@ -33,19 +41,64 @@ _LABELED_OTP_RE = re.compile(
 _DIGITS_OTP_RE = re.compile(r"(?<![0-9])([0-9]{4,8})(?![0-9])")
 
 
+_STORE_THREAD_LOCKS = {}
+_STORE_LOCKS_GUARD = threading.Lock()
+
+
+@contextlib.contextmanager
+def _store_file_lock(path: str):
+    abs_path = os.path.abspath(path)
+    with _STORE_LOCKS_GUARD:
+        tlock = _STORE_THREAD_LOCKS.setdefault(abs_path, threading.RLock())
+    with tlock:
+        if fcntl is None:
+            yield
+            return
+        parent = os.path.dirname(abs_path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        lock_path = f"{abs_path}.lock"
+        fp = open(lock_path, "a+", encoding="utf-8")
+        try:
+            try:
+                os.chmod(lock_path, 0o600)
+            except OSError:
+                pass
+            fcntl.flock(fp.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                try:
+                    fcntl.flock(fp.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
+        finally:
+            fp.close()
+
+
 def _atomic_write_json(path: str, obj, mode: int = 0o600):
-    parent = os.path.dirname(path)
+    abs_path = os.path.abspath(path)
+    parent = os.path.dirname(abs_path)
     if parent:
         os.makedirs(parent, exist_ok=True)
-    tmp = f"{path}.tmp.{os.getpid()}"
-    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-        json.dump(obj, f, ensure_ascii=False, indent=2)
-        f.write("\n")
+    fd, tmp = tempfile.mkstemp(prefix=f".{os.path.basename(abs_path)}.", suffix=".tmp", dir=parent or None)
     try:
-        os.chmod(tmp, mode)
-    except OSError:
-        pass
-    os.replace(tmp, path)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(obj, f, ensure_ascii=False, indent=2)
+            f.write("\n")
+            f.flush()
+        try:
+            os.chmod(tmp, mode)
+        except OSError:
+            pass
+        os.replace(tmp, abs_path)
+    except Exception:
+        try:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def _load_json(path: str, default=None):
@@ -163,51 +216,55 @@ def load_messages(path: str = None, limit: int = MAX_MESSAGES) -> list:
 
 def append_message(record: dict, path: str = None, max_items: int = MAX_MESSAGES):
     target = path or DEFAULT_MESSAGES_FILE
-    data = _load_json(target, {"items": []})
-    items = data.get("items") if isinstance(data, dict) else []
-    if not isinstance(items, list):
-        items = []
-    items.insert(0, dict(record or {}))
-    _atomic_write_json(target, {"items": items[: max(1, int(max_items or MAX_MESSAGES))]}, mode=0o600)
+    with _store_file_lock(target):
+        data = _load_json(target, {"items": []})
+        items = data.get("items") if isinstance(data, dict) else []
+        if not isinstance(items, list):
+            items = []
+        items.insert(0, dict(record or {}))
+        _atomic_write_json(target, {"items": items[: max(1, int(max_items or MAX_MESSAGES))]}, mode=0o600)
 
 
 def clear_messages(path: str = None):
-    _atomic_write_json(path or DEFAULT_MESSAGES_FILE, {"items": []}, mode=0o600)
+    target = path or DEFAULT_MESSAGES_FILE
+    with _store_file_lock(target):
+        _atomic_write_json(target, {"items": []}, mode=0o600)
 
 
 def mark_messages_read(path: str = None, peer: str = "", iccid_masked: str = "", ids=None, mark_all: bool = False) -> int:
     target = path or DEFAULT_MESSAGES_FILE
-    data = _load_json(target, {"items": []})
-    items = data.get("items") if isinstance(data, dict) else []
-    if not isinstance(items, list) or not items:
-        return 0
-    id_set = set(str(x) for x in ids) if isinstance(ids, (list, tuple, set)) and ids else None
-    peer_norm = str(peer or "").strip().lower()
-    iccid_norm = str(iccid_masked or "").strip()
-    changed = 0
-    new_items = []
-    for raw in items:
-        if not isinstance(raw, dict):
-            continue
-        item = dict(raw)
-        if item.get("unread"):
-            hit = False
-            if mark_all:
-                hit = True
-            elif id_set is not None and str(item.get("id") or "") in id_set:
-                hit = True
-            elif peer_norm:
-                p_cur = str(item.get("peer") or item.get("sender") or "").strip().lower()
-                c_cur = str(item.get("iccid_masked") or "").strip()
-                if p_cur == peer_norm and (not iccid_norm or not c_cur or c_cur == iccid_norm):
+    with _store_file_lock(target):
+        data = _load_json(target, {"items": []})
+        items = data.get("items") if isinstance(data, dict) else []
+        if not isinstance(items, list) or not items:
+            return 0
+        id_set = set(str(x) for x in ids) if isinstance(ids, (list, tuple, set)) and ids else None
+        peer_norm = str(peer or "").strip().lower()
+        iccid_norm = str(iccid_masked or "").strip()
+        changed = 0
+        new_items = []
+        for raw in items:
+            if not isinstance(raw, dict):
+                continue
+            item = dict(raw)
+            if item.get("unread"):
+                hit = False
+                if mark_all:
                     hit = True
-            if hit:
-                item["unread"] = False
-                changed += 1
-        new_items.append(item)
-    if changed:
-        _atomic_write_json(target, {"items": new_items}, mode=0o600)
-    return changed
+                elif id_set is not None and str(item.get("id") or "") in id_set:
+                    hit = True
+                elif peer_norm:
+                    p_cur = str(item.get("peer") or item.get("sender") or "").strip().lower()
+                    c_cur = str(item.get("iccid_masked") or "").strip()
+                    if p_cur == peer_norm and (not iccid_norm or not c_cur or c_cur == iccid_norm):
+                        hit = True
+                if hit:
+                    item["unread"] = False
+                    changed += 1
+            new_items.append(item)
+        if changed:
+            _atomic_write_json(target, {"items": new_items}, mode=0o600)
+        return changed
 
 
 def merge_and_group_threads(
@@ -448,29 +505,30 @@ def set_keepalive(
     if not ident_raw:
         raise ValueError("缺少卡片 ICCID 或标识")
     target = path or DEFAULT_KEEPALIVE_FILE
-    data = _load_json(target, {"cards": {}})
-    cards = dict(data.get("cards") or {})
+    with _store_file_lock(target):
+        data = _load_json(target, {"cards": {}})
+        cards = dict(data.get("cards") or {})
 
-    existing_key = _find_keepalive_key(cards, ident_raw)
-    store_key = existing_key or (_norm_iccid(ident_raw) if len(_norm_iccid(ident_raw)) >= 12 else ident_raw)
-    prev = dict(cards.get(store_key) or {})
+        existing_key = _find_keepalive_key(cards, ident_raw)
+        store_key = existing_key or (_norm_iccid(ident_raw) if len(_norm_iccid(ident_raw)) >= 12 else ident_raw)
+        prev = dict(cards.get(store_key) or {})
 
-    days = max(7, min(730, int(cycle_days or prev.get("cycle_days") or 180)))
-    today = date.today()
-    act_date = _parse_ymd(last_activity or prev.get("last_activity") or "", today).strftime("%Y-%m-%d")
+        days = max(7, min(730, int(cycle_days or prev.get("cycle_days") or 180)))
+        today = date.today()
+        act_date = _parse_ymd(last_activity or prev.get("last_activity") or "", today).strftime("%Y-%m-%d")
 
-    reset_alerts = (act_date != prev.get("last_activity")) or (days != int(prev.get("cycle_days") or 0))
-    cards[store_key] = {
-        "label": str(label or prev.get("label") or mask_iccid(store_key) or store_key).strip()[:48],
-        "cycle_days": days,
-        "last_activity": act_date,
-        "note": str(note if note != "" else prev.get("note", "")).strip()[:160],
-        "enabled": bool(enabled),
-        "notified_thresholds": [] if reset_alerts else list(prev.get("notified_thresholds") or []),
-        "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-    }
-    _atomic_write_json(target, {"cards": cards}, mode=0o600)
-    return cards[store_key]
+        reset_alerts = (act_date != prev.get("last_activity")) or (days != int(prev.get("cycle_days") or 0))
+        cards[store_key] = {
+            "label": str(label or prev.get("label") or mask_iccid(store_key) or store_key).strip()[:48],
+            "cycle_days": days,
+            "last_activity": act_date,
+            "note": str(note if note != "" else prev.get("note", "")).strip()[:160],
+            "enabled": bool(enabled),
+            "notified_thresholds": [] if reset_alerts else list(prev.get("notified_thresholds") or []),
+            "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        _atomic_write_json(target, {"cards": cards}, mode=0o600)
+        return cards[store_key]
 
 
 def touch_keepalive(identifier: str, activity_date: str = "", note: str = "", path: str = None) -> bool:
@@ -478,34 +536,36 @@ def touch_keepalive(identifier: str, activity_date: str = "", note: str = "", pa
     if not ident_raw:
         return False
     target = path or DEFAULT_KEEPALIVE_FILE
-    data = _load_json(target, {"cards": {}})
-    cards = dict(data.get("cards") or {})
-    key = _find_keepalive_key(cards, ident_raw)
-    if not key:
-        return False
-    cur = dict(cards[key] or {})
-    today = date.today()
-    act_date = _parse_ymd(activity_date, today).strftime("%Y-%m-%d")
-    cur["last_activity"] = act_date
-    cur["notified_thresholds"] = []
-    if note:
-        cur["note"] = str(note).strip()[:160]
-    cur["updated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
-    cards[key] = cur
-    _atomic_write_json(target, {"cards": cards}, mode=0o600)
-    return True
+    with _store_file_lock(target):
+        data = _load_json(target, {"cards": {}})
+        cards = dict(data.get("cards") or {})
+        key = _find_keepalive_key(cards, ident_raw)
+        if not key:
+            return False
+        cur = dict(cards[key] or {})
+        today = date.today()
+        act_date = _parse_ymd(activity_date, today).strftime("%Y-%m-%d")
+        cur["last_activity"] = act_date
+        cur["notified_thresholds"] = []
+        if note:
+            cur["note"] = str(note).strip()[:160]
+        cur["updated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        cards[key] = cur
+        _atomic_write_json(target, {"cards": cards}, mode=0o600)
+        return True
 
 
 def delete_keepalive(identifier: str, path: str = None) -> bool:
     target = path or DEFAULT_KEEPALIVE_FILE
-    data = _load_json(target, {"cards": {}})
-    cards = dict(data.get("cards") or {})
-    key = _find_keepalive_key(cards, identifier)
-    if not key:
-        return False
-    del cards[key]
-    _atomic_write_json(target, {"cards": cards}, mode=0o600)
-    return True
+    with _store_file_lock(target):
+        data = _load_json(target, {"cards": {}})
+        cards = dict(data.get("cards") or {})
+        key = _find_keepalive_key(cards, identifier)
+        if not key:
+            return False
+        del cards[key]
+        _atomic_write_json(target, {"cards": cards}, mode=0o600)
+        return True
 
 
 def list_keepalive(path: str = None, now_ts: float = None) -> list:
@@ -555,56 +615,57 @@ def list_keepalive(path: str = None, now_ts: float = None) -> list:
 
 def collect_due_keepalive_alerts(path: str = None, thresholds=KEEPALIVE_ALERT_THRESHOLDS, now_ts: float = None) -> list:
     target = path or DEFAULT_KEEPALIVE_FILE
-    data = _load_json(target, {"cards": {}})
-    cards = dict(data.get("cards") or {}) if isinstance(data, dict) else {}
-    if not cards:
-        return []
-    today = datetime.fromtimestamp(now_ts).date() if now_ts is not None else date.today()
-    today_s = today.strftime("%Y-%m-%d")
-    sorted_ths = sorted(int(t) for t in (thresholds or KEEPALIVE_ALERT_THRESHOLDS))
-    max_th = sorted_ths[-1] if sorted_ths else 15
-    alerts = []
-    dirty = False
+    with _store_file_lock(target):
+        data = _load_json(target, {"cards": {}})
+        cards = dict(data.get("cards") or {}) if isinstance(data, dict) else {}
+        if not cards:
+            return []
+        today = datetime.fromtimestamp(now_ts).date() if now_ts is not None else date.today()
+        today_s = today.strftime("%Y-%m-%d")
+        sorted_ths = sorted(int(t) for t in (thresholds or KEEPALIVE_ALERT_THRESHOLDS))
+        max_th = sorted_ths[-1] if sorted_ths else 15
+        alerts = []
+        dirty = False
 
-    for raw_k, rec in cards.items():
-        if not isinstance(rec, dict) or not rec.get("enabled", True):
-            continue
-        days = max(7, min(730, int(rec.get("cycle_days") or 180)))
-        act_d = _parse_ymd(rec.get("last_activity") or "", today)
-        due_d = act_d + timedelta(days=days)
-        days_left = (due_d - today).days
-        if days_left > max_th:
-            continue
-        if days_left <= 0:
-            tag = f"overdue-{today_s}"
-        else:
-            hit_th = next((t for t in sorted_ths if days_left <= t), max_th)
-            tag = str(hit_th)
-        seen_tags = list(rec.get("notified_thresholds") or [])
-        if tag in seen_tags:
-            continue
-        seen_tags.append(tag)
-        rec["notified_thresholds"] = seen_tags[-12:]
-        dirty = True
+        for raw_k, rec in cards.items():
+            if not isinstance(rec, dict) or not rec.get("enabled", True):
+                continue
+            days = max(7, min(730, int(rec.get("cycle_days") or 180)))
+            act_d = _parse_ymd(rec.get("last_activity") or "", today)
+            due_d = act_d + timedelta(days=days)
+            days_left = (due_d - today).days
+            if days_left > max_th:
+                continue
+            if days_left <= 0:
+                tag = f"overdue-{today_s}"
+            else:
+                hit_th = next((t for t in sorted_ths if days_left <= t), max_th)
+                tag = str(hit_th)
+            seen_tags = list(rec.get("notified_thresholds") or [])
+            if tag in seen_tags:
+                continue
+            seen_tags.append(tag)
+            rec["notified_thresholds"] = seen_tags[-12:]
+            dirty = True
 
-        masked = mask_iccid(raw_k)
-        label = str(rec.get("label") or masked)
-        due_s = due_d.strftime("%Y-%m-%d")
-        if days_left <= 0:
-            title = f"[保号已到期] {label}"
-            body = f"卡片 {label} ({masked}) 保号周期 ({days} 天) 已于 {due_s} 到期，建议立即发一条短信或完成一次流量/拨号活跃。"
-        else:
-            title = f"[保号临期提醒] {label} 剩余 {days_left} 天"
-            body = f"卡片 {label} ({masked}) 将于 {due_s} 到期（剩余 {days_left} 天），建议近期通过 VoWiFi 发送保号短信或打卡活跃。"
-        alerts.append({
-            "iccid_masked": masked,
-            "label": label,
-            "days_left": days_left,
-            "due_date": due_s,
-            "title": title,
-            "body": body,
-        })
+            masked = mask_iccid(raw_k)
+            label = str(rec.get("label") or masked)
+            due_s = due_d.strftime("%Y-%m-%d")
+            if days_left <= 0:
+                title = f"[保号已到期] {label}"
+                body = f"卡片 {label} ({masked}) 保号周期 ({days} 天) 已于 {due_s} 到期，建议立即发一条短信或完成一次流量/拨号活跃。"
+            else:
+                title = f"[保号临期提醒] {label} 剩余 {days_left} 天"
+                body = f"卡片 {label} ({masked}) 将于 {due_s} 到期（剩余 {days_left} 天），建议近期通过 VoWiFi 发送保号短信或打卡活跃。"
+            alerts.append({
+                "iccid_masked": masked,
+                "label": label,
+                "days_left": days_left,
+                "due_date": due_s,
+                "title": title,
+                "body": body,
+            })
 
-    if dirty:
-        _atomic_write_json(target, {"cards": cards}, mode=0o600)
-    return alerts
+        if dirty:
+            _atomic_write_json(target, {"cards": cards}, mode=0o600)
+        return alerts

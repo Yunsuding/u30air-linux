@@ -8,6 +8,7 @@ without requiring a connected U30 Air device or network access.
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -66,8 +67,13 @@ def verify_webui_inline_js():
     subprocess.run(["node", "--check", str(app_js)], check=True)
     subprocess.run(["node", "--check", str(jsqr_js)], check=True)
     index_html = ROOT / "u30air-webui" / "web" / "index.html"
+    html_text = index_html.read_text(encoding="utf-8")
+    exp_css = hashlib.sha256(app_css.read_bytes().replace(b"\r\n", b"\n")).hexdigest()[:8]
+    exp_js = hashlib.sha256(app_js.read_bytes().replace(b"\r\n", b"\n")).hexdigest()[:8]
+    assert f"/app.css?v={exp_css}" in html_text, f"index.html ?v= hash mismatch for app.css (expected {exp_css})"
+    assert f"/app.js?v={exp_js}" in html_text, f"index.html ?v= hash mismatch for app.js (expected {exp_js})"
     parser = InlineScriptExtractor()
-    parser.feed(index_html.read_text(encoding="utf-8"))
+    parser.feed(html_text)
     if parser.parts:
         with tempfile.TemporaryDirectory(prefix="u30air-linux-js-") as temp:
             js_file = Path(temp) / "inline.js"
@@ -116,6 +122,8 @@ def main():
     verify_webui_inline_js()
     verify_runtime_manifest()
     verify_bundle_manifest()
+    if (ROOT / "tests").exists():
+        subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py"], cwd=ROOT, check=True)
     print("All offline checks passed.")
 
 

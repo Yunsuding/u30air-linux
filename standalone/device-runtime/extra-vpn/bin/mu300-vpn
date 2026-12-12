@@ -1962,8 +1962,12 @@ profile_cmd() {
 SETTING_KEYS='KILL_SWITCH TAILSCALE IPV6 REMOTE_DNS BOOTSTRAP_DNS LAN_CIDRS XRAY HEV SING_BOX MIHOMO OPENVPN DAE'
 # setting_show KEY: the value in force - from the store, or as vpn.conf gave it where the store is not used
 setting_show() {
+    case ${1:-} in ''|[!A-Z_]*|*[!A-Z0-9_]*) echo "unknown setting" >&2; return 2 ;; esac
+    case " $SETTING_KEYS " in *" $1 "*) ;; *) echo "unknown setting" >&2; return 2 ;; esac
     if [ -n "$STORE" ]; then setting "$1"; return; fi
     case $1 in XRAY) _v=$_xray ;; HEV) _v=$_hev ;; SING_BOX) _v=$_sb ;; MIHOMO) _v=$_mihomo ;; OPENVPN) _v=$_openvpn ;; DAE) _v=$_dae ;;
+        KILL_SWITCH) _v=${KILL_SWITCH:-} ;; TAILSCALE) _v=${TAILSCALE:-} ;; IPV6) _v=${IPV6:-} ;;
+        REMOTE_DNS) _v=${REMOTE_DNS:-} ;; BOOTSTRAP_DNS) _v=${BOOTSTRAP_DNS:-} ;; LAN_CIDRS) _v=${LAN_CIDRS:-} ;;
         *) eval "_v=\${$1:-}" ;; esac
     printf '%s\n' "$_v"
 }
