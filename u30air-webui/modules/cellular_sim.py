@@ -1238,7 +1238,10 @@ def _sync_card_traffic_changes(iccid, slot_hint, profile, changes):
         return True
 
     if not still_active() or sync_iccid_traffic_ledger(iccid, idx) is False:
-        return {k.lower(): "活动卡或账本发生变化" for k in changes}
+        failed = {k.lower(): "活动卡或账本发生变化" for k in changes}
+        if profile.get("traffic_archive_pending"):
+            failed["archive"] = "活动卡或账本发生变化，已跳过归档"
+        return failed
     live_path = os.path.join(store, "conf")
     live = _parse_kv_file(live_path)
     failed = {}
@@ -1259,7 +1262,7 @@ def _sync_card_traffic_changes(iccid, slot_hint, profile, changes):
             failed[key.lower()] = (res.get("error") if isinstance(res, dict) else None) or "同步失败"
     if not still_active():
         failed["archive"] = "活动卡发生变化，已跳过归档"
-    elif os.path.exists(live_path):
+    else:
         try:
             with open(live_path, encoding="utf-8", errors="ignore") as f:
                 _atomic_write_text(archive, f.read(), mode=0o644)
@@ -1327,18 +1330,23 @@ def _save_card_profile(req_data, requested):
     if not requested:
         return result
     pending = set(previous.get("traffic_pending") or [])
+    archive_pending = bool(previous.get("traffic_archive_pending"))
     old = _card_traffic_settings(previous)
+    # none 和 switch_sim 都要求关闭原生断网，显式提交时需逐项核对实际账本。
     changes = {k: v for k, v in _card_traffic_settings(cur).items()
-               if k in requested and (v != old[k] or k in pending)}
-    if not changes:
+               if k in requested and (v != old[k] or k in pending or k in ("CUT", "DAILY_CUT"))}
+    if not changes and not archive_pending:
         return result
     try:
         failed = _sync_card_traffic_changes(iccid, slot_hint, cur, changes)
     except (OSError, subprocess.SubprocessError) as exc:
         failed = {k.lower(): str(exc) for k in changes}
+        if archive_pending:
+            failed["archive"] = str(exc)
     # 档案已落盘，保留失败项供显式重试，不重放已成功的参数。
     retry = (pending - requested) | {k for k in changes if k.lower() in failed}
-    if retry != pending:
+    retry_archive = "archive" in failed
+    if retry != pending or retry_archive != archive_pending:
         try:
             with SIM_CARDS_DB_LOCK:
                 db = load_sim_cards_db()
@@ -1347,6 +1355,10 @@ def _save_card_profile(req_data, requested):
                     card["traffic_pending"] = sorted(retry)
                 else:
                     card.pop("traffic_pending", None)
+                if retry_archive:
+                    card["traffic_archive_pending"] = True
+                else:
+                    card.pop("traffic_archive_pending", None)
                 save_sim_cards_db(db)
                 result["profile"] = card
         except (KeyError, OSError) as exc:
@@ -2049,14 +2061,18 @@ def fast_cellular_redial():
     new_info = get_cellular_ip_info(refresh_public=False)
     # 用户主动换 IP 时愿意等待：同步探测一次新公网 IPv4，结果写回缓存，避免提示里只显示内网地址
     if proc.returncode == 0:
+        with PUBLIC_IP_LOCK:
+            probe_slot = get_active_sim_slot_idx()
+            cache = PUBLIC_IP_CACHE
         try:
             fresh_pub = fetch_public_ipv4()
         except Exception:
             fresh_pub = ""
         if fresh_pub:
             with PUBLIC_IP_LOCK:
-                PUBLIC_IP_CACHE = {"slot": get_active_sim_slot_idx(), "ip": fresh_pub, "time": time.time()}
-            new_info["public_ipv4"] = fresh_pub
+                if cache is PUBLIC_IP_CACHE and cache.get("slot") == probe_slot == get_active_sim_slot_idx():
+                    PUBLIC_IP_CACHE = {"slot": probe_slot, "ip": fresh_pub, "time": time.time()}
+                    new_info["public_ipv4"] = fresh_pub
     elapsed = round(time.time() - t0, 1)
     if proc.returncode != 0:
         return {"ok": 0, "error": (proc.stderr or proc.stdout or "重拨失败").strip(), "elapsed_s": elapsed}

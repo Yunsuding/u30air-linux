@@ -1605,15 +1605,25 @@ def run_selftest() -> dict:
 
 def _print_redacted(result):
     """仅脱敏 CLI 标准输出，保留内部状态、收件箱和用户配置的推送原文。"""
-    def redact(value, key=""):
+    # 旧事件可能把验证码直接拼在 msg 中，须在长号码截断前完整遮蔽。
+    otp = re.compile(
+        r"((?:验证码|动态码|校验码|安全码|一次性密码|\b(?:otp(?:\s+code)?|passcode|pin|code)\b)"
+        r"(?:\s+for\s+[^:.\n]{1,40}?(?:\s+is\b|[:：]))?"
+        r"""(?:\s*(?:是|为|is\b))?[\s:：=【\['"]*)[a-z0-9]{4,}""", re.I)
+
+    def redact(value, key="", free_text=False):
         if key in ("text", "otp_code", "imsi", "impi", "impu", "nai", "ki", "ck", "ik", "res", "msk"):
             return "****" if value else ""
-        if key in ("msisdn", "peer", "caller", "sender"):
+        if key in ("msisdn", "peer", "caller", "sender", "from", "to", "recipient", "smsc"):
             return _masked_peer(value)
+        free_text = free_text or key in ("msg", "message", "events", "logs", "error", "last_error", "detail", "reason")
         if isinstance(value, dict):
-            return {k: redact(v, k.lower()) for k, v in value.items()}
+            return {k: redact(v, k.lower(), free_text) for k, v in value.items()}
         if isinstance(value, list):
-            return [redact(item) for item in value]
+            return [redact(item, free_text=free_text) for item in value]
+        if free_text and isinstance(value, str):
+            value = otp.sub(r"\1****", value)
+            return re.sub(r"\+?\d{5,}", lambda m: _masked_peer(m.group()), value)
         return value
 
     print(json.dumps(redact(result), ensure_ascii=False))

@@ -521,7 +521,11 @@ async function refreshSingleSub(id) {
 async function deleteSingleSub(id) {
   if (!confirm(`确定删除订阅 ${id} 吗？`)) return;
   return withBusy(null, async () => {
-    await apiCall('vpn.sub_remove', { id });
+    const res = await apiCall('vpn.sub_remove', { id });
+    if (!res || !res.ok) {
+      showToast((res && res.error) || '删除订阅失败', false);
+      return;
+    }
     showToast('订阅已删除');
     loadVpnSubs();
     loadVpnNodes(window.currentVpnProfileId);

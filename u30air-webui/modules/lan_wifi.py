@@ -55,7 +55,7 @@ def init_blocklist_iptables():
 
 
 STATIONS_CACHE = {"time": 0, "data": []}
-STATION_COUNT_LOCK = threading.Lock()
+STATION_COUNT_LOCK = threading.Condition()
 LAST_KNOWN_MAC_IP = {}
 LAST_KNOWN_MAC_IP_TTL_SEC = 1800
 MIHOMO_CONNS_CACHE = {"time": 0, "data": {}}
@@ -740,13 +740,31 @@ def _read_lan_stations(now, count_only=False):
 def get_connected_station_count():
     """优先复用近期详情或计数，不读取策略和 Mihomo 连接。"""
     with STATION_COUNT_LOCK:
+        # 扫描期间只让首次取数的请求等待，已缓存的 0 也是有效计数。
+        while STATIONS_CACHE.get("count_updating"):
+            if "count" in STATIONS_CACHE:
+                return STATIONS_CACHE["count"]
+            if STATIONS_CACHE["time"]:
+                return len(STATIONS_CACHE["data"])
+            STATION_COUNT_LOCK.wait()
         now = time.time()
         if STATIONS_CACHE["time"] and now - STATIONS_CACHE["time"] < 2.0:
             return len(STATIONS_CACHE["data"])
-        if "count_time" not in STATIONS_CACHE or now - STATIONS_CACHE["count_time"] >= 2.0:
-            stations, _ = _read_lan_stations(now, count_only=True)
-            STATIONS_CACHE.update(count_time=now, count=len(stations))
-        return STATIONS_CACHE["count"]
+        if "count_time" in STATIONS_CACHE and now - STATIONS_CACHE["count_time"] < 2.0:
+            return STATIONS_CACHE["count"]
+        STATIONS_CACHE["count_updating"] = True
+
+    count = None
+    try:
+        stations, _ = _read_lan_stations(now, count_only=True)
+        count = len(stations)
+        return count
+    finally:
+        with STATION_COUNT_LOCK:
+            if count is not None:
+                STATIONS_CACHE.update(count_time=time.time(), count=count)
+            STATIONS_CACHE.pop("count_updating", None)
+            STATION_COUNT_LOCK.notify_all()
 
 
 def get_connected_stations(force=False):

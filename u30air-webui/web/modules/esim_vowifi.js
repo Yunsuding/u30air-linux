@@ -388,11 +388,14 @@ async function loadEsimOverview(force = false) {
       if (force) showToast((res && res.error) || '未检测到 eUICC 芯片', false);
     }
   } finally {
-    if (reqSeq === esimOverviewReqSeq) {
-      esimOverviewPendingSlot = null;
-      if (btn) { btn.disabled = false; btn.innerText = '🔄 刷新'; }
-    }
+    if (reqSeq === esimOverviewReqSeq) finishEsimOverviewRead();
   }
+}
+
+function finishEsimOverviewRead() {
+  esimOverviewPendingSlot = null;
+  const btn = document.getElementById('btn-esim-refresh');
+  if (btn) { btn.disabled = false; btn.innerText = '🔄 刷新'; }
 }
 
 function refreshEsimAfterWrite(slot, overview, reqSeq) {
@@ -416,6 +419,26 @@ function renderEsimErrorState(slot, errMsg) {
   }
   const eidEl = document.getElementById('esim-eid-text');
   if (eidEl) eidEl.innerText = '未检测到 ISD-R 容器';
+  const notifs = document.getElementById('esim-notifs-list');
+  if (notifs) notifs.textContent = `SIM ${slot} 芯片读取失败，无法获取通知回执`;
+  const notifBadge = document.getElementById('esim-notif-badge');
+  if (notifBadge) {
+    notifBadge.innerText = '读取失败';
+    notifBadge.className = 'px-2 py-0.5 rounded-full text-[10px] font-mono bg-slate-800 text-slate-400 border border-slate-700';
+  }
+  for (const id of ['esim-tab-notif-badge', 'nav-esim-count', 'esim-hero-msisdn']) {
+    const el = document.getElementById(id);
+    if (el) { el.textContent = ''; el.classList.add('hidden'); }
+  }
+  for (const id of ['esim-cert-sub', 'esim-free-kb', 'esim-tier-hint', 'esim-prof-count', 'esim-tab-prof-count',
+                    'esim-active-prof-hint', 'esim-hero-active-card', 'esim-sas-text', 'esim-svn-text']) {
+    const el = document.getElementById(id);
+    if (el) el.innerText = '--';
+  }
+  const bar = document.getElementById('esim-cap-bar');
+  if (bar) bar.style.width = '0%';
+  const smdp = document.getElementById('esim-default-smdp-input');
+  if (smdp) smdp.value = '';
   const listEl = document.getElementById('esim-profiles-list');
   if (listEl) {
     listEl.innerHTML = `
@@ -432,6 +455,7 @@ function renderEsimOverview(res) {
   const slot = normalizeEsimSlot(res?.slot);
   if (!res?.ok || slot !== getSelectedEsimSlot()) return;
   const activeSlot = normalizeEsimSlot(res.active_data_slot);
+  const dataSlot = slot === activeSlot;
   esimOverviewCache = res;
   const chip = res.chip || {};
   const cap = chip.capacity || {};
@@ -586,6 +610,7 @@ function renderEsimOverview(res) {
               </div>
             </div>
 
+            ${dataSlot ? `<div class="text-xs text-amber-300">SIM ${slot} 正在上网，${isEn ? '停用或删除此号' : '启用此号'}前请先切换到另一张卡上网。</div>` : ''}
             <div class="flex flex-wrap items-center gap-1.5 pt-2.5 border-t border-slate-800/70">
               ${isEn ? `
                 ${activeSlot && slot !== activeSlot ? `
@@ -593,11 +618,11 @@ function renderEsimOverview(res) {
                     ⏱️ 闪切收码
                   </button>
                 ` : ''}
-                <button data-action="toggleEsimProfile" ${dataArgs(p.iccid, p.isdp_aid || '', 'disable', slot)} class="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition">
+                <button data-action="toggleEsimProfile" ${dataArgs(p.iccid, p.isdp_aid || '', 'disable', slot)} ${dataSlot ? 'disabled' : ''} class="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition">
                   停用
                 </button>
               ` : `
-                <button data-action="toggleEsimProfile" ${dataArgs(p.iccid, p.isdp_aid || '', 'enable', slot)} class="px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-bold transition">
+                <button data-action="toggleEsimProfile" ${dataArgs(p.iccid, p.isdp_aid || '', 'enable', slot)} ${dataSlot ? 'disabled' : ''} class="px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-bold transition">
                   🟢 启用此号
                 </button>
               `}
@@ -618,7 +643,7 @@ function renderEsimOverview(res) {
               <button data-action="promptEsimNickname" ${dataArgs(p.iccid, p.nickname || '', slot)} class="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 transition">
                 ✏️ 备注
               </button>
-              <button data-action="confirmDeleteEsimProfile" ${dataArgs(p.iccid, p.isdp_aid || '', title, isEn, slot)} class="px-2.5 py-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/30 transition">
+              <button data-action="confirmDeleteEsimProfile" ${dataArgs(p.iccid, p.isdp_aid || '', title, isEn, slot)} ${dataSlot && isEn ? 'disabled' : ''} class="px-2.5 py-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/30 transition">
                 🗑️ 删除
               </button>
             </div>
@@ -741,7 +766,14 @@ function startEsimDownloadPolling() {
       } else {
         showToast('写卡失败: ' + (dl.error || dl.msg || ''), false);
       }
-      loadEsimOverview(true);
+      // 离开卡片子页时只作废写卡前的概览和在途请求，返回时由 switchEsimSubtab 补读。
+      const slot = normalizeEsimSlot(dl.slot) || getSelectedEsimSlot();
+      if (normalizeEsimSlot(esimOverviewCache?.slot) === slot) esimOverviewCache = null;
+      if (esimOverviewPendingSlot === slot) {
+        ++esimOverviewReqSeq;
+        finishEsimOverviewRead();
+      }
+      if (slot === getSelectedEsimSlot() && isEsimCardSubtab()) loadEsimOverview(true);
       if (typeof window.loadSimOverview === 'function') window.loadSimOverview(false);
       return { stop: true };
     }
@@ -795,7 +827,7 @@ async function toggleEsimProfile(iccid, isdp_aid, action, slot) {
   const reqSeq = esimOverviewReqSeq;
   return withBusy(null, async () => {
     const auto_notify = document.getElementById('esim-auto-notify') ? document.getElementById('esim-auto-notify').checked : true;
-    showToast(action === 'enable' ? '正在切换启用该 eSIM 号码（主卡不断流）...' : '正在停用该 eSIM 号码...');
+    showToast(action === 'enable' ? '正在启用该 eSIM 号码...' : '正在停用该 eSIM 号码...');
     const res = await apiCall(action === 'enable' ? 'euicc.enable' : 'euicc.disable', {
       slot,
       iccid,

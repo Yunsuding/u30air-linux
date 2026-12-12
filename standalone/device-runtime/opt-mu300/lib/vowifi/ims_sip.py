@@ -371,7 +371,8 @@ class ImsSipClient:
         self._stop_evt = threading.Event()
         self._rx_thread = None
         self._pending_txn = {}   # (branch, cseq_num) -> {"event": Event, "resp": None}
-        self._pending_rp = {}    # rp_mr -> {"event": Event, "res": None}
+        self._pending_rp = {}    # rp_mr -> None（已预留）或 {"event": Event, "res": None}
+        self._rp_retired = {}    # 未收到回执的引用号 -> 可重新分配的单调时间
         self._multipart = MultipartSmsBuffer(ttl_sec=60.0)
         self._sec_verify_hdr = ""
         self._sec_client_hdr = ""
@@ -550,11 +551,7 @@ class ImsSipClient:
             deadline = last_tx + timeout
             while time.time() < deadline:
                 if evt.wait(0.25):
-                    resp = self._pending_txn[key]["resp"]
-                    if resp and 100 <= resp["status_code"] < 200:
-                        evt.clear()
-                        continue
-                    return resp
+                    return self._pending_txn[key]["resp"]
                 now = time.time()
                 if self.transport == "udp" and not self._stop_evt.is_set() and (now - last_tx) >= 2.0:
                     self._send_raw(pkt)
@@ -786,16 +783,33 @@ class ImsSipClient:
         if time.time() - self.last_reg_ts >= max(30.0, self.expires * 0.75):
             self.register()
 
+    def _reserve_sms_parts(self, sc_addr, destination, text):
+        """一次预留全部分段，避免并发发送互相覆盖或引用号不足时只提交半条。"""
+        with self._lock:
+            encoded = encode_rp_data_submit(self.rp_mr, sc_addr, destination, text, tp_mr=self.tp_mr)
+            now = time.monotonic()
+            self._rp_retired = {ref: until for ref, until in self._rp_retired.items() if until > now}
+            parts = []
+            for offset in range(255):
+                ref = (self.rp_mr - 1 + offset) % 255 + 1
+                if ref in self._pending_rp or ref in self._rp_retired:
+                    continue
+                # 编码器按 8 位连续递增，仅替换 RP-DATA 的第二字节，保留 TP-MR 和拼接头。
+                _, body = encoded[len(parts)]
+                parts.append((ref, body[:1] + bytes([ref]) + body[2:]))
+                if len(parts) == len(encoded):
+                    break
+            else:
+                raise RuntimeError("短信引用号不足，请稍后重试")
+            self._pending_rp.update(dict.fromkeys(ref for ref, _ in parts))
+            self.rp_mr = ref % 255 + 1
+            self.tp_mr = (self.tp_mr + len(parts)) & 0xFF
+            return parts
+
     def send_sms(self, destination: str, text: str, smsc: str = "", timeout: float = 20.0) -> dict:
         if not self.registered:
             raise RuntimeError("IMS 尚未注册就绪，无法发送短信")
         sc_addr = str(smsc or self.smsc or "").strip()
-        with self._lock:
-            mr = self.rp_mr
-            tmr = self.tp_mr
-            parts = encode_rp_data_submit(mr, sc_addr, destination, text, tp_mr=tmr)
-            self.rp_mr = (mr + len(parts)) & 0xFF or 1
-            self.tp_mr = (tmr + len(parts)) & 0xFF
 
         if not str(smsc or "").strip() and self.smsc_psi.lower().startswith(("sip:", "sips:", "tel:")):
             ruri = self.smsc_psi
@@ -804,15 +818,17 @@ class ImsSipClient:
         from_uri = f"sip:{self.msisdn}@{self.ims_domain}" if self.msisdn else self.impu
 
         # 所有分段共用一个截止时间；先逐段提交，允许 RP 回执提前或乱序到达。
-        deadline = time.monotonic() + timeout
         evt = threading.Event()
         pending = {}
+        parts = self._reserve_sms_parts(sc_addr, destination, text)
         try:
+            deadline = time.monotonic() + timeout
             for cur_rp_mr, rp_bytes in parts:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise TimeoutError("SIP MESSAGE 请求超时")
-                pending[cur_rp_mr] = self._pending_rp[cur_rp_mr] = {"event": evt, "res": None}
+                with self._lock:
+                    pending[cur_rp_mr] = self._pending_rp[cur_rp_mr] = {"event": evt, "res": None}
                 hdrs = [
                     ("From", f"<{from_uri}>;tag={secrets.token_hex(5)}"),
                     ("To", f"<{ruri}>"),
@@ -841,8 +857,12 @@ class ImsSipClient:
                     if not evt.wait(max(0.0, deadline - time.monotonic())):
                         return {"ok": True, "parts": len(parts), "delivery_status": "accepted"}
         finally:
-            for ref in pending:
-                self._pending_rp.pop(ref, None)
+            with self._lock:
+                until = time.monotonic() + 60.0
+                for ref, _ in parts:
+                    slot = self._pending_rp.pop(ref)
+                    if slot and slot["res"] is None:
+                        self._rp_retired[ref] = until
 
     def deregister(self):
         if not self.registered or not self.sock:
@@ -1029,7 +1049,8 @@ class ImsSipClient:
             if m_br and m_cs:
                 key = (m_br.group(1), int(m_cs.group(1)))
                 slot = self._pending_txn.get(key)
-                if slot:
+                # 只交付最终响应，避免等待方清除 1xx 信号时丢失紧随其后的唤醒。
+                if slot and msg["status_code"] >= 200:
                     slot["resp"] = msg
                     slot["event"].set()
             return
@@ -1066,11 +1087,16 @@ class ImsSipClient:
                 # Network RP-ACK / RP-ERROR for our outbound SMS
                 send_reply(self._build_response(req, 200, "OK"))
                 st = decode_rp_status(body)
-                pending = self._pending_rp.get(st["rp_mr"])
-                # 同一引用号收到冲突回执时保留 RP-ERROR。
-                if pending and (pending["res"] is None or not st["ok"]):
-                    pending["res"] = st
-                    pending["event"].set()
+                ref = st["rp_mr"]
+                with self._lock:
+                    pending = self._pending_rp.get(ref)
+                    # 同一引用号收到冲突回执时保留 RP-ERROR。
+                    if pending and (pending["res"] is None or not st["ok"]):
+                        pending["res"] = st
+                        pending["event"].set()
+                    late = ref in self._rp_retired
+                if late:
+                    self._log(f"已忽略迟到的短信回执 (RP-MR={ref})")
                 return
 
             try:

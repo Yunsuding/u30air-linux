@@ -5,6 +5,8 @@ MIHOMO_SOCK_PATH = "/run/mu300-vpn/mihomo-control.sock"
 MIHOMO_RUNTIME_YAML = "/run/mu300-vpn/mihomo.yaml"
 MIHOMO_LOCK_PATH = "/run/mu300-vpn/panel-selection.lock"
 VPN_BASE_DIR = "/etc/mu300/vpn"
+VPN_CONF_PATH = "/etc/mu300/vpn.conf"
+_RESERVED_VPN_SUB_IDS = {"mihomo"}  # profiles/mihomo 专用于融合配置
 SUB_AUTO_REFRESH_STATE_FILE = "/etc/mu300/vpn/sub-auto-refresh.json"
 SUB_AUTO_REFRESH_INTERVAL_SEC = 86400
 VPN_SUB_REFRESH_LOCK = threading.Lock()
@@ -822,21 +824,48 @@ def _finish_vpn_files(backups, restore=False):
         print("[VPN] 清理临时备份失败：" + "，".join(errors))
 
 
-def _wait_mihomo_ready(check_process=False, attempts=8, delay=0.25):
-    """有界等待私有控制器就绪，升级时还要确认进程存在。
-    热重载只需短等待；服务重启后 Mihomo 要重新加载 Geo 数据，调用方传入更长的窗口，避免误判失败触发回滚。"""
+def _vpn_enabled():
+    """只读最后一条 ENABLE 赋值，仅明确关闭时跳过控制器检查。"""
+    enabled = True
+    try:
+        with open(VPN_CONF_PATH, encoding="utf-8") as f:
+            for line in f:
+                key, sep, value = line.partition("=")
+                if sep and key.strip() == "ENABLE":
+                    value = re.split(r"\s+#", value, maxsplit=1)[0].strip()
+                    enabled = value not in ("0", "'0'", '"0"')
+    except (OSError, UnicodeError):
+        return True
+    return enabled
+
+
+def _mihomo_pids():
+    """查询核心本身，pidof 退出码 1 表示没有匹配进程。"""
+    try:
+        proc = subprocess.run(["pidof", "mihomo"], capture_output=True, text=True, timeout=2)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(f"Mihomo 进程检查失败：{exc}") from exc
+    pids = set((proc.stdout or "").split())
+    if proc.returncode == 1 and not pids:
+        return set()
+    if proc.returncode or not pids or not all(pid.isdigit() for pid in pids):
+        raise RuntimeError("无法确认 Mihomo 进程 PID")
+    return pids
+
+
+def _wait_mihomo_ready(old_pids, attempts=8, delay=0.25):
+    """等待旧进程退出、新进程出现后再检查私有控制器。"""
     error = "Mihomo 控制器无响应或响应无效"
     for attempt in range(attempts):
-        if attempt or check_process:
+        if attempt:
             time.sleep(delay)
-        if check_process:
-            try:
-                proc = subprocess.run(["pidof", "mihomo"], capture_output=True, text=True, timeout=2)
-            except (OSError, subprocess.TimeoutExpired) as exc:
-                raise RuntimeError(f"Mihomo 进程检查失败：{exc}") from exc
-            if proc.returncode or not (proc.stdout or "").strip():
-                error = "未找到 Mihomo 进程"
-                continue
+        pids = _mihomo_pids()
+        if not pids:
+            error = "未找到 Mihomo 进程"
+            continue
+        if old_pids & pids:
+            error = "Mihomo 重启失败，旧进程 PID 未变化"
+            continue
         try:
             code, data = mihomo_controller_request("GET", "/proxies", timeout=1.0)
         except OSError as exc:
@@ -848,30 +877,19 @@ def _wait_mihomo_ready(check_process=False, attempts=8, delay=0.25):
     raise RuntimeError(error)
 
 
-def _restart_mihomo(profile=None):
+def _restart_mihomo(profile=None, *, wait_ready=True):
     cmd = (["/opt/mu300/bin/mu300-vpn", "use", profile] if profile else
            ["systemctl", "restart", "mu300-vpn.service"])
+    if wait_ready:
+        old_pids = _mihomo_pids()
     try:
         restart = subprocess.run(cmd, capture_output=True, timeout=15 if profile else 25)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise RuntimeError(f"服务重启失败：{exc}") from exc
     if restart.returncode:
         raise RuntimeError(f"服务重启失败（退出码 {restart.returncode}）")
-    _wait_mihomo_ready(check_process=not profile, attempts=20, delay=1.0)
-
-
-def _apply_merged_mihomo_config_live(hot_reload):
-    if hot_reload:
-        try:
-            code, _ = mihomo_controller_request(
-                "PUT", "/configs?force=true", body={"path": MIHOMO_RUNTIME_YAML}, timeout=5.0)
-            if code in (200, 204):
-                _wait_mihomo_ready()
-                return "reload"
-        except Exception as exc:
-            print(f"[VPN Merge] 热重载回退至重启：{exc}")
-    _restart_mihomo("mihomo")
-    return "restart"
+    if wait_ready:
+        _wait_mihomo_ready(old_pids, attempts=20, delay=1.0)
 
 
 def _save_merged_mihomo_config(merged_yaml, out, name, selection, apply_live):
@@ -884,47 +902,33 @@ def _save_merged_mihomo_config(merged_yaml, out, name, selection, apply_live):
     stage = "persist"
     try:
         old_profile = ""
-        old_runtime = None
-        hot_reload = False
+        enabled = apply_live and _vpn_enabled()
         if apply_live:
             if os.path.exists(active_file):
                 with open(active_file, encoding="utf-8") as f:
                     old_profile = f.read().strip()
                 if old_profile and not _valid_vpn_profile_id(old_profile):
                     raise ValueError("原活动配置标识无效")
-            # 服务重启可能清空 /run，运行配置单独在内存中短暂保留。
-            if os.path.isfile(MIHOMO_RUNTIME_YAML):
-                with open(MIHOMO_RUNTIME_YAML, encoding="utf-8", newline="") as f:
-                    old_runtime = f.read()
-                    old_mode = os.fstat(f.fileno()).st_mode & 0o777
-            hot_reload = old_profile == "mihomo" and os.path.isdir(os.path.dirname(MIHOMO_RUNTIME_YAML))
             if old_profile != "mihomo":
                 paths.append(active_file)
         backups = _backup_vpn_files(paths)
-        text = "".join(out)
-        _write_text_safe(merged_yaml, text)
+        _write_text_safe(merged_yaml, "".join(out))
         _write_text_safe(sel_path, json.dumps(selection, ensure_ascii=False, indent=2))
         _write_kv_meta(meta_path, {
             "NAME": name, "TYPE": "mihomo", "SOURCE": "merged",
             "ADDED": _read_kv_meta(meta_path).get("ADDED") or str(int(time.time())),
         })
-        method = "offline"
         if apply_live:
-            if hot_reload:
-                _write_text_safe(MIHOMO_RUNTIME_YAML, text)
             if old_profile != "mihomo":
                 _write_text_safe(active_file, "mihomo\n")
             stage = "apply"
-            method = _apply_merged_mihomo_config_live(hot_reload)
+            # 运行 YAML 由底层补齐 TUN、DNS 和监听限制。关闭时 use 只切换活动配置。
+            _restart_mihomo("mihomo", wait_ready=enabled)
     except Exception as exc:
         error = ("配置写盘失败" if stage == "persist" else "配置应用失败") + f"：{exc}"
         try:
             _finish_vpn_files(backups, restore=True)
-            if stage == "apply":
-                if old_runtime is not None:
-                    _write_text_safe(MIHOMO_RUNTIME_YAML, old_runtime, mode=old_mode)
-                elif os.path.exists(MIHOMO_RUNTIME_YAML):
-                    os.remove(MIHOMO_RUNTIME_YAML)
+            if stage == "apply" and enabled:
                 if old_profile in ("", "mihomo") and not backups[merged_yaml]:
                     raise RuntimeError("无旧活动配置可重启")
                 _restart_mihomo(old_profile or "mihomo")
@@ -933,9 +937,9 @@ def _save_merged_mihomo_config(merged_yaml, out, name, selection, apply_live):
             error += f"，回退也失败：{rollback_exc}"
         return {"ok": 0, "applied": False, "stage": stage, "error": error}
     _finish_vpn_files(backups)
-    result = {"ok": 1, "applied": apply_live, "apply_method": method}
-    if method == "restart" and hot_reload:
-        result["msg"] = "热重载失败，已回退到重启方式应用新配置"
+    result = {"ok": 1, "applied": enabled, "apply_method": "restart" if apply_live else "offline"}
+    if apply_live and not enabled:
+        result["msg"] = "VPN 当前已关闭，新配置已保存，开启 VPN 后生效"
     return result
 
 
@@ -1050,7 +1054,9 @@ def _build_merged_vpn_config_locked(apply_live=True):
         direct_yaml = f"{VPN_BASE_DIR}/profiles/{direct_id}/config.yaml"
         backup_yaml = f"{VPN_BASE_DIR}/profiles/{backup_id}/config.yaml" if backup_id else ""
 
-        if home_id and not os.path.exists(home_yaml) and os.path.exists(merged_yaml):
+        # 仅迁移旧版独立 Profile，融合产物不能反向生成已删除的订阅。
+        if (home_id and not os.path.exists(home_yaml) and os.path.exists(merged_yaml)
+                and _read_kv_meta(os.path.join(merged_dir, "meta")).get("SOURCE") != "merged"):
             os.makedirs(os.path.dirname(home_yaml), exist_ok=True)
             try:
                 with open(merged_yaml, "r", encoding="utf-8", errors="ignore") as src_f:
@@ -1340,18 +1346,7 @@ def _build_merged_vpn_config_locked(apply_live=True):
             src_copy["rules"] = rules
             valid_sources.append(src_copy)
 
-    if not valid_sources and os.path.exists(merged_yaml):
-        proxies, rules = extract_mihomo_sub_data(merged_yaml)
-        if proxies:
-            valid_sources.append({
-                "id": "mihomo",
-                "name": "默认配置",
-                "group": "PROXY",
-                "yaml_path": merged_yaml,
-                "proxies": proxies,
-                "rules": rules,
-            })
-
+    # 独立 Profile 已由 discover_vpn_sources 发现，不能把上一次融合结果当作输入。
     if not valid_sources:
         return {"ok": 0, "error": "未找到可用的订阅节点数据，请先在「订阅管理」中添加订阅"}
 
@@ -1975,11 +1970,16 @@ def add_vpn_subscription(req):
     if not name or not url or not url.startswith(("http://", "https://")):
         return {"ok": 0, "error": "请提供有效的订阅名称和 HTTP/HTTPS 订阅链接"}
 
+    if sub_id in _RESERVED_VPN_SUB_IDS:
+        return {"ok": 0, "error": f"订阅 ID {sub_id} 为内部配置保留，请更换 ID"}
+
     if not sub_id or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,30}", sub_id):
         slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
         if not slug:
             slug = f"sub-{int(time.time()) % 100000}"
         sub_id = slug[:24]
+        if sub_id in _RESERVED_VPN_SUB_IDS:
+            sub_id += "-sub"
 
     s_dir = f"{VPN_BASE_DIR}/subscriptions/{sub_id}"
     os.makedirs(s_dir, exist_ok=True)
@@ -2001,18 +2001,37 @@ def remove_vpn_subscription(req):
     """删除指定订阅及其缓存 Profile，并重新合成活动配置"""
     import shutil
     sub_id = str(req.get("id", "")).strip()
-    if not sub_id or not re.fullmatch(r"[a-zA-Z0-9_-]{1,32}", sub_id):
+    if sub_id.lower() in _RESERVED_VPN_SUB_IDS or not re.fullmatch(r"[a-zA-Z0-9_-]{1,32}", sub_id):
         return {"ok": 0, "error": "无效的订阅 ID"}
-    for target_dir in [f"{VPN_BASE_DIR}/subscriptions/{sub_id}", f"{VPN_BASE_DIR}/profiles/{sub_id}"]:
-        if os.path.exists(target_dir):
+    with VPN_SUB_REFRESH_LOCK, _vpn_config_file_lock():
+        sub_dir = f"{VPN_BASE_DIR}/subscriptions/{sub_id}"
+        if not os.path.isdir(sub_dir):
+            return {"ok": 0, "error": "未找到指定订阅"}
+        if not any(s["id"] != sub_id for s in discover_vpn_sources()):
+            return {"ok": 0, "id": sub_id, "error": "为避免代理中断，已保留最后一个订阅，请先添加替代订阅"}
+
+        # 同分区暂存至发现范围外，融合或应用失败时连同订阅缓存一起恢复。
+        moved = {}
+        try:
+            tmp = tempfile.mkdtemp(prefix=".sub-remove-", dir=VPN_BASE_DIR)
             try:
-                shutil.rmtree(target_dir)
-            except Exception as e:
-                return {"ok": 0, "error": f"删除失败: {e}"}
-    merged = build_merged_vpn_config(apply_live=True)
-    if not merged.get("ok"):
-        return {"ok": 0, "id": sub_id, "merged": merged, "error": merged["error"]}
-    return {"ok": 1, "id": sub_id}
+                for kind in ("subscriptions", "profiles"):
+                    src = f"{VPN_BASE_DIR}/{kind}/{sub_id}"
+                    if os.path.exists(src):
+                        dest = os.path.join(tmp, kind)
+                        os.replace(src, dest)
+                        moved[src] = dest
+                merged = build_merged_vpn_config(apply_live=True)
+                if not merged.get("ok"):
+                    return {"ok": 0, "id": sub_id, "merged": merged, "error": merged["error"]}
+                moved.clear()
+            finally:
+                for src, dest in moved.items():
+                    os.replace(dest, src)
+                shutil.rmtree(tmp)
+        except OSError as exc:
+            return {"ok": 0, "error": f"删除订阅失败：{exc}"}
+        return {"ok": 1, "id": sub_id}
 
 
 def load_sub_auto_refresh_state():
@@ -2054,7 +2073,7 @@ def save_sub_auto_refresh_state(state):
 
 
 def refresh_vpn_subscription(sub_id="all", only_if_changed=False, force=False, source="manual"):
-    """拉取全部或指定订阅最新节点，仅在实质内容变更时覆盖配置并热重载 Mihomo。"""
+    """拉取全部或指定订阅最新节点，按需保存并应用融合配置。"""
     subs_dir = f"{VPN_BASE_DIR}/subscriptions"
     if not os.path.exists(subs_dir):
         return {"ok": 0, "error": "订阅目录不存在"}
@@ -2237,7 +2256,7 @@ def refresh_vpn_subscription(sub_id="all", only_if_changed=False, force=False, s
 
 
 def maybe_auto_refresh_subscriptions(now_ts=None):
-    """每 24 小时检测全部订阅：仅内容有实质修改时写入并热重载，无修改保持不动。"""
+    """每 24 小时检测全部订阅，仅在内容变更或上次融合失败时更新配置。"""
     state = load_sub_auto_refresh_state()
     if not state.get("enabled", True):
         return None
@@ -2622,6 +2641,7 @@ def check_mihomo_upstream(force=False):
                     notes_lines.append(re.sub(r"\s+by\s+@.*$", "", s[2:]).strip())
 
             geo_assets = {}
+            geo_error = ""
             try:
                 grel = _fetch_github_json(MIHOMO_GEO_RELEASE_API, timeout=12)
                 for ga in grel.get("assets") or []:
@@ -2638,8 +2658,8 @@ def check_mihomo_upstream(force=False):
                             "size": int(ga.get("size") or 0),
                             "sha256": str(ga.get("digest") or "").replace("sha256:", ""),
                         }
-            except Exception:
-                pass
+            except Exception as exc:
+                geo_error = f"获取 Geo 规则库发布信息失败：{exc}"
 
             cached = {
                 "tag": tag,
@@ -2651,6 +2671,7 @@ def check_mihomo_upstream(force=False):
                 "asset_sha256": str(asset.get("digest") or "").replace("sha256:", ""),
                 "notes": notes_lines,
                 "geo_upstream": geo_assets,
+                "geo_error": geo_error,
                 "checked_at": time.strftime("%H:%M:%S"),
             }
             MIHOMO_UPSTREAM_CACHE["data"] = dict(cached)
@@ -2830,13 +2851,21 @@ def start_mihomo_update_job(req_data):
 
             # 1. 更新 GeoIP / GeoSite 规则库
             if mode in ("all", "geo"):
+                if up.get("geo_error"):
+                    raise RuntimeError(up["geo_error"])
                 geo_up = up.get("geo_upstream") or {}
-                for gname in ("Country.mmdb", "GeoSite.dat"):
-                    gmeta = geo_up.get(gname)
-                    if not gmeta or not gmeta.get("url"):
-                        continue
+                geo_names = ("Country.mmdb", "GeoSite.dat")
+                # 两份资产都具备有效摘要后才开始下载，避免部分校验通过掩盖发布缺失。
+                for gname in geo_names:
+                    gmeta = geo_up.get(gname) or {}
+                    if not gmeta.get("url"):
+                        raise RuntimeError(f"Geo 规则库发布信息缺少 {gname} 下载地址")
+                    if not re.fullmatch(r"[0-9a-fA-F]{64}", gmeta.get("sha256") or ""):
+                        raise RuntimeError(f"{gname} 缺少有效 SHA256 摘要")
+                for gname in geo_names:
+                    gmeta = geo_up[gname]
                     loc_sha = ((local_info.get("geo") or {}).get(gname) or {}).get("sha256", "")
-                    if loc_sha and gmeta.get("sha256") and loc_sha == gmeta["sha256"] and mode != "geo":
+                    if loc_sha == gmeta["sha256"] and mode != "geo":
                         _append_mihomo_upd_log("geo", f"{gname} 已是最新 ({gmeta['sha256'][:10]}...)，跳过重复下载")
                         continue
                     _append_mihomo_upd_log("downloading_geo", f"正在下载并校验 {gname} ({round(gmeta.get('size', 0)/1048576, 2)} MB)...")
@@ -2844,7 +2873,8 @@ def start_mihomo_update_job(req_data):
                     _download_stream_verified(
                         gmeta["url"],
                         tmp_g,
-                        expected_sha256=gmeta.get("sha256", ""),
+                        expected_sha256=gmeta["sha256"],
+                        require_sha256=True,
                         timeout=150,
                         progress_cb=lambda dl, tot, gn=gname: _append_mihomo_upd_log(
                             "downloading_geo",
@@ -2908,7 +2938,11 @@ def start_mihomo_update_job(req_data):
             _sync_vpn_mihomo_extra_metadata(after_info.get("version") or up.get("latest_version") or "")
 
             MIHOMO_UPSTREAM_CACHE["time"] = 0.0
-            done_msg = f"升级完成！当前运行 Mihomo v{after_info.get('version') or up.get('latest_version')}"
+            if staged:
+                done_msg = f"升级完成！当前运行 Mihomo v{after_info.get('version') or up.get('latest_version')}"
+            else:
+                # 没有任何文件被替换：如实说明已跳过，不报"升级完成"，也不当作失败
+                done_msg = f"已是最新，无需更新（Mihomo v{after_info.get('version') or local_info.get('version') or '?'}）"
             if after_info.get("rss_mb"):
                 done_msg += f" (内存 {after_info['rss_mb']} MB)"
             _append_mihomo_upd_log("done", done_msg)

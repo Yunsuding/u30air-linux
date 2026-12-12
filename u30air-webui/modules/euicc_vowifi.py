@@ -9,6 +9,9 @@ EUICC_TOOL_CANDIDATES = (
 _EUICC_MOD_CACHE = None
 EUICC_STATE_LOCK = threading.Lock()
 EUICC_CHANGE_LOCK = threading.Lock()
+VOWIFI_CONTROL_LOCK = threading.Lock()
+VOWIFI_CONTROL_VERSION = 0
+EUICC_OVERVIEW_TTL = 20.0
 EUICC_OVERVIEW_CACHE = {1: {"time": 0.0, "data": None}, 2: {"time": 0.0, "data": None}}
 EUICC_DOWNLOAD_STATE = {
     "running": False,
@@ -74,8 +77,9 @@ def get_euicc_overview_cached(slot=2, force=False):
     now = time.time()
     if not force:
         cached = EUICC_OVERVIEW_CACHE[s_num]
-        if cached["data"] and (now - cached["time"] < 20.0):
+        if cached["data"] and (now - cached["time"] < EUICC_OVERVIEW_TTL):
             out = _enrich_euicc_overview_phones(dict(cached["data"]))
+            out["active_data_slot"] = get_active_sim_slot_idx() + 1
             out["download"] = get_euicc_download_status()["download"]
             return out
 
@@ -279,9 +283,22 @@ def _quiesce_vowifi_for_slot(slot_num: int) -> bool:
     return True
 
 
-def _resume_euicc_vowifi(res, s_num, auto_iccid=""):
+def _resume_euicc_vowifi(res, s_num, control_version, auto_iccid=""):
     """切号只按新卡策略启动，其余情况只恢复原来运行的同槽服务。"""
     key = "vowifi_auto_started" if auto_iccid else "vowifi_restored"
+
+    def manually_changed():
+        if control_version == VOWIFI_CONTROL_VERSION:
+            return False
+        res[key] = False
+        res["vowifi_restore_skipped"] = "期间用户手动调整了 VoWiFi，未自动恢复"
+        field = "msg" if res.get("ok") else "error"
+        res[field] = f"{res.get(field) or 'eSIM 操作完成'}（{res['vowifi_restore_skipped']}）"
+        return True
+
+    with VOWIFI_CONTROL_LOCK:
+        if manually_changed():
+            return
     try:
         mod = _get_vowifi_module()
         cfg = mod.load_config() if mod else {}
@@ -300,7 +317,11 @@ def _resume_euicc_vowifi(res, s_num, auto_iccid=""):
                 lk.release()
             if not prof.get("ready_for_vowifi") or (prof.get("_internal") or {}).get("iccid") != auto_iccid:
                 return
-        error = _euicc_vowifi_command("start")
+        # 身份核验期间允许手动控制，最后一次比对与启动不能被手动命令插入。
+        with VOWIFI_CONTROL_LOCK:
+            if manually_changed():
+                return
+            error = _euicc_vowifi_command("start")
     except Exception as exc:
         error = str(exc) or "VoWiFi 启动异常"
     res[key] = not error
@@ -308,6 +329,30 @@ def _resume_euicc_vowifi(res, s_num, auto_iccid=""):
         res["vowifi_auto_start_error" if auto_iccid else "vowifi_restore_error"] = error
         field = "msg" if res.get("ok") else "error"
         res[field] = f"{res.get(field) or 'eSIM 操作完成'}（VoWiFi 启动失败：{error}）"
+
+
+def _euicc_change_block_reason(method, s_num, iccid, aid):
+    if os.path.exists("/run/mu300/sim-switching"):
+        return "当前正在执行双卡切换，请稍后重试"
+    if s_num != get_active_sim_slot_idx() + 1:
+        return ""
+    if method == "euicc.sim_reset":
+        return f"拒绝复位当前活跃上网卡槽 SIM {s_num}"
+
+    # 底层启停会重启移动数据。只允许删除近期概览确认已停用的号码，AID 回退也必须指向同一号码。
+    blocked = f"SIM {s_num} 正在提供移动数据，请先切换到另一张卡上网"
+    if method != "euicc.delete":
+        return blocked
+    cached = EUICC_OVERVIEW_CACHE[s_num]
+    ov = cached["data"] or {}
+    if not ov.get("ok") or ov.get("slot") != s_num or ov.get("enabled_iccid") == iccid:
+        return blocked
+    if not 0 <= time.time() - cached["time"] < EUICC_OVERVIEW_TTL:
+        return blocked
+    for p in ov.get("profiles") or []:
+        if p.get("iccid") == iccid and p.get("enabled") is False and (not aid or p.get("isdp_aid") == aid):
+            return ""
+    return blocked
 
 
 def _run_euicc_change(mod, method, s_num, req_data, auto_reset=False):
@@ -320,10 +365,6 @@ def _run_euicc_change(mod, method, s_num, req_data, auto_reset=False):
             return {"ok": 0, "error": "无效的 ISD-P AID"}
         if (iccid or not aid or method == "euicc.delete") and not re.fullmatch(r"[0-9A-F]{15,}", iccid):
             return {"ok": 0, "error": "无效的 ICCID"}
-    if os.path.exists("/run/mu300/sim-switching"):
-        return {"ok": 0, "error": "当前正在执行双卡切换，请稍后重试"}
-    if reset and s_num == get_active_sim_slot_idx() + 1:
-        return {"ok": 0, "error": f"拒绝复位当前活跃上网卡槽 SIM {s_num}"}
 
     # 使停服、操作、恢复成为一次互斥操作，systemctl 始终在 AT 锁外执行。
     with EUICC_STATE_LOCK:
@@ -333,9 +374,14 @@ def _run_euicc_change(mod, method, s_num, req_data, auto_reset=False):
     restore = False
     auto_iccid = ""
     try:
-        old_id = _get_live_vowifi_identity()[1] if method in ("euicc.disable", "euicc.delete") else ""
+        blocked = _euicc_change_block_reason(method, s_num, iccid, aid)
+        if blocked:
+            return {"ok": 0, "error": blocked}
         try:
-            restore = _quiesce_vowifi_for_slot(s_num)
+            with VOWIFI_CONTROL_LOCK:
+                control_version = VOWIFI_CONTROL_VERSION
+                old_id = _get_live_vowifi_identity()[1] if method in ("euicc.disable", "euicc.delete") else ""
+                restore = _quiesce_vowifi_for_slot(s_num)
         except _VoWiFiStopError as exc:
             restore = True
             res["error"] = str(exc)
@@ -347,6 +393,11 @@ def _run_euicc_change(mod, method, s_num, req_data, auto_reset=False):
             res["error"] = f"SIM {s_num} AT 串口正忙，请稍后重试"
             return res
         try:
+            # 停服或等待 AT 锁期间可能发生双卡切换。
+            blocked = _euicc_change_block_reason(method, s_num, iccid, aid)
+            if blocked:
+                res["error"] = blocked
+                return res
             if reset:
                 result = mod.reset_standby_sim_slot(slot=s_num)
             else:
@@ -387,7 +438,7 @@ def _run_euicc_change(mod, method, s_num, req_data, auto_reset=False):
     finally:
         try:
             if restore or auto_iccid:
-                _resume_euicc_vowifi(res, s_num, auto_iccid)
+                _resume_euicc_vowifi(res, s_num, control_version, auto_iccid)
         finally:
             EUICC_CHANGE_LOCK.release()
     return res
@@ -944,12 +995,14 @@ def handle_vowifi_api(method, req_data):
         return {"ok": 1, "started": True, "host": host, "probe": dict(VOWIFI_PROBE_STATE)}
 
     if method in ("vowifi.start", "vowifi.stop", "vowifi.restart"):
+        global VOWIFI_CONTROL_VERSION
         act = method.split(".", 1)[1]
         if act in ("start", "restart") and EUICC_DOWNLOAD_STATE.get("running"):
             return {"ok": 0, "error": "当前正在写入 eSIM，请等待写卡完成后再启动 VoWiFi"}
-        proc = subprocess.run(["systemctl", act, VOWIFI_SERVICE], capture_output=True, text=True, timeout=15)
-        if proc.returncode != 0:
-            err = (proc.stderr or proc.stdout or "").strip() or f"systemctl {act} 失败"
+        with VOWIFI_CONTROL_LOCK:
+            VOWIFI_CONTROL_VERSION += 1
+            err = _euicc_vowifi_command(act)
+        if err:
             return {"ok": 0, "error": err}
         time.sleep(0.6)
         res = _get_vowifi_full_status(mod)

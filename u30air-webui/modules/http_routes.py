@@ -40,8 +40,10 @@ def save_sessions():
                 valid = {k: v for k, v in SESSIONS.items() if isinstance(v, dict) and v.get("expire", 0) > now}
                 payload = json.dumps(valid)
             _atomic_write_text(SESSIONS_FILE, payload, mode=0o600)
+        return True
     except Exception as e:
         print(f"[Auth] 会话落盘失败 ({type(e).__name__})")
+        return False
 
 
 def _read_shadow_hash(username, shadow_path="/etc/shadow"):
@@ -274,9 +276,10 @@ def handle_logout_request(token):
             if token in SESSIONS:
                 del SESSIONS[token]
                 removed = True
-    if removed:
-        save_sessions()
-    return "u30_session=; Path=/; Max-Age=0; SameSite=Lax; HttpOnly"
+    cookie = "u30_session=; Path=/; Max-Age=0; SameSite=Lax; HttpOnly"
+    if removed and not save_sessions():
+        return {"ok": 0, "error": "当前会话已失效，但注销信息写入失败，服务重启后旧令牌可能重新生效"}, cookie
+    return {"ok": 1}, cookie
 
 def handle_password_change_request(client_ip, current_token, username, req_json):
     now = time.time()
@@ -741,8 +744,8 @@ def _post_login(h, req_json, _user=None):
 
 def _post_logout(h, _req_json, _user=None):
     token = h.get_token_from_request()
-    cookie = handle_logout_request(token)
-    h.send_json({"ok": 1}, set_cookie=cookie)
+    resp_obj, cookie = handle_logout_request(token)
+    h.send_json(resp_obj, set_cookie=cookie)
 
 
 def _post_password(h, req_json, username=None):

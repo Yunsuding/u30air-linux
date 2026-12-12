@@ -19,6 +19,8 @@ import (
 
 	"github.com/damonto/ims-go"
 	imssession "github.com/damonto/ims-go/ims/session"
+	"github.com/damonto/ims-go/ims/sip"
+	"github.com/damonto/ims-go/ims/sms"
 	imsvoice "github.com/damonto/ims-go/ims/voice"
 	"github.com/damonto/ims-go/swu/tunnel"
 	"github.com/damonto/ims-go/wfcsetup"
@@ -279,7 +281,7 @@ func (m *DaemonManager) statusSnapshot() StatusPayload {
 		PCSCFIP:      m.pcscfIP,
 		MSISDN:       m.msisdn,
 		Registered:   m.registered,
-		LastError:    m.lastError,
+		LastError:    redactLog(m.lastError),
 		Events:       evCopy,
 		ActiveCall:   callCopy,
 		Entitlement:  entCopy,
@@ -290,7 +292,54 @@ func (m *DaemonManager) writeStatus() {
 	_ = atomicWriteJSON(m.opts.StatusPath, m.statusSnapshot(), 0o600)
 }
 
+var (
+	shortPeer = regexp.MustCompile(`^\+?[A-Za-z0-9]{1,11}$`)
+	logNumber = regexp.MustCompile(`\+?[0-9]{5,}`)
+	logOTP    = regexp.MustCompile(`(?i)(验证码|动态码|校验码|安全码|一次性密码|\b(?:otp(?:\s+code)?|passcode|pin|code)\b)(?:\s+for\s+[^:.\n]{1,40}?(?:\s+is\b|[:：]))?(?:\s*(?:是|为|is\b))?[\s:：=【\['"]*[a-z0-9]{4,}`)
+)
+
+func maskedPeer(peer string) string {
+	peer = strings.TrimSpace(peer)
+	digits := reNonDigits.ReplaceAllString(peer, "")
+	if len(digits) > 4 {
+		return "****" + digits[len(digits)-4:]
+	}
+	if peer == "" || shortPeer.MatchString(peer) {
+		return peer
+	}
+	return "****"
+}
+
+func redactLog(msg string) string {
+	msg = logOTP.ReplaceAllString(msg, "$1 ****")
+	return logNumber.ReplaceAllStringFunc(msg, maskedPeer)
+}
+
+// ims-go 也会直接记录收发号码、注册身份和网络返回的原始错误。
+func imsLogger() *slog.Logger {
+	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{
+		ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
+			switch a.Key {
+			case slog.MessageKey:
+				return slog.String(a.Key, redactLog(a.Value.String()))
+			case "text", "body", "otp", "otp_code", "code":
+				return slog.Attr{}
+			case "from", "from_uri", "from_number", "to", "recipient", "service_center", "smsc", "public_identity", "msisdn":
+				return slog.String(a.Key, maskedPeer(a.Value.String()))
+			case slog.LevelKey, slog.TimeKey:
+				return a
+			}
+			// 仅保留数值等诊断信息，不透传正文、URI、错误详情等自由文本。
+			if a.Value.Kind() == slog.KindString || a.Value.Kind() == slog.KindAny {
+				return slog.Attr{}
+			}
+			return a
+		},
+	}))
+}
+
 func (m *DaemonManager) logEvent(level, msg string) {
+	msg = redactLog(msg)
 	ev := StatusEvent{
 		Time:  time.Now().Format("2006-01-02 15:04:05"),
 		Level: level,
@@ -455,7 +504,7 @@ func (m *DaemonManager) buildIMSConfig(imei string, profiles *ims.CarrierProfile
 	return &ims.Config{
 		Carriers: profiles,
 		WFC:      wfc,
-		Logger:   slog.Default(),
+		Logger:   imsLogger(),
 		Terminal: ims.TerminalInfo{
 			ID:     imei,
 			Vendor: "U30Air",
@@ -485,7 +534,7 @@ func (m *DaemonManager) runSingleSession(ctx context.Context) error {
 	cfg := m.buildIMSConfig(imei, profiles, wfc, hasIMS)
 
 	// Read ICCID once for status masking and local message correlation
-	if simCard, cerr := usim.New(ctx, reader, slog.Default()); cerr == nil {
+	if simCard, cerr := usim.New(ctx, reader, cfg.Logger); cerr == nil {
 		masked := maskICCID(simCard.ICCID())
 		m.mu.Lock()
 		m.iccidMasked = masked
@@ -736,9 +785,9 @@ func (m *DaemonManager) handleInboundSMS(s ims.SMS) {
 
 	otpHint := ""
 	if otp != "" {
-		otpHint = " (验证码 " + otp + ")"
+		otpHint = " (已识别验证码)"
 	}
-	m.logEvent("info", fmt.Sprintf("收到 VoWiFi 短信来自 %s%s", sender, otpHint))
+	m.logEvent("info", fmt.Sprintf("收到 VoWiFi 短信来自 %s%s", maskedPeer(sender), otpHint))
 	if pushSMS {
 		title := fmt.Sprintf("[SIM %d VoWiFi 短信] 来自 %s", slot, sender)
 		if otp != "" {
@@ -795,7 +844,7 @@ func (m *DaemonManager) handleInboundCall(ctx context.Context, ic ims.IncomingCa
 			Text:           fmt.Sprintf("VoWiFi 来电已按策略回绝 (%d)", rejectCode),
 			Time:           tsStr,
 		})
-		m.logEvent("info", fmt.Sprintf("收到 VoWiFi 来电 %s，已返回 %d 拒接", caller, rejectCode))
+		m.logEvent("info", fmt.Sprintf("收到 VoWiFi 来电 %s，已返回 %d 拒接", maskedPeer(caller), rejectCode))
 		if pushCalls {
 			_ = appendEventJSONL(m.opts.EventsPath, PushEventRecord{
 				Category:    "call",
@@ -839,7 +888,7 @@ func (m *DaemonManager) handleInboundCall(ctx context.Context, ic ims.IncomingCa
 		Text:           "VoWiFi 来电振铃中（可在 WebUI 接听或挂断）",
 		Time:           tsStr,
 	})
-	m.logEvent("info", fmt.Sprintf("收到 VoWiFi 来电 %s（振铃等待信令操作）", caller))
+	m.logEvent("info", fmt.Sprintf("收到 VoWiFi 来电 %s（振铃等待信令操作）", maskedPeer(caller)))
 	if pushCalls {
 		_ = appendEventJSONL(m.opts.EventsPath, PushEventRecord{
 			Category:    "call",
@@ -920,33 +969,47 @@ func (m *DaemonManager) handleSendSMS(to, text string) map[string]any {
 	m.mu.Unlock()
 
 	if client == nil || !registered {
-		return map[string]any{"ok": 0, "error": "当前 ims-go VoWiFi 尚未注册就绪，无法发送短信"}
+		return map[string]any{"ok": 0, "delivery_status": "failed", "error": "当前 ims-go VoWiFi 尚未注册就绪，无法发送短信"}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 
 	sub, err := client.SMS().Send(ctx, to, text)
-	nowStr := time.Now().Format("2006-01-02 15:04:05")
-	if err != nil {
-		_ = appendMessage(m.opts.MessagesPath, MessageRecord{
-			Direction:      "outbound",
-			Kind:           "sms",
-			Slot:           slot,
-			ICCIDMasked:    iccidM,
-			Channel:        "vowifi",
-			DeliveryStatus: "failed",
-			Error:          truncErr(err.Error(), 120),
-			Peer:           to,
-			Text:           text,
-			Time:           nowStr,
-		})
-		return map[string]any{"ok": 0, "error": err.Error()}
-	}
-	defer sub.Close()
-
-	dStatus := "accepted"
-	waitCtx, cancelWait := context.WithTimeout(context.Background(), 8*time.Second)
+	defer sub.Close() // 部分提交失败也可能已经开始跟踪回执。
+	waitCtx, cancelWait := context.WithTimeout(ctx, 8*time.Second)
 	defer cancelWait()
+	return m.finishSendSMS(waitCtx, MessageRecord{
+		Direction:   "outbound",
+		Kind:        "sms",
+		Slot:        slot,
+		ICCIDMasked: iccidM,
+		Channel:     "vowifi",
+		Peer:        to,
+		Text:        text,
+		Time:        time.Now().Format("2006-01-02 15:04:05"),
+	}, sub, err)
+}
+
+func (m *DaemonManager) finishSendSMS(ctx context.Context, rec MessageRecord, sub ims.SMSSubmission, err error) map[string]any {
+	fail := func(reason string) map[string]any {
+		rec.DeliveryStatus, rec.Error = "failed", reason
+		_ = appendMessage(m.opts.MessagesPath, rec)
+		return map[string]any{"ok": 0, "delivery_status": "failed", "error": reason}
+	}
+	if err != nil {
+		// 只回传协议错误码，网关的原因短语可能回显号码或正文。
+		if resp, ok := errors.AsType[*sip.ResponseError](err); ok {
+			return fail(fmt.Sprintf("短信提交失败 (SIP %d)", resp.StatusCode))
+		}
+		if rp, ok := errors.AsType[*sms.RPError](err); ok {
+			return fail(fmt.Sprintf("短信中心拒绝 (RP-ERROR %d)", rp.Cause))
+		}
+		return fail("ims-go 短信提交失败")
+	}
+
+	// 同一段可以先收到 RP-ACK 再收到送达报告。按段去重，等待窗口内失败优先。
+	count := max(1, sub.SegmentCount)
+	acked := make(map[int]bool, count)
 waitLoop:
 	for {
 		select {
@@ -954,38 +1017,36 @@ waitLoop:
 			if !ok {
 				break waitLoop
 			}
-			if upd.State == ims.SMSAcceptedBySMSC || upd.State == ims.SMSDelivered || upd.State == ims.SMSDeliveryCompleted {
-				dStatus = "ack"
+			switch upd.State {
+			case ims.SMSRejectedBySMSC:
+				return fail("短信中心拒绝 (RP-ERROR)")
+			case ims.SMSDeliveryFailed:
+				return fail("短信送达失败")
+			// SMSDeliveryCompleted 也可能表示转发未确认，不能单独视为送达。
+			case ims.SMSAcceptedBySMSC, ims.SMSDelivered:
+				if upd.SegmentIndex >= 0 && upd.SegmentIndex < count {
+					acked[upd.SegmentIndex] = true
+				}
+			}
+		case <-ctx.Done():
+			// 截止时仍需处理已排队的失败回执。
+			if len(sub.Updates) == 0 {
 				break waitLoop
 			}
-			if upd.State == ims.SMSRejectedBySMSC || upd.State == ims.SMSDeliveryFailed {
-				dStatus = "failed"
-				break waitLoop
-			}
-		case <-waitCtx.Done():
-			break waitLoop
 		}
 	}
 
-	_ = appendMessage(m.opts.MessagesPath, MessageRecord{
-		Direction:      "outbound",
-		Kind:           "sms",
-		Slot:           slot,
-		ICCIDMasked:    iccidM,
-		Channel:        "vowifi",
-		DeliveryStatus: dStatus,
-		Peer:           to,
-		Text:           text,
-		Time:           nowStr,
-	})
-	stLbl := "网关已接收"
-	if dStatus == "ack" {
-		stLbl = "RP-ACK 已送达"
+	rec.DeliveryStatus = "accepted"
+	stLbl := "网关已受理，未收齐短信中心回执"
+	if len(acked) == count {
+		rec.DeliveryStatus = "ack"
+		stLbl = "短信中心已确认"
 	}
+	_ = appendMessage(m.opts.MessagesPath, rec)
 	return map[string]any{
 		"ok":              1,
-		"delivery_status": dStatus,
-		"msg":             fmt.Sprintf("已通过 ims-go 发送短信至 %s（%d 段 · %s）", to, max(1, sub.SegmentCount), stLbl),
+		"delivery_status": rec.DeliveryStatus,
+		"msg":             fmt.Sprintf("已通过 ims-go 发送短信至 %s（%d 段 · %s）", maskedPeer(rec.Peer), count, stLbl),
 	}
 }
 
@@ -1076,7 +1137,8 @@ func (m *DaemonManager) handleEntitlement() map[string]any {
 	defer cancel()
 
 	reader := newATFIFOReader(m.cfg.Slot)
-	card, err := usim.New(ctx, reader, slog.Default())
+	logger := imsLogger()
+	card, err := usim.New(ctx, reader, logger)
 	if err != nil {
 		return map[string]any{"ok": 0, "error": fmt.Sprintf("读取 SIM 卡信息失败: %v", err)}
 	}
@@ -1100,7 +1162,7 @@ func (m *DaemonManager) handleEntitlement() map[string]any {
 			Model:  "mu300",
 		},
 		Purpose:    wfcsetup.PurposeActivation,
-		Logger:     slog.Default(),
+		Logger:     logger,
 		HTTPClient: httpClient,
 	})
 	detail := ""
@@ -1182,7 +1244,7 @@ func (m *DaemonManager) handleCallControl(action, to, digits string) map[string]
 		}
 		m.mu.Unlock()
 		m.writeStatus()
-		return map[string]any{"ok": 1, "call_id": call.ID(), "msg": fmt.Sprintf("已通过 ims-go 发起通话信令至 %s", target)}
+		return map[string]any{"ok": 1, "call_id": call.ID(), "msg": fmt.Sprintf("已通过 ims-go 发起通话信令至 %s", maskedPeer(target))}
 
 	case "answer":
 		m.callMu.Lock()
@@ -1242,13 +1304,6 @@ func (m *DaemonManager) handleCallControl(action, to, digits string) map[string]
 	default:
 		return map[string]any{"ok": 0, "error": fmt.Sprintf("不支持的通话操作: %s", action)}
 	}
-}
-
-func truncErr(s string, maxLen int) string {
-	if len(s) <= maxLen {
-		return s
-	}
-	return s[:maxLen]
 }
 
 // Keep reference for compile-time check of imssession.TransactionTimers compatibility.
