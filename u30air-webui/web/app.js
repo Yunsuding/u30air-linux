@@ -1,7 +1,7 @@
 // U30 Air WebUI — Core Shell, Global Event Delegation & Lazy ES Module Loader
 // Strict CSP compatible (script-src 'self', zero inline event attributes, zero personal strings)
 
-const MODULE_VERSIONS = {"cellular_sim.js": "bb0acd83", "esim_vowifi.js": "9d88c9fb", "lan_wifi.js": "71c56b93", "power_system.js": "91b3d4d1", "sms_comm.js": "d439a483", "vpn.js": "4517a70f"};
+const MODULE_VERSIONS = {"cellular_sim.js": "bb0acd83", "esim_vowifi.js": "48a4b791", "lan_wifi.js": "71c56b93", "power_system.js": "91b3d4d1", "sms_comm.js": "d439a483", "vpn.js": "4517a70f"};
 
 const TAB_MODULES = {
   overview: [],

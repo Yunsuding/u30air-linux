@@ -2,6 +2,7 @@
 """Mihomo YAML parser, Unix controller, adaptive/overlay subscription merger, node selector & kernel/GeoIP updater."""
 
 MIHOMO_SOCK_PATH = "/run/mu300-vpn/mihomo-control.sock"
+MIHOMO_RUNTIME_YAML = "/run/mu300-vpn/mihomo.yaml"
 MIHOMO_LOCK_PATH = "/run/mu300-vpn/panel-selection.lock"
 VPN_BASE_DIR = "/etc/mu300/vpn"
 SUB_AUTO_REFRESH_STATE_FILE = "/etc/mu300/vpn/sub-auto-refresh.json"
@@ -781,43 +782,161 @@ def _is_ipv4_port443_proxy(p_lines):
     )
 
 
-def _apply_merged_mihomo_config_live(merged_yaml, out_lines):
-    """将合成配置同步至运行目录并优先通过 Mihomo Unix Socket 零断流热重载，必要时平滑重启服务。"""
+def _backup_vpn_files(paths):
+    """只用于即将原子替换的文件。同目录硬链接保留旧 inode、权限，避免复制大文件。"""
+    backups = {}
     try:
-        need_full_restart = False
-        active_file = f"{VPN_BASE_DIR}/active"
-        if not os.path.exists(active_file):
-            need_full_restart = True
-        else:
-            with open(active_file, "r", encoding="utf-8", errors="ignore") as af:
-                if af.read().strip() != "mihomo":
-                    need_full_restart = True
-        if need_full_restart:
+        for path in paths:
+            backup = f"{path}.bak.{secrets.token_hex(6)}"
             try:
+                os.link(path, backup)
+            except FileNotFoundError:
+                backup = None
+            backups[path] = backup
+    except Exception:
+        _finish_vpn_files(backups)
+        raise
+    return backups
+
+
+def _finish_vpn_files(backups, restore=False):
+    """逐个恢复，某个文件失败时保留其备份，继续处理其余文件。"""
+    errors = []
+    for path, backup in backups.items():
+        try:
+            if not restore:
+                if backup:
+                    os.remove(backup)
+            elif not backup:
+                if os.path.exists(path):
+                    os.remove(path)
+            elif os.path.exists(path) and os.path.samefile(path, backup):
+                os.remove(backup)  # 尚未替换
+            else:
+                os.replace(backup, path)
+        except OSError as exc:
+            errors.append(str(exc))
+    if errors:
+        if restore:
+            raise RuntimeError("文件恢复失败：" + "，".join(errors))
+        print("[VPN] 清理临时备份失败：" + "，".join(errors))
+
+
+def _wait_mihomo_ready(check_process=False, attempts=8, delay=0.25):
+    """有界等待私有控制器就绪，升级时还要确认进程存在。
+    热重载只需短等待；服务重启后 Mihomo 要重新加载 Geo 数据，调用方传入更长的窗口，避免误判失败触发回滚。"""
+    error = "Mihomo 控制器无响应或响应无效"
+    for attempt in range(attempts):
+        if attempt or check_process:
+            time.sleep(delay)
+        if check_process:
+            try:
+                proc = subprocess.run(["pidof", "mihomo"], capture_output=True, text=True, timeout=2)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                raise RuntimeError(f"Mihomo 进程检查失败：{exc}") from exc
+            if proc.returncode or not (proc.stdout or "").strip():
+                error = "未找到 Mihomo 进程"
+                continue
+        try:
+            code, data = mihomo_controller_request("GET", "/proxies", timeout=1.0)
+        except OSError as exc:
+            error = f"Mihomo 控制器检查失败：{exc}"
+            continue
+        if code == 200 and isinstance(data, dict) and isinstance(data.get("proxies"), dict):
+            return
+        error = "Mihomo 控制器无响应或响应无效"
+    raise RuntimeError(error)
+
+
+def _restart_mihomo(profile=None):
+    cmd = (["/opt/mu300/bin/mu300-vpn", "use", profile] if profile else
+           ["systemctl", "restart", "mu300-vpn.service"])
+    try:
+        restart = subprocess.run(cmd, capture_output=True, timeout=15 if profile else 25)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(f"服务重启失败：{exc}") from exc
+    if restart.returncode:
+        raise RuntimeError(f"服务重启失败（退出码 {restart.returncode}）")
+    _wait_mihomo_ready(check_process=not profile, attempts=20, delay=1.0)
+
+
+def _apply_merged_mihomo_config_live(hot_reload):
+    if hot_reload:
+        try:
+            code, _ = mihomo_controller_request(
+                "PUT", "/configs?force=true", body={"path": MIHOMO_RUNTIME_YAML}, timeout=5.0)
+            if code in (200, 204):
+                _wait_mihomo_ready()
+                return "reload"
+        except Exception as exc:
+            print(f"[VPN Merge] 热重载回退至重启：{exc}")
+    _restart_mihomo("mihomo")
+    return "restart"
+
+
+def _save_merged_mihomo_config(merged_yaml, out, name, selection, apply_live):
+    merged_dir = os.path.dirname(merged_yaml)
+    meta_path = os.path.join(merged_dir, "meta")
+    sel_path = os.path.join(merged_dir, "panel-selection.json")
+    active_file = f"{VPN_BASE_DIR}/active"
+    paths = [merged_yaml, meta_path, sel_path]
+    backups = {}
+    stage = "persist"
+    try:
+        old_profile = ""
+        old_runtime = None
+        hot_reload = False
+        if apply_live:
+            if os.path.exists(active_file):
+                with open(active_file, encoding="utf-8") as f:
+                    old_profile = f.read().strip()
+                if old_profile and not _valid_vpn_profile_id(old_profile):
+                    raise ValueError("原活动配置标识无效")
+            # 服务重启可能清空 /run，运行配置单独在内存中短暂保留。
+            if os.path.isfile(MIHOMO_RUNTIME_YAML):
+                with open(MIHOMO_RUNTIME_YAML, encoding="utf-8", newline="") as f:
+                    old_runtime = f.read()
+                    old_mode = os.fstat(f.fileno()).st_mode & 0o777
+            hot_reload = old_profile == "mihomo" and os.path.isdir(os.path.dirname(MIHOMO_RUNTIME_YAML))
+            if old_profile != "mihomo":
+                paths.append(active_file)
+        backups = _backup_vpn_files(paths)
+        text = "".join(out)
+        _write_text_safe(merged_yaml, text)
+        _write_text_safe(sel_path, json.dumps(selection, ensure_ascii=False, indent=2))
+        _write_kv_meta(meta_path, {
+            "NAME": name, "TYPE": "mihomo", "SOURCE": "merged",
+            "ADDED": _read_kv_meta(meta_path).get("ADDED") or str(int(time.time())),
+        })
+        method = "offline"
+        if apply_live:
+            if hot_reload:
+                _write_text_safe(MIHOMO_RUNTIME_YAML, text)
+            if old_profile != "mihomo":
                 _write_text_safe(active_file, "mihomo\n")
-            except Exception:
-                pass
-
-        hot_reloaded = False
-        runtime_yaml_path = "/run/mu300-vpn/mihomo.yaml"
-        if not need_full_restart and os.path.isdir("/run/mu300-vpn"):
-            try:
-                _write_text_safe(runtime_yaml_path, "".join(out_lines))
-                code, _ = mihomo_controller_request(
-                    "PUT",
-                    "/configs?force=true",
-                    body={"path": runtime_yaml_path},
-                    timeout=5.0,
-                )
-                if code in (200, 204):
-                    hot_reloaded = True
-            except Exception as hr_err:
-                print(f"[VPN Merge] 热重载回退至重启: {hr_err}")
-
-        if not hot_reloaded:
-            subprocess.run(["/opt/mu300/bin/mu300-vpn", "use", "mihomo"], capture_output=True, timeout=15)
-    except Exception as e:
-        print(f"[VPN Merge] 重载失败: {e}")
+            stage = "apply"
+            method = _apply_merged_mihomo_config_live(hot_reload)
+    except Exception as exc:
+        error = ("配置写盘失败" if stage == "persist" else "配置应用失败") + f"：{exc}"
+        try:
+            _finish_vpn_files(backups, restore=True)
+            if stage == "apply":
+                if old_runtime is not None:
+                    _write_text_safe(MIHOMO_RUNTIME_YAML, old_runtime, mode=old_mode)
+                elif os.path.exists(MIHOMO_RUNTIME_YAML):
+                    os.remove(MIHOMO_RUNTIME_YAML)
+                if old_profile in ("", "mihomo") and not backups[merged_yaml]:
+                    raise RuntimeError("无旧活动配置可重启")
+                _restart_mihomo(old_profile or "mihomo")
+                error += "，已回退到旧配置"
+        except Exception as rollback_exc:
+            error += f"，回退也失败：{rollback_exc}"
+        return {"ok": 0, "applied": False, "stage": stage, "error": error}
+    _finish_vpn_files(backups)
+    result = {"ok": 1, "applied": apply_live, "apply_method": method}
+    if method == "restart" and hot_reload:
+        result["msg"] = "热重载失败，已回退到重启方式应用新配置"
+    return result
 
 
 def _emit_merged_mihomo_yaml(all_proxy_lines, built_groups, final_rules):
@@ -868,7 +987,14 @@ def _emit_merged_mihomo_yaml(all_proxy_lines, built_groups, final_rules):
 def build_merged_vpn_config(apply_live=True):
     """构建 Mihomo 活动配置：有启用 Overlay 时执行三层订阅融合，无 Overlay 时执行开源多订阅自适应融合。"""
     with _vpn_config_file_lock():
-        return _build_merged_vpn_config_locked(apply_live=apply_live)
+        try:
+            result = _build_merged_vpn_config_locked(apply_live=apply_live)
+        except Exception as exc:
+            result = {"ok": 0, "error": f"配置生成失败：{exc}"}
+        if not result.get("ok"):
+            result.setdefault("stage", "generate")
+            result["applied"] = False
+        return result
 
 
 def _build_merged_vpn_config_locked(apply_live=True):
@@ -1081,12 +1207,6 @@ def _build_merged_vpn_config_locked(apply_live=True):
                 if r not in base_rules:
                     base_rules.append(r)
 
-        os.makedirs(merged_dir, exist_ok=True)
-        try:
-            _write_text_safe(sel_path, json.dumps(saved_sel, ensure_ascii=False, indent=2))
-        except Exception:
-            pass
-
         group_names = [g["name"] for g in built_groups]
         allowed_groups = [str(x).strip() for x in (ov.get("allowed_groups") or []) if str(x).strip()]
         ov_def_grp = str(ov.get("default_group") or direct_grp).strip()
@@ -1191,28 +1311,16 @@ def _build_merged_vpn_config_locked(apply_live=True):
         final_rules.append(f"MATCH,{default_group}")
 
         out = _emit_merged_mihomo_yaml(all_proxy_lines, built_groups, final_rules)
-        _write_text_safe(merged_yaml, "".join(out))
-
-        meta_path = os.path.join(merged_dir, "meta")
-        existing_added = _read_kv_meta(meta_path).get("ADDED") or str(int(time.time()))
         ui_prof_label = str((ov.get("ui") or {}).get("profile_label") or "").strip()
         if backup_names and ui_prof_label and not extra_sources:
             meta_name = ui_prof_label
         else:
             meta_name = f"融合分流 ({' + '.join(group_names)})"
-        _write_kv_meta(meta_path, {
-            "NAME": meta_name,
-            "TYPE": "mihomo",
-            "SOURCE": "merged",
-            "ADDED": existing_added,
-        })
-
-        if apply_live:
-            _apply_merged_mihomo_config_live(merged_yaml, out)
+        result = _save_merged_mihomo_config(merged_yaml, out, meta_name, saved_sel, apply_live)
 
         total_client_rules = len(client_pure_direct_rules) + sum(len(v) for v in client_rules_by_group.values())
         return {
-            "ok": 1,
+            **result,
             "groups": [{"name": g["name"], "count": g["count"]} for g in built_groups],
             "default_group": default_group,
             "home_count": len(home_names),
@@ -1288,12 +1396,6 @@ def _build_merged_vpn_config_locked(apply_live=True):
         for r in src["rules"]:
             if r not in base_rules:
                 base_rules.append(r)
-
-    os.makedirs(merged_dir, exist_ok=True)
-    try:
-        _write_text_safe(sel_path, json.dumps(saved_sel, ensure_ascii=False, indent=2))
-    except Exception:
-        pass
 
     group_names = [g["name"] for g in built_groups]
     policies = load_client_policies()
@@ -1393,23 +1495,12 @@ def _build_merged_vpn_config_locked(apply_live=True):
     final_rules.append(f"MATCH,{default_group}")
 
     out = _emit_merged_mihomo_yaml(all_proxy_lines, built_groups, final_rules)
-    _write_text_safe(merged_yaml, "".join(out))
-
     profile_title = " + ".join(group_names) if len(group_names) > 1 else (group_names[0] if group_names else "Mihomo")
-    meta_path = os.path.join(merged_dir, "meta")
-    existing_added = _read_kv_meta(meta_path).get("ADDED") or str(int(time.time()))
-    _write_kv_meta(meta_path, {
-        "NAME": f"自适应分流 ({profile_title})" if len(group_names) > 1 else profile_title,
-        "TYPE": "mihomo",
-        "SOURCE": "merged",
-        "ADDED": existing_added,
-    })
-
-    if apply_live:
-        _apply_merged_mihomo_config_live(merged_yaml, out)
+    meta_name = f"自适应分流 ({profile_title})" if len(group_names) > 1 else profile_title
+    result = _save_merged_mihomo_config(merged_yaml, out, meta_name, saved_sel, apply_live)
 
     return {
-        "ok": 1,
+        **result,
         "groups": [{"name": g["name"], "count": g["count"]} for g in built_groups],
         "default_group": default_group,
         "client_rules_count": len(client_pure_direct_rules) + len(client_proxy_rules),
@@ -1918,7 +2009,9 @@ def remove_vpn_subscription(req):
                 shutil.rmtree(target_dir)
             except Exception as e:
                 return {"ok": 0, "error": f"删除失败: {e}"}
-    build_merged_vpn_config(apply_live=True)
+    merged = build_merged_vpn_config(apply_live=True)
+    if not merged.get("ok"):
+        return {"ok": 0, "id": sub_id, "merged": merged, "error": merged["error"]}
     return {"ok": 1, "id": sub_id}
 
 
@@ -2085,12 +2178,17 @@ def refresh_vpn_subscription(sub_id="all", only_if_changed=False, force=False, s
             elif _merged_config_needs_overlay_sync(merged_cfg_path):
                 need_init_merge = True
 
-        if any_changed or force or need_init_merge:
-            merge_res = build_merged_vpn_config(apply_live=True)
+        # 原始订阅已更新但上次融合失败时，即使下载内容相同也要重试应用。
+        state = load_sub_auto_refresh_state()
+        pending = state.get("merge_pending", False)
+        if any_changed or force or need_init_merge or pending:
+            # 离线目录只生成文件，避免用另一份订阅改动本机 /run 下的活动配置。
+            live = VPN_BASE_DIR == "/etc/mu300/vpn" or MIHOMO_RUNTIME_YAML != "/run/mu300-vpn/mihomo.yaml"
+            merge_res = build_merged_vpn_config(apply_live=live)
+            state["merge_pending"] = not merge_res.get("ok")
         else:
             merge_res = {"ok": 1, "skipped": True, "reason": "no_changes"}
 
-        state = load_sub_auto_refresh_state()
         if is_all_scope or source == "auto":
             now_epoch = int(time.time())
             now_str = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now_epoch))
@@ -2108,10 +2206,12 @@ def refresh_vpn_subscription(sub_id="all", only_if_changed=False, force=False, s
             state["next_check_ts"] = next_epoch
             state["next_check_at"] = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(next_epoch))
             save_sub_auto_refresh_state(state)
+        elif pending != state.get("merge_pending", False):
+            save_sub_auto_refresh_state(state)
 
         any_ok = any(r.get("ok") == 1 for r in results)
-        if not any_ok:
-            err_msg = (results[0].get("error") if results else "") or "订阅更新失败"
+        if not any_ok or not merge_res.get("ok"):
+            err_msg = merge_res.get("error") or (results[0].get("error") if results else "") or "订阅更新失败"
             return {
                 "ok": 0,
                 "error": err_msg,
@@ -2126,7 +2226,7 @@ def refresh_vpn_subscription(sub_id="all", only_if_changed=False, force=False, s
 
         return {
             "ok": 1,
-            "changed": any_changed,
+            "changed": any_changed or bool(pending),
             "changed_ids": changed_ids,
             "unchanged_ids": unchanged_ids,
             "failed_ids": failed_ids,
@@ -2633,13 +2733,16 @@ def enrich_vpn_engines_list(engines):
 
 def get_mihomo_update_status():
     with MIHOMO_UPDATE_LOCK:
+        result_ok = MIHOMO_UPDATE_STATE["ok"]
         return {
             "ok": 1,
             "running": MIHOMO_UPDATE_STATE["running"],
             "mode": MIHOMO_UPDATE_STATE["mode"],
             "phase": MIHOMO_UPDATE_STATE["phase"],
             "msg": MIHOMO_UPDATE_STATE["msg"],
-            "result_ok": MIHOMO_UPDATE_STATE["ok"],
+            "result_ok": result_ok,
+            # 顶层 ok 表示轮询成功，任务结果独立返回，失败时前端仍能结束轮询。
+            "result": {"ok": None if result_ok is None else int(result_ok), "error": MIHOMO_UPDATE_STATE["error"]},
             "error": MIHOMO_UPDATE_STATE["error"],
             "started_at": MIHOMO_UPDATE_STATE["started_at"],
             "finished_at": MIHOMO_UPDATE_STATE["finished_at"],
@@ -2661,8 +2764,31 @@ def _append_mihomo_upd_log(phase, msg):
                 del logs[:-30]
 
 
+def _install_mihomo_update(staged):
+    """全部下载和预检完成后再替换，核心与两处 Geo 文件一起提交或回滚。"""
+    with _vpn_config_file_lock():
+        backups = _backup_vpn_files(staged)
+        restarting = False
+        try:
+            for dest, src in staged.items():
+                os.replace(src, dest)
+            _append_mihomo_upd_log("restarting", "正在重启 mu300-vpn 服务并检查进程和控制器...")
+            restarting = True
+            _restart_mihomo()
+        except Exception as exc:
+            error = str(exc) if restarting else f"升级文件替换失败：{exc}"
+            _append_mihomo_upd_log("rollback", f"{error}，正在回滚...")
+            try:
+                _finish_vpn_files(backups, restore=True)
+                if restarting:
+                    _restart_mihomo()
+            except Exception as rollback_exc:
+                raise RuntimeError(f"{error}，回滚也失败：{rollback_exc}") from rollback_exc
+            raise RuntimeError(f"{error}，已回滚到升级前版本") from exc
+        _finish_vpn_files(backups)
+
+
 def start_mihomo_update_job(req_data):
-    import shutil
     mode = str((req_data or {}).get("mode") or "all").strip().lower()
     if mode not in ("all", "kernel", "geo"):
         mode = "all"
@@ -2688,10 +2814,11 @@ def start_mihomo_update_job(req_data):
 
     def _worker():
         import shutil as _shutil
-        stage_tmp = "/tmp/mu300-mihomo-upd"
+        stage_tmp = None
+        staged = {}
         try:
-            _shutil.rmtree(stage_tmp, ignore_errors=True)
-            os.makedirs(stage_tmp, exist_ok=True)
+            stage_tmp = tempfile.mkdtemp(prefix="mu300-mihomo-upd-")
+            stage_id = secrets.token_hex(6)
 
             chk = check_mihomo_upstream(force=True)
             if not chk.get("ok"):
@@ -2700,7 +2827,6 @@ def start_mihomo_update_job(req_data):
             local_info = chk["local"]
             up = chk["upstream"]
             target_bin = local_info["bin_path"]
-            did_change = False
 
             # 1. 更新 GeoIP / GeoSite 规则库
             if mode in ("all", "geo"):
@@ -2728,13 +2854,12 @@ def start_mihomo_update_job(req_data):
                     for dst_dir in (MIHOMO_SHARE_DIR, MIHOMO_CACHE_DIR):
                         if os.path.isdir(dst_dir) or dst_dir == MIHOMO_CACHE_DIR:
                             os.makedirs(dst_dir, exist_ok=True)
-                            staged_dst = os.path.join(dst_dir, f".{gname}.new.{os.getpid()}")
+                            staged_dst = os.path.join(dst_dir, f".{gname}.new.{stage_id}")
+                            staged[os.path.join(dst_dir, gname)] = staged_dst
                             _shutil.copyfile(tmp_g, staged_dst)
                             os.chmod(staged_dst, 0o600 if dst_dir == MIHOMO_CACHE_DIR else 0o644)
-                            os.replace(staged_dst, os.path.join(dst_dir, gname))
                     os.remove(tmp_g)
-                    did_change = True
-                    _append_mihomo_upd_log("geo_done", f"{gname} SHA256 校验通过并已原子更新")
+                    _append_mihomo_upd_log("geo_done", f"{gname} SHA256 校验通过，已暂存")
 
             # 2. 更新 Mihomo 核心二进制
             if mode in ("all", "kernel"):
@@ -2757,49 +2882,30 @@ def start_mihomo_update_job(req_data):
                     )
                     _append_mihomo_upd_log("verifying_kernel", "压缩包 SHA256 校验通过，正在流式解压并执行配置兼容预检...")
                     os.makedirs(os.path.dirname(target_bin), exist_ok=True)
-                    staged_bin = os.path.join(os.path.dirname(target_bin), f".mihomo.new.{os.getpid()}")
-                    try:
-                        with gzip.open(gz_tmp, "rb") as gf, open(staged_bin, "wb") as bf:
-                            _shutil.copyfileobj(gf, bf, length=262144)
-                        os.remove(gz_tmp)
-                        os.chmod(staged_bin, 0o755)
+                    staged_bin = os.path.join(os.path.dirname(target_bin), f".mihomo.new.{stage_id}")
+                    staged[target_bin] = staged_bin
+                    with gzip.open(gz_tmp, "rb") as gf, open(staged_bin, "wb") as bf:
+                        _shutil.copyfileobj(gf, bf, length=262144)
+                    os.remove(gz_tmp)
+                    os.chmod(staged_bin, 0o755)
 
-                        p_ver = subprocess.run([staged_bin, "-v"], capture_output=True, text=True, timeout=6)
-                        if p_ver.returncode != 0 or "mihomo" not in (p_ver.stdout or "").lower():
-                            raise RuntimeError(f"新内核可执行性自检未通过: {(p_ver.stderr or p_ver.stdout or '').strip()[:120]}")
+                    p_ver = subprocess.run([staged_bin, "-v"], capture_output=True, text=True, timeout=6)
+                    if p_ver.returncode != 0 or "mihomo" not in (p_ver.stdout or "").lower():
+                        raise RuntimeError(f"新内核可执行性自检未通过: {(p_ver.stderr or p_ver.stdout or '').strip()[:120]}")
 
-                        live_cfg = "/run/mu300-vpn/mihomo.yaml"
-                        if os.path.isfile(live_cfg) and os.path.isdir(MIHOMO_CACHE_DIR):
-                            p_chk = subprocess.run([staged_bin, "-t", "-d", MIHOMO_CACHE_DIR, "-f", live_cfg], capture_output=True, text=True, timeout=12)
-                            if p_chk.returncode != 0:
-                                raise RuntimeError("新内核对当前活动配置的 -t 预检未通过，已自动中止替换保护原内核")
-
-                        os.replace(staged_bin, target_bin)
-                    finally:
-                        if os.path.exists(staged_bin):
-                            try:
-                                os.remove(staged_bin)
-                            except Exception:
-                                pass
-
-                    did_change = True
-                    _append_mihomo_upd_log("kernel_installed", f"内核已原子升级至 v{up['latest_version']}")
+                    live_cfg = MIHOMO_RUNTIME_YAML
+                    if os.path.isfile(live_cfg) and os.path.isdir(MIHOMO_CACHE_DIR):
+                        p_chk = subprocess.run([staged_bin, "-t", "-d", MIHOMO_CACHE_DIR, "-f", live_cfg], capture_output=True, text=True, timeout=12)
+                        if p_chk.returncode != 0:
+                            raise RuntimeError("新内核对当前活动配置的 -t 预检未通过，已自动中止替换保护原内核")
                 else:
                     _append_mihomo_upd_log("kernel_skip", f"当前内核 v{local_info.get('version')} 已是最新正式版")
 
-            # 3. 同步 extra 元数据并平滑重启 mu300-vpn
+            # 3. 仅在运行验证通过后同步版本及 manifest
+            if staged:
+                _install_mihomo_update(staged)
             after_info = get_mihomo_local_info()
             _sync_vpn_mihomo_extra_metadata(after_info.get("version") or up.get("latest_version") or "")
-
-            if did_change and sys.platform.startswith("linux"):
-                _append_mihomo_upd_log("restarting", "正在平滑重启 mu300-vpn 服务加载新内核与 Geo 规则库...")
-                subprocess.run(["systemctl", "restart", "mu300-vpn.service"], capture_output=True, timeout=25)
-                for _ in range(8):
-                    time.sleep(1.0)
-                    p_up = subprocess.run(["pidof", "mihomo"], capture_output=True, text=True, timeout=2)
-                    if (p_up.stdout or "").strip():
-                        break
-                after_info = get_mihomo_local_info()
 
             MIHOMO_UPSTREAM_CACHE["time"] = 0.0
             done_msg = f"升级完成！当前运行 Mihomo v{after_info.get('version') or up.get('latest_version')}"
@@ -2820,7 +2926,15 @@ def start_mihomo_update_job(req_data):
                 MIHOMO_UPDATE_STATE["error"] = err_s
                 MIHOMO_UPDATE_STATE["finished_at"] = time.time()
         finally:
-            _shutil.rmtree(stage_tmp, ignore_errors=True)
+            for path in staged.values():
+                try:
+                    os.remove(path)
+                except FileNotFoundError:
+                    pass
+                except OSError as exc:
+                    print(f"[VPN] 清理升级暂存文件失败：{exc}")
+            if stage_tmp:
+                _shutil.rmtree(stage_tmp, ignore_errors=True)
 
     threading.Thread(target=_worker, daemon=True).start()
     return {"ok": 1, "started": True, "state": get_mihomo_update_status()}

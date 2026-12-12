@@ -322,13 +322,18 @@ def decode_rp_data(raw: bytes) -> dict:
     if not tpdu:
         raise ValueError("Empty TPDU inside RP-DATA")
 
-    deliver = decode_tpdu_deliver(tpdu) if (tpdu[0] & 0x03) == 0 else {"sender": rp_oa, "timestamp": "", "dcs": 0, "text": "", "concat": None}
+    tp_mti = tpdu[0] & 0x03
+    types = ("deliver", "submit_report", "status_report", "reserved") if mti == 1 else (
+        "deliver_report", "submit", "command", "reserved"
+    )
+    tpdu_type = types[tp_mti]
     return {
         "mti": mti,
         "rp_mr": rp_mr,
         "rp_oa": rp_oa,
         "rp_da": rp_da,
-        **deliver,
+        "tpdu_type": tpdu_type,
+        **(decode_tpdu_deliver(tpdu) if tpdu_type == "deliver" else {}),
     }
 
 
@@ -420,8 +425,8 @@ def encode_rp_data_submit(rp_mr: int, smsc: str, destination: str, text: str, tp
         cur_tp_mr = (int(tp_mr) + idx) & 0xFF
         # FO + TP-MR + TP-DA + TP-PID(0) + TP-DCS + TP-VP(0xA7=1 day) + TP-UDL + TP-UD
         tpdu = bytes([fo, cur_tp_mr]) + da_bytes + bytes([0x00, dcs, 0xA7, udl]) + ud
-        # RP-MTI(0x00) + RP-MR + RP-OA(0x00) + RP-DA(SMSC) + RP-User-Data(0x41 + len + tpdu)
-        rp_data = bytes([0x00, cur_rp_mr, 0x00]) + rp_da + bytes([0x41, len(tpdu)]) + tpdu
+        # TS 24.011 §7.3.1.2：RP-DATA 的必选 RP-User-Data 是 LV，不带 IEI。
+        rp_data = bytes([0x00, cur_rp_mr, 0x00]) + rp_da + bytes([len(tpdu)]) + tpdu
         out.append((cur_rp_mr, rp_data))
     return out
 

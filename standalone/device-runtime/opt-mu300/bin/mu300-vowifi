@@ -622,6 +622,17 @@ def control_call(action: str, to: str = "", digits: str = "") -> dict:
     )
 
 
+def _masked_peer(value: str) -> str:
+    peer = str(value or "").strip()
+    if not peer:
+        return ""
+    digits = re.sub(r"\D", "", peer)
+    if len(digits) > 4:
+        return "****" + digits[-4:]
+    # 字母数字短发件人可读；原始 SIP From 等复杂标识不直接写入日志。
+    return peer if re.fullmatch(r"\+?[A-Za-z0-9]{1,11}", peer) else "****"
+
+
 class VowifiDaemon:
     """Persistent VoWiFi tunnel & IMS SMS-over-IP daemon."""
 
@@ -812,11 +823,11 @@ class VowifiDaemon:
                                 touch_keepalive(self.active_iccid, note="outbound_vowifi_sms")
                             except Exception:
                                 pass
-                        st_lbl = "RP-ACK 已送达" if d_st == "ack" else "网关已接收"
+                        st_lbl = "短信中心已确认 (RP-ACK)" if d_st == "ack" else "网关已受理，未收到短信中心回执"
                         resp = {
                             "ok": 1,
                             "delivery_status": d_st,
-                            "msg": f"已通过 VoWiFi 发送短信至 {to_num}（{r['parts']} 段 · {st_lbl}）",
+                            "msg": f"已通过 VoWiFi 发送短信至 {_masked_peer(to_num)}（{r['parts']} 段 · {st_lbl}）",
                         }
                     except Exception as send_exc:
                         append_message({
@@ -936,7 +947,7 @@ class VowifiDaemon:
             "time": msg.get("timestamp") or time.strftime("%Y-%m-%d %H:%M:%S"),
         }
         append_message(rec)
-        self.log(f"收到 VoWiFi 短信来自 {sender}{' (验证码 ' + otp + ')' if otp else ''}")
+        self.log(f"收到 VoWiFi 短信来自 {_masked_peer(sender)}{' (已识别验证码)' if otp else ''}")
         if cfg.get("push_sms", True):
             title = f"[SIM {cfg['slot']} VoWiFi 短信] {('验证码 ' + otp) if otp else ('来自 ' + sender)}"
             body = f"发件人: {sender}\n通道: VoWiFi IMS\n时间: {rec['time']}\n内容: {text}"
@@ -960,7 +971,7 @@ class VowifiDaemon:
             "time": call_info.get("time") or time.strftime("%Y-%m-%d %H:%M:%S"),
         }
         append_message(rec)
-        self.log(f"收到 VoWiFi 来电 {caller}，已返回 {call_info.get('code', 486)} 拒接")
+        self.log(f"收到 VoWiFi 来电 {_masked_peer(caller)}，已返回 {call_info.get('code', 486)} 拒接")
         if cfg.get("push_calls", True):
             emit_push_event({
                 "category": "call",
@@ -1592,6 +1603,22 @@ def run_selftest() -> dict:
     return {"ok": 1, "selftest": "passed", "checks": checks}
 
 
+def _print_redacted(result):
+    """仅脱敏 CLI 标准输出，保留内部状态、收件箱和用户配置的推送原文。"""
+    def redact(value, key=""):
+        if key in ("text", "otp_code", "imsi", "impi", "impu", "nai", "ki", "ck", "ik", "res", "msk"):
+            return "****" if value else ""
+        if key in ("msisdn", "peer", "caller", "sender"):
+            return _masked_peer(value)
+        if isinstance(value, dict):
+            return {k: redact(v, k.lower()) for k, v in value.items()}
+        if isinstance(value, list):
+            return [redact(item) for item in value]
+        return value
+
+    print(json.dumps(redact(result), ensure_ascii=False))
+
+
 def main():
     parser = argparse.ArgumentParser(description="U30 Air Phase 3 VoWiFi 管理工具与守护进程")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -1647,7 +1674,7 @@ def main():
     args = parser.parse_args()
 
     if args.cmd == "status":
-        print(json.dumps(get_status(), ensure_ascii=False))
+        _print_redacted(get_status())
         return
     if args.cmd == "presets":
         print(json.dumps({"ok": 1, "presets": list_presets()}, ensure_ascii=False))
@@ -1664,7 +1691,7 @@ def main():
         cfg = load_config()
         slot = args.slot if args.slot in (1, 2) else cfg["slot"]
         res = sanitize_sim_profile(read_sim_ims_profile(slot=slot, preset_hint=cfg["preset"]))
-        print(json.dumps(res, ensure_ascii=False))
+        _print_redacted(res)
         return
     if args.cmd == "probe":
         cfg = load_config()
@@ -1690,13 +1717,13 @@ def main():
         print(json.dumps(res, ensure_ascii=False))
         return
     if args.cmd == "send-sms":
-        print(json.dumps(send_ctl_command({"cmd": "send_sms", "to": args.to, "text": args.text}, timeout=25.0), ensure_ascii=False))
+        _print_redacted(send_ctl_command({"cmd": "send_sms", "to": args.to, "text": args.text}, timeout=25.0))
         return
     if args.cmd == "reregister":
         print(json.dumps(send_ctl_command({"cmd": "reregister"}, timeout=6.0), ensure_ascii=False))
         return
     if args.cmd == "messages":
-        print(json.dumps({"ok": 1, "messages": load_messages(args.limit)}, ensure_ascii=False))
+        _print_redacted({"ok": 1, "messages": load_messages(args.limit)})
         return
     if args.cmd == "messages-clear":
         clear_messages()
@@ -1717,13 +1744,13 @@ def main():
         print(json.dumps({"ok": 1, "ims_go": get_ims_go_info()}, ensure_ascii=False))
         return
     if args.cmd == "ussd":
-        print(json.dumps(send_ussd(args.code, action=args.action), ensure_ascii=False))
+        _print_redacted(send_ussd(args.code, action=args.action))
         return
     if args.cmd == "entitlement":
-        print(json.dumps(check_entitlement(), ensure_ascii=False))
+        _print_redacted(check_entitlement())
         return
     if args.cmd == "call":
-        print(json.dumps(control_call(args.action, to=args.to, digits=args.digits), ensure_ascii=False))
+        _print_redacted(control_call(args.action, to=args.to, digits=args.digits))
         return
     if args.cmd == "daemon":
         if load_config().get("engine") == "ims-go":

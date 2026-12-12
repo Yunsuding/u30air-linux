@@ -252,6 +252,9 @@ def run_mu300_api(method, req=None):
                     return json.loads(line)
                 except Exception:
                     pass
+        if proc.returncode != 0:
+            error = stderr.strip() or stdout.strip() or "empty_response"
+            return {"ok": 0, "error": error[-512:], "code": proc.returncode}
         if stdout.strip():
             return {"ok": 1, "text": stdout.strip()}
         return {"ok": 0, "error": stderr.strip() or "empty_response"}

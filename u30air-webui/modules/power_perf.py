@@ -342,13 +342,16 @@ DEFAULT_LOG_POLICY = {
     "retention_days": 3,
     "max_logcat_kb": 512,
     "min_free_disk_mb": 500,
-    "mihomo_log_level": "warning",
+    "mihomo_log_level": "warning"
+}
+DEFAULT_LOG_CLEAN_STATS = {
     "last_clean_time": "--",
     "last_freed_kb": 0
 }
+LOG_CLEAN_STATS = {}
 
 def load_log_policy():
-    policy = dict(DEFAULT_LOG_POLICY)
+    policy = {**DEFAULT_LOG_POLICY, **DEFAULT_LOG_CLEAN_STATS}
     if os.path.exists(LOG_POLICY_FILE):
         try:
             with open(LOG_POLICY_FILE, "r", encoding="utf-8") as f:
@@ -357,11 +360,18 @@ def load_log_policy():
                     policy.update(saved)
         except Exception:
             pass
+    # 兼容旧策略文件中的统计，新巡检结果只保存在进程内存中。
+    policy.update(LOG_CLEAN_STATS)
     return policy
 
 def save_log_policy(policy):
     try:
-        _atomic_write_text(LOG_POLICY_FILE, json.dumps(policy, ensure_ascii=False, indent=2), mode=0o644)
+        current = load_log_policy()
+        settings = {key: value for key, value in policy.items() if key not in DEFAULT_LOG_CLEAN_STATS}
+        for key in DEFAULT_LOG_CLEAN_STATS:
+            current.pop(key, None)
+        if settings != current:
+            _atomic_write_text(LOG_POLICY_FILE, json.dumps(settings, ensure_ascii=False, indent=2), mode=0o644)
     except Exception:
         pass
 
@@ -477,55 +487,64 @@ def run_log_cleanup(target="all", force_truncate=False):
     ret_days = int(policy.get("retention_days", 3))
     max_lc_kb = int(policy.get("max_logcat_kb", 512))
     freed_bytes = 0
+    low_disk = False
+    if target == "all" and not force_truncate:
+        try:
+            st = os.statvfs("/")
+            low_disk = st.f_bavail * st.f_frsize < int(policy.get("min_free_disk_mb", 500)) * 1024 * 1024
+        except (AttributeError, OSError):
+            pass
+    aggressive = force_truncate or low_disk
 
     # 1. 处理 android-logcat.txt 及常规 /var/log 日志
     if target in ("all", "logcat"):
-        threshold = 64 * 1024 if force_truncate else max_lc_kb * 1024
-        keep_n = 200 if force_truncate else 500
+        threshold = 64 * 1024 if aggressive else max_lc_kb * 1024
+        keep_n = 200 if aggressive else 500
         freed_bytes += truncate_file_inplace("/var/log/android-logcat.txt", max_bytes=threshold, keep_lines=keep_n)
         for extra_log in ["/var/log/dpkg.log", "/var/log/alternatives.log", "/var/log/bootstrap.log"]:
-            freed_bytes += truncate_file_inplace(extra_log, max_bytes=128 * 1024 if force_truncate else 512 * 1024, keep_lines=200)
+            freed_bytes += truncate_file_inplace(extra_log, max_bytes=128 * 1024 if aggressive else 512 * 1024, keep_lines=200)
 
     # 2. 处理 systemd-journald 归档与超限日志
     if target in ("all", "journal"):
         before_j = _dir_or_file_size_bytes("/var/log/journal") + _dir_or_file_size_bytes("/run/log/journal")
-        try:
-            if force_truncate:
-                subprocess.run(["journalctl", "--rotate"], capture_output=True, timeout=8)
-                subprocess.run(["journalctl", "--vacuum-size=2M", f"--vacuum-time={ret_days}d"], capture_output=True, timeout=10)
-            else:
-                j_limit_bytes = max_j_mb * 1024 * 1024
-                if before_j > j_limit_bytes:
-                    subprocess.run(["journalctl", "--rotate"], capture_output=True, timeout=8)
-                    subprocess.run(["journalctl", f"--vacuum-size={max_j_mb}M", f"--vacuum-time={ret_days}d"], capture_output=True, timeout=10)
-                else:
-                    subprocess.run(["journalctl", f"--vacuum-time={ret_days}d"], capture_output=True, timeout=10)
-        except Exception:
-            pass
-        after_j = _dir_or_file_size_bytes("/var/log/journal") + _dir_or_file_size_bytes("/run/log/journal")
-        freed_bytes += max(0, before_j - after_j)
-
-    # 3. 清理 APT 缓存列表与临时文件
-    if target in ("all", "apt"):
-        apt_lists = "/var/lib/apt/lists"
-        before_apt = _dir_or_file_size_bytes(apt_lists) + _dir_or_file_size_bytes("/var/cache/apt/archives")
-        if force_truncate or target == "apt":
+        if force_truncate or before_j > max_j_mb * 1024 * 1024:
+            vacuum_mb = 2 if aggressive else max_j_mb
             try:
-                if os.path.exists(apt_lists):
-                    for root, _, files in os.walk(apt_lists):
-                        for fn in files:
-                            if fn != "lock":
-                                try:
-                                    os.remove(os.path.join(root, fn))
-                                except Exception:
-                                    pass
-                subprocess.run(["apt-get", "clean"], capture_output=True, timeout=10)
+                subprocess.run(["journalctl", "--rotate"], capture_output=True, timeout=8)
+                subprocess.run(["journalctl", f"--vacuum-size={vacuum_mb}M", f"--vacuum-time={ret_days}d"], capture_output=True, timeout=10)
             except Exception:
                 pass
+            after_j = _dir_or_file_size_bytes("/var/log/journal") + _dir_or_file_size_bytes("/run/log/journal")
+            freed_bytes += max(0, before_j - after_j)
+        else:
+            # 未超限时仍按用户设定的保留天数淘汰过期归档；没有过期文件时 journalctl 不写盘。
+            try:
+                subprocess.run(["journalctl", f"--vacuum-time={ret_days}d"], capture_output=True, timeout=10)
+            except Exception:
+                pass
+            after_j = _dir_or_file_size_bytes("/var/log/journal") + _dir_or_file_size_bytes("/run/log/journal")
+            freed_bytes += max(0, before_j - after_j)
+
+    # 3. APT 目录只在根分区空间不足或手动清理时扫描。
+    if target == "apt" or (target == "all" and aggressive):
+        apt_lists = "/var/lib/apt/lists"
+        before_apt = _dir_or_file_size_bytes(apt_lists) + _dir_or_file_size_bytes("/var/cache/apt/archives")
+        try:
+            if os.path.exists(apt_lists):
+                for root, _, files in os.walk(apt_lists):
+                    for fn in files:
+                        if fn != "lock":
+                            try:
+                                os.remove(os.path.join(root, fn))
+                            except Exception:
+                                pass
+            subprocess.run(["apt-get", "clean"], capture_output=True, timeout=10)
+        except Exception:
+            pass
         after_apt = _dir_or_file_size_bytes(apt_lists) + _dir_or_file_size_bytes("/var/cache/apt/archives")
         freed_bytes += max(0, before_apt - after_apt)
 
-    # 清理 /tmp 下的订阅缓存文件
+    # 清理 /tmp 下的订阅缓存文件：内含订阅原文（节点凭据），且设备 /tmp 位于 eMMC 根分区，存在即删除。
     try:
         for fn in os.listdir("/tmp"):
             if fn.startswith("norm_sub_") and fn.endswith(".yaml"):
@@ -535,15 +554,15 @@ def run_log_cleanup(target="all", force_truncate=False):
     except Exception:
         pass
 
-    policy["last_clean_time"] = time.strftime("%Y-%m-%d %H:%M:%S")
-    policy["last_freed_kb"] = round(freed_bytes / 1024.0, 1)
-    save_log_policy(policy)
+    last_clean_time = time.strftime("%Y-%m-%d %H:%M:%S")
+    freed_kb = round(freed_bytes / 1024.0, 1)
+    LOG_CLEAN_STATS.update(last_clean_time=last_clean_time, last_freed_kb=freed_kb)
     return {
         "ok": 1,
         "freed_bytes": freed_bytes,
-        "freed_kb": round(freed_bytes / 1024.0, 1),
+        "freed_kb": freed_kb,
         "freed_str": f"{round(freed_bytes / 1024.0, 1)} KB" if freed_bytes < 1048576 else f"{round(freed_bytes / 1048576.0, 2)} MB",
-        "last_clean_time": policy["last_clean_time"]
+        "last_clean_time": last_clean_time
     }
 
 def get_storage_and_logs_status():
@@ -650,14 +669,7 @@ def start_log_guardian():
                 pol = load_log_policy()
                 if not pol.get("auto_clean", True):
                     continue
-                st = os.statvfs("/")
-                avail_mb = (st.f_bavail * st.f_frsize) / (1024 * 1024)
-                min_free = int(pol.get("min_free_disk_mb", 500))
-                low_disk = avail_mb < min_free
-                run_log_cleanup(target="all", force_truncate=low_disk)
-                avail_mem_mb = get_mem_available_mb()
-                if avail_mem_mb is not None and avail_mem_mb < 400:
-                    drop_memory_caches()
+                run_log_cleanup(target="all")
                 apply_perf_tuning()
             except Exception:
                 pass
@@ -747,9 +759,10 @@ def apply_perf_tuning(conf=None):
 
     rps_dis_flag = "/etc/mu300/rps-disabled"
     try:
-        if rps_on and os.path.exists(rps_dis_flag):
+        flag_exists = os.path.exists(rps_dis_flag)
+        if rps_on and flag_exists:
             os.remove(rps_dis_flag)
-        elif not rps_on:
+        elif not rps_on and not flag_exists:
             _atomic_write_text(rps_dis_flag, "1\n", mode=0o644)
     except Exception:
         pass

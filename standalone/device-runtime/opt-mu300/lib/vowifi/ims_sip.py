@@ -653,7 +653,7 @@ class ImsSipClient:
             return {"ok": True, "msisdn": self.msisdn, "expires": self.expires}
 
         if resp["status_code"] not in (401, 407):
-            raise RuntimeError(f"IMS REGISTER 失败: {resp['status_code']} {resp['reason']}")
+            raise RuntimeError(f"IMS REGISTER 失败: {resp['status_code']}")
 
         for _sync_try in range(2):
             www = _first_hdr(resp, "www-authenticate") or _first_hdr(resp, "proxy-authenticate")
@@ -743,7 +743,7 @@ class ImsSipClient:
                 return {"ok": True, "msisdn": self.msisdn, "expires": self.expires}
             resp = resp2
 
-        raise RuntimeError(f"IMS REGISTER 鉴权失败: {resp['status_code']} {resp['reason']}")
+        raise RuntimeError(f"IMS REGISTER 鉴权失败: {resp['status_code']}")
 
     def _apply_reg_ok(self, resp: dict, default_exp: int):
         self.registered = True
@@ -759,7 +759,7 @@ class ImsSipClient:
         else:
             m_exp = re.search(r"expires=(\d+)", _first_hdr(resp, "contact"), re.I)
             self.expires = max(60, int(m_exp.group(1))) if m_exp else default_exp
-        self._log(f"IMS SIP 注册成功 (Expires={self.expires}s{', 号码=' + self.msisdn if self.msisdn else ''})")
+        self._log(f"IMS SIP 注册成功 (Expires={self.expires}s)")
 
     def _subscribe_reg(self):
         ruri = self.impu
@@ -801,11 +801,16 @@ class ImsSipClient:
             ruri = f"sip:{sc_addr or 'smsc'}@{self.ims_domain};user=phone" if sc_addr else f"sip:{self.ims_domain}"
         from_uri = f"sip:{self.msisdn}@{self.ims_domain}" if self.msisdn else self.impu
 
-        all_acked = True
-        for cur_rp_mr, rp_bytes in parts:
-            evt = threading.Event()
-            self._pending_rp[cur_rp_mr] = {"event": evt, "res": None}
-            try:
+        # 所有分段共用一个截止时间；先逐段提交，允许 RP 回执提前或乱序到达。
+        deadline = time.monotonic() + timeout
+        evt = threading.Event()
+        pending = {}
+        try:
+            for cur_rp_mr, rp_bytes in parts:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("SIP MESSAGE 请求超时")
+                pending[cur_rp_mr] = self._pending_rp[cur_rp_mr] = {"event": evt, "res": None}
                 hdrs = [
                     ("From", f"<{from_uri}>;tag={secrets.token_hex(5)}"),
                     ("To", f"<{ruri}>"),
@@ -817,20 +822,25 @@ class ImsSipClient:
                     hdrs.append(("Route", sr))
                 if self._sec_verify_hdr:
                     hdrs.append(("Security-Verify", self._sec_verify_hdr))
-                resp = self._send_and_wait("MESSAGE", ruri, hdrs, body=rp_bytes, timeout=min(10.0, timeout))
+                resp = self._send_and_wait("MESSAGE", ruri, hdrs, body=rp_bytes, timeout=min(10.0, remaining))
                 if resp["status_code"] not in (200, 202):
-                    raise RuntimeError(f"IMS MESSAGE 被拒收: {resp['status_code']} {resp['reason']}")
-                # Wait for network RP-ACK / RP-ERROR MESSAGE if 202 Accepted was returned
-                if resp["status_code"] == 202:
-                    if evt.wait(max(2.0, timeout - 2.0)):
-                        rp_st = self._pending_rp[cur_rp_mr]["res"]
-                        if rp_st and not rp_st.get("ok"):
-                            raise RuntimeError(f"短信发送被运营商网关拒绝 (RP-ERROR cause={rp_st.get('cause')})")
-                    else:
-                        all_acked = False
-            finally:
-                self._pending_rp.pop(cur_rp_mr, None)
-        return {"ok": True, "parts": len(parts), "delivery_status": "ack" if all_acked else "accepted"}
+                    raise RuntimeError(f"IMS MESSAGE 被拒收: {resp['status_code']}")
+
+                while True:
+                    evt.clear()
+                    receipts = [slot["res"] for slot in pending.values()]
+                    for st in receipts:
+                        if st and not st.get("ok"):
+                            raise RuntimeError(f"短信发送被运营商网关拒绝 (RP-ERROR cause={st.get('cause')})")
+                    if len(pending) < len(parts):
+                        break
+                    if all(st and st.get("ok") for st in receipts):
+                        return {"ok": True, "parts": len(parts), "delivery_status": "ack"}
+                    if not evt.wait(max(0.0, deadline - time.monotonic())):
+                        return {"ok": True, "parts": len(parts), "delivery_status": "accepted"}
+        finally:
+            for ref in pending:
+                self._pending_rp.pop(ref, None)
 
     def deregister(self):
         if not self.registered or not self.sock:
@@ -998,7 +1008,7 @@ class ImsSipClient:
                                 self.sock = None
                                 self.tcp_buf.clear()
                 except Exception as exc:
-                    self._log(f"IMS SIP 收包解析异常 ({role}): {exc}")
+                    self._log(f"IMS SIP 收包解析异常 ({role}): {type(exc).__name__}")
 
             now = time.time()
             if now - last_flush >= 1.0:
@@ -1027,10 +1037,11 @@ class ImsSipClient:
         extra_log = ""
         if method == "NOTIFY":
             extra_log = f", event={_first_hdr(msg, 'event') or '-'}, state={_first_hdr(msg, 'subscription-state') or '-'}"
-        self._log(
-            f"收到入站 SIP {method} (via={'peer' if reply_fn else 'main'}, "
-            f"ctype={ctype_log}, body={len(msg['body'])}B{extra_log})"
-        )
+        if method != "MESSAGE":
+            self._log(
+                f"收到入站 SIP {method} (via={'peer' if reply_fn else 'main'}, "
+                f"ctype={ctype_log}, body={len(msg['body'])}B{extra_log})"
+            )
         send_reply = reply_fn or self._send_raw
         if method == "MESSAGE":
             self._handle_inbound_message(msg, reply_fn=send_reply)
@@ -1054,7 +1065,8 @@ class ImsSipClient:
                 send_reply(self._build_response(req, 200, "OK"))
                 st = decode_rp_status(body)
                 pending = self._pending_rp.get(st["rp_mr"])
-                if pending:
+                # 同一引用号收到冲突回执时保留 RP-ERROR。
+                if pending and (pending["res"] is None or not st["ok"]):
                     pending["res"] = st
                     pending["event"].set()
                 return
@@ -1063,7 +1075,7 @@ class ImsSipClient:
                 decoded = decode_rp_data(body)
                 send_reply(self._build_response(req, 202, "Accepted"))
             except Exception as exc:
-                self._log(f"解析入站 3GPP SMS 失败: {exc} (len={len(body)}, head={body[:16].hex()})")
+                self._log(f"解析入站 3GPP SMS 失败: {type(exc).__name__} (len={len(body)})")
                 send_reply(self._build_response(req, 400, "Bad Request"))
                 if len(body) >= 2:
                     try:
@@ -1072,9 +1084,12 @@ class ImsSipClient:
                         pass
                 return
 
-            assembled = self._multipart.push(decoded)
-            if assembled and self.on_sms:
-                self.on_sms(assembled)
+            if decoded["tpdu_type"] == "deliver":
+                assembled = self._multipart.push(decoded)
+                if assembled and self.on_sms:
+                    self.on_sms(assembled)
+            else:
+                self._log(f"收到非投递短信 TPDU ({decoded['tpdu_type']})，仅回 RP-ACK")
 
             # Send RP-ACK back over UE-initiated SIP MESSAGE without blocking on_sms storage
             try:
@@ -1100,7 +1115,7 @@ class ImsSipClient:
                 _, ack_pkt = self._build_request("MESSAGE", target_uri, ack_hdrs, body=ack_pdu, call_id=_first_hdr(req, "call-id"))
                 self._send_raw(ack_pkt)
             except Exception as ack_exc:
-                self._log(f"发送入站短信 RP-ACK 失败（短信已入库）: {ack_exc}")
+                self._log(f"发送入站短信 RP-ACK 失败: {type(ack_exc).__name__}")
             return
 
         # Plain-text SIP MESSAGE fallback

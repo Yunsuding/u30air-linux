@@ -55,6 +55,7 @@ def init_blocklist_iptables():
 
 
 STATIONS_CACHE = {"time": 0, "data": []}
+STATION_COUNT_LOCK = threading.Lock()
 LAST_KNOWN_MAC_IP = {}
 LAST_KNOWN_MAC_IP_TTL_SEC = 1800
 MIHOMO_CONNS_CACHE = {"time": 0, "data": {}}
@@ -214,7 +215,7 @@ def get_mac_to_live_ips(now=None):
 def get_mihomo_client_stats(force=False):
     """按需通过 Mihomo Unix Socket 读取各局域网客户端的实时活跃连接数与命中的策略组/节点 (0 子进程开销，支持任意自定义策略组)"""
     now = time.time()
-    if not force and MIHOMO_CONNS_CACHE["data"] and (now - MIHOMO_CONNS_CACHE["time"] < 2.5):
+    if not force and MIHOMO_CONNS_CACHE["time"] and (now - MIHOMO_CONNS_CACHE["time"] < 2.5):
         return MIHOMO_CONNS_CACHE["data"]
 
     code, data = mihomo_controller_request("GET", "/connections", timeout=1.5)
@@ -620,19 +621,17 @@ def unbind_client_policy(req):
     }
 
 
-def get_connected_stations(force=False):
-    """实时读取局域网 (Wi-Fi AP + USB) 在线终端详情，合并 iw station dump、DHCP 租约、ARP 邻居表与策略组状态"""
-    global STATIONS_CACHE
-    now = time.time()
-    if not force and STATIONS_CACHE["data"] and (now - STATIONS_CACHE["time"] < 2.0):
-        return STATIONS_CACHE["data"]
-
+def _read_lan_stations(now, count_only=False):
+    """共用 Wi-Fi、有效租约和 ARP 的去重口径，首页仅记录 MAC。"""
     stations = {}
     subnet_prefix, gw_ip = get_lan_subnet()
 
     def ensure_station(mac_addr, conn_type="Wi-Fi"):
         mac_addr = mac_addr.lower().strip()
         if not re.match(r"^([0-9a-f]{2}:){5}[0-9a-f]{2}$", mac_addr) or mac_addr == "00:00:00:00:00:00":
+            return None
+        if count_only:
+            stations[mac_addr] = None
             return None
         if mac_addr not in stations:
             stations[mac_addr] = {
@@ -666,7 +665,7 @@ def get_connected_stations(force=False):
                 st_obj = ensure_station(cur_mac, "Wi-Fi")
                 if st_obj:
                     st_obj["online"] = True
-            elif cur_mac and cur_mac in stations and ":" in line:
+            elif not count_only and cur_mac and cur_mac in stations and ":" in line:
                 k, v = line.split(":", 1)
                 k = k.strip()
                 v = v.strip()
@@ -735,6 +734,28 @@ def get_connected_stations(force=False):
     except Exception:
         pass
 
+    return stations, arp_live_ip_by_mac
+
+
+def get_connected_station_count():
+    """优先复用近期详情或计数，不读取策略和 Mihomo 连接。"""
+    with STATION_COUNT_LOCK:
+        now = time.time()
+        if STATIONS_CACHE["time"] and now - STATIONS_CACHE["time"] < 2.0:
+            return len(STATIONS_CACHE["data"])
+        if "count_time" not in STATIONS_CACHE or now - STATIONS_CACHE["count_time"] >= 2.0:
+            stations, _ = _read_lan_stations(now, count_only=True)
+            STATIONS_CACHE.update(count_time=now, count=len(stations))
+        return STATIONS_CACHE["count"]
+
+
+def get_connected_stations(force=False):
+    """实时读取局域网 (Wi-Fi AP + USB) 在线终端详情，合并 iw station dump、DHCP 租约、ARP 邻居表与策略组状态"""
+    now = time.time()
+    if not force and STATIONS_CACHE["time"] and (now - STATIONS_CACHE["time"] < 2.0):
+        return STATIONS_CACHE["data"]
+
+    stations, arp_live_ip_by_mac = _read_lan_stations(now)
     # 4. 关联用户配置的固定 IP、VPN 策略组与 Mihomo 实时连接状态
     policies = load_client_policies()
     default_group = policies.get("default_group") or get_default_policy_group_fallback()
@@ -816,8 +837,7 @@ def get_connected_stations(force=False):
         stations.values(),
         key=lambda x: (0 if x.get("online") else 1, 0 if (x.get("is_static") or x.get("policy_group") != default_group) else 1, x.get("ip") or "255.255.255.255")
     )
-    STATIONS_CACHE["time"] = now
-    STATIONS_CACHE["data"] = res_list
+    STATIONS_CACHE.update(time=now, data=res_list)
     return res_list
 
 def kick_station(mac):

@@ -237,11 +237,9 @@ CELLULAR_IP_CACHE = {
     }
 }
 
-PUBLIC_IP_CACHE = {
-    "time": 0,
-    "ip": "",
-    "updating": False
-}
+PUBLIC_IP_CACHE = {}
+PUBLIC_IP_LOCK = threading.Lock()
+PUBLIC_IP_INFLIGHT = set()
 
 def fetch_public_ipv4():
     """获取移动蜂窝网络真实公网出口 IPv4 (优先绑定当前活动 sipa_eth* 网卡，防止被本地代理干扰)"""
@@ -283,44 +281,55 @@ def fetch_public_ipv4():
             continue
     return ""
 
-def update_public_ip_async():
-    """异步后台刷新公网 IPv4，避免阻塞前端请求"""
+def update_public_ip_async(slot_idx=None, refresh=True):
+    """返回当前槽的上次结果。探测成功或失败均从结束时起缓存 60 秒。"""
     global PUBLIC_IP_CACHE
-    now = time.time()
-    if (now - PUBLIC_IP_CACHE["time"] < 60 and PUBLIC_IP_CACHE["ip"]) or PUBLIC_IP_CACHE["updating"]:
-        return
-    PUBLIC_IP_CACHE["updating"] = True
+    with PUBLIC_IP_LOCK:
+        active = get_active_sim_slot_idx()
+        if slot_idx is not None and active != slot_idx:
+            return ""
+        if PUBLIC_IP_CACHE.get("slot") != active:
+            PUBLIC_IP_CACHE = {"slot": active, "ip": ""}
+        cache = PUBLIC_IP_CACHE
+        previous = cache["ip"]
+        if not refresh or active in PUBLIC_IP_INFLIGHT or (
+                "time" in cache and time.time() - cache["time"] < 60):
+            return previous
+        PUBLIC_IP_INFLIGHT.add(active)
 
     def _worker():
         try:
             ip = fetch_public_ipv4()
-            if ip:
-                PUBLIC_IP_CACHE["ip"] = ip
-                PUBLIC_IP_CACHE["time"] = time.time()
         except Exception:
-            pass
-        finally:
-            PUBLIC_IP_CACHE["updating"] = False
+            ip = ""
+        with PUBLIC_IP_LOCK:
+            PUBLIC_IP_INFLIGHT.discard(active)
+            # 切卡或重拨使旧缓存失效，即使切回原槽也不接收旧任务的结果。
+            if cache is PUBLIC_IP_CACHE and cache.get("slot") == active == get_active_sim_slot_idx():
+                cache.update(ip=ip or previous, time=time.time())
 
-    t = threading.Thread(target=_worker, daemon=True)
-    t.start()
+    try:
+        threading.Thread(target=_worker, daemon=True).start()
+    except RuntimeError:
+        with PUBLIC_IP_LOCK:
+            PUBLIC_IP_INFLIGHT.discard(active)
+            cache["time"] = time.time()
+    return previous
 
-def get_cellular_ip_info():
+def get_cellular_ip_info(refresh_public=True):
     """获取移动蜂窝网络的内网 IPv4、公网出口 IPv4 与 IPv6 地址 (毫秒级响应，支持 SIM1 sipa_eth0 / SIM2 sipa_eth8)"""
     global CELLULAR_IP_CACHE
     now = time.time()
     slot_idx = get_active_sim_slot_idx()
     primary_iface = "sipa_eth8" if slot_idx == 1 else "sipa_eth0"
-    if CELLULAR_IP_CACHE.get("slot") == slot_idx and now - CELLULAR_IP_CACHE["time"] < 3 and CELLULAR_IP_CACHE["data"].get("ipv4"):
-        update_public_ip_async()
-        ret = dict(CELLULAR_IP_CACHE["data"])
-        if PUBLIC_IP_CACHE["ip"]:
-            ret["public_ipv4"] = PUBLIC_IP_CACHE["ip"]
-        return ret
+    public_ip = update_public_ip_async(slot_idx, refresh_public)
+    cache = CELLULAR_IP_CACHE
+    if cache.get("slot") == slot_idx and now - cache["time"] < 3 and cache["data"].get("ipv4"):
+        return dict(cache["data"], public_ipv4=public_ip)
 
     info = {
         "ipv4": "",
-        "public_ipv4": PUBLIC_IP_CACHE["ip"],
+        "public_ipv4": public_ip,
         "ipv6": "",
         "iface": primary_iface,
         "sim_slot": slot_idx + 1,
@@ -358,20 +367,7 @@ def get_cellular_ip_info():
             except Exception:
                 pass
 
-    # 3. 触发公网 IPv4 探测与获取
-    update_public_ip_async()
-    if not info["public_ipv4"]:
-        # 首次调用如果为空，做一次极速探测
-        try:
-            fast_ip = fetch_public_ipv4()
-            if fast_ip:
-                PUBLIC_IP_CACHE["ip"] = fast_ip
-                PUBLIC_IP_CACHE["time"] = now
-                info["public_ipv4"] = fast_ip
-        except Exception:
-            pass
-
-    # 4. 获取移动蜂窝网络 IPv6 地址 (优先 sipa_eth*，其次为蜂窝前缀桥接的 br-lan)
+    # 3. 获取移动蜂窝网络 IPv6 地址 (优先 sipa_eth*，其次为蜂窝前缀桥接的 br-lan)
     # 在 MU300 Linux 中，基带分配的公共 IPv6 /64 地址由 sipa_eth0 获取并委派给 br-lan (供随身Wi-Fi客户端)
     candidates_sipa = []
     candidates_lan = []
@@ -402,7 +398,7 @@ def get_cellular_ip_info():
     elif candidates_lan:
         info["ipv6"] = candidates_lan[0]
 
-    # 5. 兜底获取 IPv6: 执行 ip -6 addr show scope global
+    # 4. 兜底获取 IPv6: 执行 ip -6 addr show scope global
     if not info["ipv6"]:
         try:
             proc = subprocess.run(["ip", "-6", "addr", "show", "scope", "global"], capture_output=True, text=True, timeout=1.5)
@@ -416,10 +412,20 @@ def get_cellular_ip_info():
         except Exception:
             pass
 
-    CELLULAR_IP_CACHE["time"] = now
-    CELLULAR_IP_CACHE["slot"] = slot_idx
-    CELLULAR_IP_CACHE["data"] = info
+    CELLULAR_IP_CACHE = {"time": now, "slot": slot_idx, "data": info}
     return info
+
+
+OVERVIEW_TAILSCALE_CACHE = {"time": 0, "data": None}
+OVERVIEW_TAILSCALE_LOCK = threading.Lock()
+
+
+def _overview_tailscale_status():
+    with OVERVIEW_TAILSCALE_LOCK:
+        cache = OVERVIEW_TAILSCALE_CACHE
+        if cache["data"] is None or time.time() - cache["time"] >= 30:
+            cache.update(data=get_tailscale_status(), time=time.time())
+        return dict(cache["data"])
 
 
 def get_overview_data(req=None):
@@ -446,14 +452,14 @@ def get_overview_data(req=None):
     data["system_version"] = get_system_version()
     data["realtime"] = get_realtime_traffic()
     data["cellular_qos"] = get_cellular_qos()
-    data["tailscale"] = get_tailscale_status()
+    data["tailscale"] = _overview_tailscale_status()
     bat_det = get_battery_info()
     data["battery_details"] = bat_det
     if isinstance(bat_det, dict) and bat_det.get("thermal"):
         data["thermal_details"] = bat_det["thermal"]
     elif os.path.exists("/sys/class/thermal"):
         data["thermal_details"] = get_thermal_details()
-    data["wifi_clients_count"] = len(get_connected_stations())
+    data["wifi_clients_count"] = get_connected_station_count()
     data["active_sim_slot"] = get_active_sim_slot_idx() + 1
     if os.path.exists("/sys/class/net/sipa_eth0") or os.path.exists("/sys/class/net/sipa_eth8"):
         cell_ip = get_cellular_ip_info()
@@ -479,7 +485,7 @@ AT_SLOT_LOCKS = [AT_LOCK, threading.RLock()]
 SIM_SWITCH_LOCK = threading.Lock()
 SIM_CARDS_DB_LOCK = threading.RLock()
 FLASH_CANCEL_EVENT = threading.Event()
-TRAFFIC_SWAP_LOCK = threading.Lock()
+TRAFFIC_SWAP_LOCK = threading.RLock()
 TRAFFIC_API_CACHE = {"time": 0.0, "data": None}
 
 SIM_SWITCH_STATE = {
@@ -1061,8 +1067,8 @@ def read_iccid_traffic_summary(iccid, is_active=False, force=False):
         "cut_active": False,
     }
 
-def _build_traffic_conf_from_card_profile(card_prof, device_name):
-    lines = []
+def _card_traffic_settings(card_prof):
+    """统一按账本格式比较，避免表单默认值、单位转换和关联开关造成误写。"""
     rd = max(1, min(31, int(card_prof.get("reset_day", 1) or 1)))
     cap_gb = float(card_prof.get("cap_gb", 0) or 0)
     daily_gb = float(card_prof.get("daily_gb", 0) or 0)
@@ -1070,15 +1076,19 @@ def _build_traffic_conf_from_card_profile(card_prof, device_name):
     action = str(card_prof.get("over_limit_action", "none") or "none")
     cut = 1 if action == "cut_data" else 0
     plan = re.sub(r"[\r\n\t]", " ", str(card_prof.get("nickname", "") or "")).strip()[:64]
-    lines.append(f"RESET_DAY={rd}")
-    lines.append(f"CAP={int(round(cap_gb * 1073741824)) if cap_gb > 0 else 0}")
-    lines.append(f"WARN={warn_pct}")
-    lines.append(f"CUT={cut}")
-    lines.append(f"DAILY={int(round(daily_gb * 1073741824)) if daily_gb > 0 else 0}")
-    lines.append(f"DAILY_CUT={cut}")
-    lines.append("COUNT=total")
-    lines.append(f"PLAN={plan}")
-    lines.append(f"DEVICE={device_name}")
+    return {
+        "RESET_DAY": rd,
+        "CAP": str(int(round(cap_gb * 1073741824)) if cap_gb > 0 else 0),
+        "DAILY": str(int(round(daily_gb * 1073741824)) if daily_gb > 0 else 0),
+        "WARN": warn_pct,
+        "CUT": cut,
+        "DAILY_CUT": cut,
+        "PLAN": plan,
+    }
+
+def _build_traffic_conf_from_card_profile(card_prof, device_name):
+    lines = [f"{k}={v}" for k, v in _card_traffic_settings(card_prof).items()]
+    lines.extend(["COUNT=total", f"DEVICE={device_name}"])
     return "\n".join(lines) + "\n"
 
 def sync_iccid_traffic_ledger(active_iccid, slot_idx=None):
@@ -1188,8 +1198,91 @@ def sync_iccid_traffic_ledger(active_iccid, slot_idx=None):
             TRAFFIC_API_CACHE["time"] = 0
         return True
 
+def _active_traffic_card():
+    idx = get_active_sim_slot_idx()
+    slot = load_sim_slot_cache().get(str(idx)) or {}
+    return idx, re.sub(r"[^0-9A-Fa-f]", "", str(slot.get("iccid") or "")).upper()
+
+
+def _sync_card_traffic_changes(iccid, slot_hint, profile, changes):
+    """调用方持有账本切换锁。每次下发和复制活动配置前重新核对卡片。"""
+    store = get_traffic_store_dir()
+    archive = os.path.join(store, "by-iccid", iccid, "conf")
+    idx, active = _active_traffic_card()
+    if active != iccid:
+        if os.path.exists(archive):
+            with open(archive, encoding="utf-8") as f:
+                content = f.read()
+            for key, value in changes.items():
+                line = f"{key}={value}"
+                content, count = re.subn(f"(?m)^{key}=.*$", lambda _: line, content)
+                if not count:
+                    content = content.rstrip("\n") + "\n" + line + "\n"
+        else:
+            device = "sipa_eth8" if str(slot_hint) == "2" else "sipa_eth0"
+            content = _build_traffic_conf_from_card_profile(profile, device)
+        _atomic_write_text(archive, content, mode=0o644)
+        return {}
+
+    marker = os.path.join(store, "active-iccid")
+
+    def still_active():
+        if (SIM_SWITCH_STATE["running"] or FLASH_SWITCH_STATE["running"]
+                or os.path.exists("/run/mu300/sim-switching")
+                or os.path.exists("/run/mu300/sim-active-unknown")
+                or _active_traffic_card() != (idx, iccid)):
+            return False
+        if os.path.exists(marker):
+            with open(marker, encoding="utf-8") as f:
+                return f.read().strip().upper() == iccid
+        return True
+
+    if not still_active() or sync_iccid_traffic_ledger(iccid, idx) is False:
+        return {k.lower(): "活动卡或账本发生变化" for k in changes}
+    live_path = os.path.join(store, "conf")
+    live = _parse_kv_file(live_path)
+    failed = {}
+    keys = list(changes)
+    for i, key in enumerate(keys):
+        value = changes[key]
+        if not still_active():
+            failed.update({k.lower(): "活动卡发生变化" for k in keys[i:]})
+            failed["archive"] = "活动卡发生变化，已跳过归档"
+            return failed
+        if live.get(key) == str(value):
+            continue
+        if key in ("CUT", "DAILY_CUT"):
+            value = "on" if value else "off"
+        res = run_mu300_api("traffic.set", {"key": key.lower(), "value": value})
+        TRAFFIC_API_CACHE["time"] = 0
+        if not isinstance(res, dict) or not res.get("ok"):
+            failed[key.lower()] = (res.get("error") if isinstance(res, dict) else None) or "同步失败"
+    if not still_active():
+        failed["archive"] = "活动卡发生变化，已跳过归档"
+    elif os.path.exists(live_path):
+        try:
+            with open(live_path, encoding="utf-8", errors="ignore") as f:
+                _atomic_write_text(archive, f.read(), mode=0o644)
+        except OSError as exc:
+            failed["archive"] = str(exc)
+    return failed
+
+
+_TRAFFIC_PROFILE_FIELDS = {
+    "RESET_DAY": "reset_day", "CAP": "cap_gb", "DAILY": "daily_gb", "WARN": "warn_pct",
+    "CUT": "over_limit_action", "DAILY_CUT": "over_limit_action", "PLAN": "nickname",
+}
+
+
 def save_sim_card_profile(req_data):
     """保存单张 SIM 卡 (按 ICCID 绑定) 的昵称、手机号、备注、账单日、流量上限与超额自动切卡策略"""
+    # 策略保存与账本切换串行，单独改电话或备注无需等待底层命令。
+    requested = {k for k, field in _TRAFFIC_PROFILE_FIELDS.items() if field in req_data}
+    with TRAFFIC_SWAP_LOCK if requested else contextlib.nullcontext():
+        return _save_card_profile(req_data, requested)
+
+
+def _save_card_profile(req_data, requested):
     iccid = re.sub(r"[^0-9A-Fa-f]", "", str(req_data.get("iccid", "") or "")).upper()
     slot_hint = req_data.get("slot")
     if len(iccid) < 15 and slot_hint in (1, 2, "1", "2"):
@@ -1201,7 +1294,8 @@ def save_sim_card_profile(req_data):
     with SIM_CARDS_DB_LOCK:
         db = load_sim_cards_db()
         cards = db.setdefault("cards", {})
-        cur = dict(cards.get(iccid) or {})
+        previous = cards.get(iccid) or {}
+        cur = dict(previous)
         if "nickname" in req_data:
             cur["nickname"] = str(req_data.get("nickname") or "").strip()[:40]
         if "phone" in req_data:
@@ -1228,38 +1322,41 @@ def save_sim_card_profile(req_data):
         cards[iccid] = cur
         save_sim_cards_db(db)
 
-    # 若该 ICCID 正是当前主用上网卡，立即同步至 mu300-traffic；否则同步至其归档账本配置
-    active_idx = get_active_sim_slot_idx()
-    active_cache = load_sim_slot_cache().get(str(active_idx), {})
-    active_iccid = re.sub(r"[^0-9A-Fa-f]", "", str(active_cache.get("iccid", "") or "")).upper()
-    if active_iccid == iccid:
-        sync_iccid_traffic_ledger(iccid, active_idx)
-        cut_flag = "on" if cur.get("over_limit_action") == "cut_data" else "off"
-        kv_pairs = [
-            ("reset_day", int(cur.get("reset_day", 1) or 1)),
-            ("cap", str(int(round(float(cur.get("cap_gb", 0) or 0) * 1073741824)))),
-            ("daily", str(int(round(float(cur.get("daily_gb", 0) or 0) * 1073741824)))),
-            ("warn", int(cur.get("warn_pct", 90) or 90)),
-            ("cut", cut_flag),
-            ("daily_cut", cut_flag),
-            ("plan", str(cur.get("nickname", "") or "")),
-        ]
-        for k_name, v_val in kv_pairs:
-            run_mu300_api("traffic.set", {"key": k_name, "value": v_val})
-        arc_dir = os.path.join(get_traffic_store_dir(), "by-iccid", iccid)
-        os.makedirs(arc_dir, exist_ok=True)
-        conf_live = os.path.join(get_traffic_store_dir(), "conf")
-        if os.path.exists(conf_live):
-            with open(conf_live, "r", encoding="utf-8", errors="ignore") as cf:
-                _atomic_write_text(os.path.join(arc_dir, "conf"), cf.read(), mode=0o644)
-        TRAFFIC_API_CACHE["time"] = 0
+    result = {"ok": 1, "iccid": iccid, "iccid_masked": mask_iccid(iccid), "profile": cur,
+              "profile_saved": True, "msg": "SIM 卡片档案已保存"}
+    if not requested:
+        return result
+    pending = set(previous.get("traffic_pending") or [])
+    old = _card_traffic_settings(previous)
+    changes = {k: v for k, v in _card_traffic_settings(cur).items()
+               if k in requested and (v != old[k] or k in pending)}
+    if not changes:
+        return result
+    try:
+        failed = _sync_card_traffic_changes(iccid, slot_hint, cur, changes)
+    except (OSError, subprocess.SubprocessError) as exc:
+        failed = {k.lower(): str(exc) for k in changes}
+    # 档案已落盘，保留失败项供显式重试，不重放已成功的参数。
+    retry = (pending - requested) | {k for k in changes if k.lower() in failed}
+    if retry != pending:
+        try:
+            with SIM_CARDS_DB_LOCK:
+                db = load_sim_cards_db()
+                card = db["cards"][iccid]
+                if retry:
+                    card["traffic_pending"] = sorted(retry)
+                else:
+                    card.pop("traffic_pending", None)
+                save_sim_cards_db(db)
+                result["profile"] = card
+        except (KeyError, OSError) as exc:
+            failed["traffic_pending"] = str(exc)
+    if failed:
+        msg = "SIM 卡片档案已保存，流量策略同步失败：" + "、".join(failed)
+        result.update(ok=0, partial=True, traffic_failed=failed, error=msg, msg=msg)
     else:
-        arc_dir = os.path.join(get_traffic_store_dir(), "by-iccid", iccid)
-        os.makedirs(arc_dir, exist_ok=True)
-        dev_guess = "sipa_eth8" if str(slot_hint) == "2" else "sipa_eth0"
-        _atomic_write_text(os.path.join(arc_dir, "conf"), _build_traffic_conf_from_card_profile(cur, dev_guess), mode=0o644)
-
-    return {"ok": 1, "iccid": iccid, "iccid_masked": mask_iccid(iccid), "profile": cur, "msg": "SIM 卡片档案与独立流量策略已保存"}
+        result["msg"] = "SIM 卡片档案与独立流量策略已保存"
+    return result
 
 def _read_slot_apn_conf(slot_idx):
     p = "/etc/mu300/mobile-data-sim2.conf" if int(slot_idx) == 1 else "/etc/mu300/mobile-data.conf"
@@ -1278,8 +1375,8 @@ def _invalidate_cellular_caches():
     CELLULAR_CACHE["time"] = 0
     CELLULAR_CACHE["static_time"] = 0
     CELLULAR_IP_CACHE["time"] = 0
-    PUBLIC_IP_CACHE["time"] = 0
-    PUBLIC_IP_CACHE["ip"] = ""
+    with PUBLIC_IP_LOCK:
+        PUBLIC_IP_CACHE.clear()
     TRAFFIC_API_CACHE["time"] = 0
     if "OVERVIEW_API_CACHE" in globals() and isinstance(globals()["OVERVIEW_API_CACHE"], dict):
         globals()["OVERVIEW_API_CACHE"]["time"] = 0
@@ -1939,7 +2036,8 @@ def get_cellular_health():
 
 def fast_cellular_redial():
     """秒级快速重拨刷新运营商公网 IPv4 / IPv6（配合 fast-redial.conf 跳过 15s 冷启动等待）"""
-    old_info = get_cellular_ip_info()
+    global PUBLIC_IP_CACHE
+    old_info = get_cellular_ip_info(refresh_public=False)
     if os.path.exists("/run/mu300/wan-user-down"):
         try:
             os.remove("/run/mu300/wan-user-down")
@@ -1948,12 +2046,17 @@ def fast_cellular_redial():
     t0 = time.time()
     proc = subprocess.run(["systemctl", "restart", "mu300-mobile-data.service"], capture_output=True, text=True, timeout=45)
     _invalidate_cellular_caches()
-    new_info = get_cellular_ip_info()
-    pub_v4 = fetch_public_ipv4()
-    if pub_v4:
-        PUBLIC_IP_CACHE["ip"] = pub_v4
-        PUBLIC_IP_CACHE["time"] = time.time()
-        new_info["public_ipv4"] = pub_v4
+    new_info = get_cellular_ip_info(refresh_public=False)
+    # 用户主动换 IP 时愿意等待：同步探测一次新公网 IPv4，结果写回缓存，避免提示里只显示内网地址
+    if proc.returncode == 0:
+        try:
+            fresh_pub = fetch_public_ipv4()
+        except Exception:
+            fresh_pub = ""
+        if fresh_pub:
+            with PUBLIC_IP_LOCK:
+                PUBLIC_IP_CACHE = {"slot": get_active_sim_slot_idx(), "ip": fresh_pub, "time": time.time()}
+            new_info["public_ipv4"] = fresh_pub
     elapsed = round(time.time() - t0, 1)
     if proc.returncode != 0:
         return {"ok": 0, "error": (proc.stderr or proc.stdout or "重拨失败").strip(), "elapsed_s": elapsed}
