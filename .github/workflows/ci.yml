@@ -19,7 +19,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Install PC CLI dependencies
-        run: python -m pip install -r requirements.txt
+      - name: Verify the offline Linux CLI wheel set
+        if: matrix.python-version == '3.12'
+        run: |
+          wheels=standalone/offline-deps/python/linux-x86_64-cp312
+          python -m pip install --no-index --require-hashes --find-links "$wheels" -r "$wheels/requirements.lock"
+          python -c "import paramiko"
       - name: Run offline syntax, JS, and runtime SHA256 checks
         run: python scripts/check.py
