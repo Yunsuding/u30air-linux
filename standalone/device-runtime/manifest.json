@@ -1675,8 +1675,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 6907,
-      "sha256": "3640fa47fb0e2080479abf5d4d66253f06e59190107d774b9ff2b8bcbb5e7e29"
+      "size": 7137,
+      "sha256": "15794fab9e8fdf4f115a6bae077d27cd9ef52d664230df4769443f663350881d"
     },
     {
       "device_path": "/opt/mu300/bin/hotspot-stop",
