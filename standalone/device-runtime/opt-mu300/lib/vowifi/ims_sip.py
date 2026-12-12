@@ -362,8 +362,10 @@ class ImsSipClient:
         self.call_id_reg = f"{secrets.token_hex(8)}@{self.local_ip}"
         self.from_tag = secrets.token_hex(6)
         self.cseq = 1
-        self.rp_mr = 1
-        self.tp_mr = 1
+        # 引用号从随机值起步：长短信拼接编号由 TP-MR 派生，每次重新注册都从 1 开始的话，
+        # 短时间内发给同一号码的两条长短信可能复用同一拼接编号，接收端会把分段拼错或当作重复丢弃。
+        self.rp_mr = secrets.randbelow(255) + 1  # 1..255，0 保留
+        self.tp_mr = secrets.randbelow(256)
 
         self._lock = threading.Lock()
         self._stop_evt = threading.Event()
