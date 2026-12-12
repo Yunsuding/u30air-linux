@@ -25,10 +25,15 @@ class InlineScriptExtractor(HTMLParser):
         super().__init__()
         self.inside = False
         self.parts = []
+        self.inline_events = []
 
     def handle_starttag(self, tag, attrs):
+        attr_map = dict(attrs)
         if tag == "script":
-            self.inside = not dict(attrs).get("src")
+            self.inside = not attr_map.get("src")
+        for k, _ in attrs:
+            if k and k.lower().startswith("on"):
+                self.inline_events.append(f"<{tag} {k}=...>")
 
     def handle_endtag(self, tag):
         if tag == "script":
@@ -39,12 +44,19 @@ class InlineScriptExtractor(HTMLParser):
             self.parts.append(data)
 
 
+_INLINE_HTML_EVENT_RE = re.compile(
+    r"<[a-zA-Z][^>`]*\bon(?:click|dblclick|change|input|keydown|keyup|keypress|submit|focus|blur|dragover|dragleave|drop)\s*=",
+    re.I,
+)
+
+
 def verify_python_syntax():
     py_targets = [
         *ROOT.glob("*.py"),
         *ROOT.glob("scripts/*.py"),
         *ROOT.glob("standalone/*.py"),
         ROOT / "u30air-webui" / "server.py",
+        *(ROOT / "u30air-webui" / "modules").glob("*.py"),
         ROOT / "u30air-webui" / "bin" / "mu300-mihomo",
         ROOT / "standalone" / "device-runtime" / "opt-mu300" / "bin" / "mu300-euicc",
         ROOT / "standalone" / "device-runtime" / "opt-mu300" / "bin" / "mu300-vowifi",
@@ -66,6 +78,13 @@ def verify_webui_inline_js():
     assert jsqr_js.exists() and jsqr_js.stat().st_size > 50000, "Missing offline jsqr.min.js"
     subprocess.run(["node", "--check", str(app_js)], check=True)
     subprocess.run(["node", "--check", str(jsqr_js)], check=True)
+    js_files_to_scan = [app_js]
+    for mod_js in sorted((ROOT / "u30air-webui" / "web" / "modules").glob("*.js")):
+        subprocess.run(["node", "--input-type=module", "--check"], input=mod_js.read_bytes(), check=True)
+        js_files_to_scan.append(mod_js)
+    for jf in js_files_to_scan:
+        m_ev = _INLINE_HTML_EVENT_RE.search(jf.read_text(encoding="utf-8"))
+        assert not m_ev, f"CSP violation: inline HTML event handler in {jf.relative_to(ROOT)}: {m_ev.group(0)}"
     index_html = ROOT / "u30air-webui" / "web" / "index.html"
     html_text = index_html.read_text(encoding="utf-8")
     exp_css = hashlib.sha256(app_css.read_bytes().replace(b"\r\n", b"\n")).hexdigest()[:8]
@@ -74,11 +93,8 @@ def verify_webui_inline_js():
     assert f"/app.js?v={exp_js}" in html_text, f"index.html ?v= hash mismatch for app.js (expected {exp_js})"
     parser = InlineScriptExtractor()
     parser.feed(html_text)
-    if parser.parts:
-        with tempfile.TemporaryDirectory(prefix="u30air-linux-js-") as temp:
-            js_file = Path(temp) / "inline.js"
-            js_file.write_text("\n".join(parser.parts), encoding="utf-8")
-            subprocess.run(["node", "--check", str(js_file)], check=True)
+    assert not parser.parts, "CSP violation: inline <script> block found in index.html"
+    assert not parser.inline_events, f"CSP violation: inline event attributes in index.html: {parser.inline_events[:5]}"
     print("[OK] WebUI modular JavaScript & precompiled CSS verified.")
 
 

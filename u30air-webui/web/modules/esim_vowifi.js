@@ -1,0 +1,1950 @@
+// U30 Air WebUI — eUICC Profile Manager (lpac + Offline jsQR) & Userspace VoWiFi / Unified Inbox Module
+// Lazy-loaded native ES module; zero inline event attributes; zero personal strings.
+
+let esimOverviewCache = null;
+let jsqrLoadPromise = null;
+
+function getSelectedEsimSlot() {
+  const sel = document.getElementById('esim-slot-select');
+  return sel ? Number(sel.value || 2) : 2;
+}
+
+async function jumpToEsimTab(slotNum = 2) {
+  const sel = document.getElementById('esim-slot-select');
+  if (sel) sel.value = String(slotNum || 2);
+  await switchTab('esim');
+}
+
+function onEsimSlotChange() {
+  loadEsimOverview(true);
+}
+
+function copyEsimEid() {
+  const eid = esimOverviewCache && esimOverviewCache.chip && esimOverviewCache.chip.eid;
+  if (!eid) return showToast('尚未读取到芯片 EID，请先点击刷新', false);
+  copyToClipboard(eid, '32位卡片 EID');
+}
+
+function ensureJsQrLoaded() {
+  if (typeof window.jsQR === 'function') return Promise.resolve(window.jsQR);
+  if (jsqrLoadPromise) return jsqrLoadPromise;
+  jsqrLoadPromise = new Promise((resolve, reject) => {
+    const sc = document.createElement('script');
+    sc.src = '/jsqr.min.js?v=140';
+    sc.async = true;
+    sc.onload = () => {
+      if (typeof window.jsQR === 'function') resolve(window.jsQR);
+      else reject(new Error('jsQR 初始化失败'));
+    };
+    sc.onerror = () => {
+      jsqrLoadPromise = null;
+      reject(new Error('加载本地 jsqr.min.js 失败'));
+    };
+    document.head.appendChild(sc);
+  });
+  return jsqrLoadPromise;
+}
+
+async function decodeQrFromFile(file) {
+  if (!file || !file.type.startsWith('image/')) {
+    return showToast('请选择或粘贴有效的二维码图片文件', false);
+  }
+  const stEl = document.getElementById('esim-qr-status');
+  if (stEl) {
+    stEl.innerText = '⏳ 正在浏览器本地识别二维码...';
+    stEl.className = 'text-[11px] text-cyan-300 font-mono';
+  }
+
+  try {
+    let decodedText = '';
+
+    // 1. 优先尝试浏览器原生硬件加速 BarcodeDetector (若支持)
+    if ('BarcodeDetector' in window && typeof createImageBitmap === 'function') {
+      try {
+        const detector = new BarcodeDetector({ formats: ['qr_code'] });
+        const bmp = await createImageBitmap(file);
+        const hits = await detector.detect(bmp);
+        if (bmp.close) bmp.close();
+        if (hits && hits.length && hits[0].rawValue) {
+          decodedText = String(hits[0].rawValue).trim();
+        }
+      } catch (e) {}
+    }
+
+    // 2. 离线本地兜底：懒加载 /jsqr.min.js 多尺度像素扫描 (兼容 Safari / Firefox / HTTP 环境与深色反色码)
+    if (!decodedText) {
+      const jsQR = await ensureJsQrLoaded();
+      const imgUrl = URL.createObjectURL(file);
+      try {
+        const img = await new Promise((res, rej) => {
+          const im = new Image();
+          im.onload = () => res(im);
+          im.onerror = () => rej(new Error('图片解码失败'));
+          im.src = imgUrl;
+        });
+        const scales = [1.0, 0.65, 0.4, 1.5];
+        const canvas = document.createElement('canvas');
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        for (const scale of scales) {
+          const w = Math.max(80, Math.min(1800, Math.round(img.naturalWidth * scale)));
+          const h = Math.max(80, Math.min(1800, Math.round(img.naturalHeight * scale)));
+          canvas.width = w;
+          canvas.height = h;
+          ctx.drawImage(img, 0, 0, w, h);
+          const imgData = ctx.getImageData(0, 0, w, h);
+          const hit = jsQR(imgData.data, w, h, { inversionAttempts: 'attemptBoth' });
+          if (hit && hit.data) {
+            decodedText = String(hit.data).trim();
+            break;
+          }
+        }
+      } finally {
+        URL.revokeObjectURL(imgUrl);
+      }
+    }
+
+    if (!decodedText) {
+      if (stEl) {
+        stEl.innerText = '⚠️ 未能从图片中识别出二维码，请裁剪放大二维码区域重试，或直接粘贴下方激活码文字';
+        stEl.className = 'text-[11px] text-amber-300';
+      }
+      return showToast('未在图片中识别到有效二维码，请裁剪二维码区域重试', false);
+    }
+
+    const lpaEl = document.getElementById('esim-lpa-input');
+    if (lpaEl) lpaEl.value = decodedText;
+    onEsimLpaInput(true);
+    if (stEl) {
+      stEl.innerText = `✅ 二维码识别成功！已自动解析填入 SM-DP+ 服务器与激活码`;
+      stEl.className = 'text-[11px] text-emerald-400 font-semibold';
+    }
+    showToast('二维码识别成功，核对备注后点击底部写入即可！');
+  } catch (err) {
+    if (stEl) {
+      stEl.innerText = '❌ 二维码识别异常: ' + (err.message || err);
+      stEl.className = 'text-[11px] text-rose-400';
+    }
+    showToast('二维码识别失败: ' + (err.message || err), false);
+  }
+}
+
+function onEsimQrFileSelect(ev) {
+  const f = ev.target && ev.target.files && ev.target.files[0];
+  if (f) decodeQrFromFile(f);
+  if (ev.target) ev.target.value = '';
+}
+
+function onEsimQrDragOver(ev) {
+  ev.preventDefault();
+  ev.currentTarget.classList.add('border-cyan-400', 'bg-cyan-950/30');
+}
+
+function onEsimQrDragLeave(ev) {
+  ev.preventDefault();
+  ev.currentTarget.classList.remove('border-cyan-400', 'bg-cyan-950/30');
+}
+
+function onEsimQrDrop(ev) {
+  ev.preventDefault();
+  ev.currentTarget.classList.remove('border-cyan-400', 'bg-cyan-950/30');
+  const f = ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0];
+  if (f) decodeQrFromFile(f);
+}
+
+// 支持在「eSIM 工作台」直接 Ctrl+V 粘贴剪贴板二维码截图（自动切到写卡页）
+document.addEventListener('paste', ev => {
+  const panel = document.getElementById('panel-esim');
+  if (!panel || panel.classList.contains('hidden')) return;
+  const items = ev.clipboardData && ev.clipboardData.items;
+  if (!items) return;
+  for (let i = 0; i < items.length; i++) {
+    if (items[i].type && items[i].type.startsWith('image/')) {
+      const blob = items[i].getAsFile();
+      if (blob) {
+        ev.preventDefault();
+        switchEsimSubtab('install');
+        decodeQrFromFile(blob);
+        return;
+      }
+    }
+  }
+});
+
+function onEsimLpaInput(fromQr = false) {
+  const raw = (document.getElementById('esim-lpa-input')?.value || '').trim();
+  if (!raw) return;
+  const body = raw.toUpperCase().startsWith('LPA:') ? raw.slice(4) : raw;
+  if (body.startsWith('1$')) {
+    const parts = body.split('$');
+    const smdp = (parts[1] || '').trim();
+    const mid = (parts[2] || '').trim();
+    const reqCc = (parts[4] || '').trim() === '1';
+    if (document.getElementById('esim-smdp-input')) document.getElementById('esim-smdp-input').value = smdp;
+    if (document.getElementById('esim-mid-input')) document.getElementById('esim-mid-input').value = mid;
+    if (reqCc && fromQr) {
+      showToast('提示：该二维码标记需要输入确认码 (Confirmation Code)，请留意邮件说明', false);
+      document.getElementById('esim-cc-input')?.focus();
+    }
+  }
+}
+
+function syncLpaFromParts() {
+  const smdp = (document.getElementById('esim-smdp-input')?.value || '').trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+  const mid = (document.getElementById('esim-mid-input')?.value || '').trim();
+  const lpaEl = document.getElementById('esim-lpa-input');
+  if (lpaEl) {
+    lpaEl.value = smdp ? `LPA:1$${smdp}$${mid}` : '';
+  }
+}
+
+function clearEsimForm() {
+  ['esim-lpa-input', 'esim-smdp-input', 'esim-mid-input', 'esim-nick-input', 'esim-cc-input'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.value = '';
+  });
+  const stEl = document.getElementById('esim-qr-status');
+  if (stEl) {
+    stEl.innerText = '100% 浏览器本地离线解码，二维码图片不会上传至任何第三方';
+    stEl.className = 'text-[11px] text-slate-400';
+  }
+}
+
+async function loadSimKeepalive(reRenderOverview = false) {
+  const res = await apiCall('vowifi.keepalive_list', {});
+  if (res && res.ok && Array.isArray(res.items)) {
+    const mp = {};
+    res.items.forEach(it => {
+      if (it && it.iccid_masked) mp[it.iccid_masked] = it;
+    });
+    vowifiKeepaliveMap = mp;
+    if (reRenderOverview && esimOverviewCache && esimOverviewCache.ok) {
+      renderEsimOverview(esimOverviewCache);
+    }
+  }
+}
+
+let keepaliveModalTarget = { iccid: '', title: '', iccidMasked: '', phone: '' };
+
+function openKeepaliveModal(iccid, title, iccidMasked, phone = '') {
+  const cur = vowifiKeepaliveMap[iccidMasked] || {};
+  const profList = (esimOverviewCache && Array.isArray(esimOverviewCache.profiles)) ? esimOverviewCache.profiles : [];
+  const tail = (iccidMasked || iccid || '').slice(-4);
+  const matchedProf = profList.find(p => (
+    (iccid && p.iccid === iccid)
+    || (iccidMasked && p.iccid_masked === iccidMasked)
+    || (tail && p.iccid_masked && p.iccid_masked.endsWith(tail))
+  ));
+  const resolvedPhone = String(phone || cur.phone || (matchedProf && matchedProf.phone) || '').trim();
+  keepaliveModalTarget = {
+    iccid: iccid || iccidMasked || '',
+    title: title || 'eSIM 号码',
+    iccidMasked: iccidMasked || iccid || '',
+    phone: resolvedPhone,
+  };
+  const today = new Date().toISOString().slice(0, 10);
+  const titleEl = document.getElementById('keepalive-modal-title');
+  const subEl = document.getElementById('keepalive-modal-subtitle');
+  const enEl = document.getElementById('keepalive-modal-enabled');
+  const daysEl = document.getElementById('keepalive-modal-days');
+  const lastEl = document.getElementById('keepalive-modal-last');
+  const noteEl = document.getElementById('keepalive-modal-note');
+  if (titleEl) titleEl.innerText = `📅 设置「${keepaliveModalTarget.title}」保号提醒`;
+  if (subEl) {
+    subEl.innerText = resolvedPhone
+      ? `📞 ${resolvedPhone} · ICCID …${tail || '--'}`
+      : `未录入号码 · ICCID: ${keepaliveModalTarget.iccidMasked || '--'}`;
+  }
+  if (enEl) enEl.checked = cur.enabled !== false;
+  if (daysEl) daysEl.value = String(cur.cycle_days || 180);
+  if (lastEl) lastEl.value = String(cur.last_activity || today).slice(0, 10);
+  if (noteEl) noteEl.value = String(cur.note || '');
+  const modal = document.getElementById('keepalive-modal');
+  if (modal) modal.classList.remove('hidden');
+}
+
+function closeKeepaliveModal() {
+  const modal = document.getElementById('keepalive-modal');
+  if (modal) modal.classList.add('hidden');
+}
+
+function setKeepaliveQuickDays(days) {
+  const daysEl = document.getElementById('keepalive-modal-days');
+  if (daysEl) daysEl.value = String(days);
+}
+
+async function saveKeepaliveModal() {
+  const cycle = parseInt(document.getElementById('keepalive-modal-days')?.value || '180', 10);
+  if (!Number.isFinite(cycle) || cycle < 7 || cycle > 730) {
+    showToast('保号周期需在 7~730 天之间', false);
+    return;
+  }
+  const actRaw = (document.getElementById('keepalive-modal-last')?.value || '').trim();
+  const enabled = !!document.getElementById('keepalive-modal-enabled')?.checked;
+  const note = (document.getElementById('keepalive-modal-note')?.value || '').trim();
+  const res = await apiCall('vowifi.keepalive_set', {
+    iccid: keepaliveModalTarget.iccid || keepaliveModalTarget.iccidMasked,
+    label: keepaliveModalTarget.title,
+    cycle_days: cycle,
+    last_activity: actRaw,
+    note,
+    enabled,
+  });
+  if (res && res.ok) {
+    closeKeepaliveModal();
+    showToast(res.msg || '保号提醒已保存');
+    await loadSimKeepalive(true);
+  } else {
+    showToast((res && res.error) || '保存保号提醒失败', false);
+  }
+}
+
+async function promptSimKeepalive(iccid, title, iccidMasked) {
+  openKeepaliveModal(iccid, title, iccidMasked);
+}
+
+async function saveEsimDefaultSmdp() {
+  const slot = getSelectedEsimSlot();
+  const inp = document.getElementById('esim-default-smdp-input');
+  const smdp = (inp ? inp.value : '').trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+  if (!smdp) {
+    showToast('请输入有效的默认 SM-DP+ 服务器域名', false);
+    return;
+  }
+  showToast(`正在更新 SIM ${slot} 芯片默认 SM-DP+ 地址...`);
+  const res = await apiCall('euicc.set_smdp', { slot, smdp });
+  if (res && res.ok) {
+    showToast(res.msg || `已保存默认 SM-DP+: ${res.default_smdp || smdp}`);
+    loadEsimOverview(true);
+  } else {
+    showToast((res && res.error) || '修改默认 SM-DP+ 失败', false);
+  }
+}
+
+async function touchSimKeepalive(iccidMasked, title) {
+  const res = await apiCall('vowifi.keepalive_touch', { iccid: iccidMasked, note: 'webui_manual_touch' });
+  if (res && res.ok) {
+    showToast(`已为「${title}」打卡刷新今日保号周期`);
+    await loadSimKeepalive(true);
+  } else {
+    showToast((res && res.error) || '打卡失败', false);
+  }
+}
+
+async function resetStandbyEsimSlot() {
+  const slot = getSelectedEsimSlot();
+  if (!confirm(`确认软复位待机卡槽 SIM ${slot}（AT+CFUN=0 -> AT+SFUN=2）？仅用于唤醒偶发无响应的副卡，不会影响主卡上网。`)) return;
+  return withBusy('btn-esim-sim-reset', async () => {
+    showToast(`正在复位 SIM ${slot} 待机卡槽...`);
+    const res = await apiCall('euicc.sim_reset', { slot });
+    if (res && res.ok) {
+      showToast(res.msg || `SIM ${slot} 复位完成`);
+      if (res.overview && res.overview.ok) {
+        esimOverviewCache = res.overview;
+        renderEsimOverview(res.overview);
+      } else {
+        loadEsimOverview(true);
+      }
+    } else {
+      showToast((res && res.error) || '复位失败', false);
+    }
+  }, '⏳ 复位中...', 'euicc.sim_reset');
+}
+
+async function loadEsimOverview(force = false) {
+  const slot = getSelectedEsimSlot();
+  const btn = document.getElementById('btn-esim-refresh');
+  if (btn && force) { btn.disabled = true; btn.innerText = '⏳ 读取芯片中...'; }
+  try {
+    loadSimKeepalive(true);
+    if (!Object.keys(vowifiPoliciesCache).length || force) {
+      apiCall('vowifi.status', {}).then(vs => {
+        if (vs && vs.ok && vs.config && vs.config.card_policies) {
+          vowifiPoliciesCache = vs.config.card_policies;
+          if (esimOverviewCache && esimOverviewCache.ok) renderEsimOverview(esimOverviewCache);
+        }
+      }).catch(() => {});
+    }
+    const res = await apiCall('euicc.overview', { slot, force: !!force });
+    if (res && res.ok) {
+      esimOverviewCache = res;
+      renderEsimOverview(res);
+      if (force) showToast(`SIM ${slot} eUICC 芯片与号码列表已刷新`);
+    } else {
+      esimOverviewCache = null;
+      renderEsimErrorState(slot, (res && res.error) || '当前卡槽未检测到 eUICC 白卡芯片');
+      if (force) showToast((res && res.error) || '未检测到 eUICC 芯片', false);
+    }
+  } finally {
+    if (btn) { btn.disabled = false; btn.innerText = '🔄 刷新'; }
+  }
+}
+
+function renderEsimErrorState(slot, errMsg) {
+  const badge = document.getElementById('esim-chip-badge');
+  if (badge) {
+    badge.innerText = `SIM ${slot} 未检出 eUICC`;
+    badge.className = 'px-2.5 py-0.5 rounded-full text-[11px] font-mono bg-rose-500/15 text-rose-300 border border-rose-500/30';
+  }
+  const eidEl = document.getElementById('esim-eid-text');
+  if (eidEl) eidEl.innerText = '未检测到 ISD-R 容器';
+  const listEl = document.getElementById('esim-profiles-list');
+  if (listEl) {
+    listEl.innerHTML = `
+      <div class="p-6 rounded-2xl bg-rose-950/20 border border-rose-500/30 text-center space-y-2">
+        <div class="text-rose-300 font-bold text-sm">⚠️ SIM ${slot} 当前不可管理 eSIM</div>
+        <div class="text-slate-400 text-xs font-mono">${escapeHtml(errMsg)}</div>
+        <div class="text-[11px] text-slate-500">请确认已在上方下拉框选择插有小白卡 / 9eSIM / ESTK 的卡槽（默认为改装后的 SIM 2）。</div>
+      </div>
+    `;
+  }
+}
+
+function renderEsimOverview(res) {
+  if (res && res.ok) esimOverviewCache = res;
+  const chip = res.chip || {};
+  const cap = chip.capacity || {};
+  const profiles = Array.isArray(res.profiles) ? res.profiles : [];
+  const notifs = Array.isArray(res.notifications) ? res.notifications : [];
+
+  const badge = document.getElementById('esim-chip-badge');
+  if (badge) {
+    badge.innerText = `✅ SIM ${res.slot} 就绪 · ${cap.tier_label || 'eUICC 白卡'}`;
+    badge.className = 'px-2.5 py-0.5 rounded-full text-[11px] font-mono bg-emerald-500/15 text-emerald-300 border border-emerald-500/30';
+  }
+
+  const navCnt = document.getElementById('nav-esim-count');
+  if (navCnt) {
+    navCnt.innerText = String(profiles.length);
+    navCnt.classList.remove('hidden');
+  }
+
+  if (document.getElementById('esim-eid-text')) {
+    document.getElementById('esim-eid-text').innerText = chip.eid || '--';
+  }
+  if (document.getElementById('esim-cert-sub')) {
+    document.getElementById('esim-cert-sub').innerText = `GSMA 根证书: ${chip.ci_count || 1} 组 · 主网流量卡: SIM ${res.active_data_slot || 1}`;
+  }
+  if (document.getElementById('esim-free-kb')) {
+    document.getElementById('esim-free-kb').innerText = `${cap.free_kb != null ? cap.free_kb : '--'} KB 剩余`;
+  }
+  const bar = document.getElementById('esim-cap-bar');
+  if (bar) {
+    const freePct = cap.total_kb_est > 0 ? Math.max(3, Math.min(100, 100 - Number(cap.used_pct_est || 0))) : 100;
+    bar.style.width = `${freePct}%`;
+  }
+  if (document.getElementById('esim-tier-hint')) {
+    document.getElementById('esim-tier-hint').innerText = `${cap.tier_label || ''} · 约可再写 ${cap.est_profiles_remaining || 0} 个号码`;
+  }
+  if (document.getElementById('esim-prof-count')) {
+    document.getElementById('esim-prof-count').innerText = String(profiles.length);
+  }
+  if (document.getElementById('esim-tab-prof-count')) {
+    document.getElementById('esim-tab-prof-count').innerText = String(profiles.length);
+  }
+  const enabledProf = profiles.find(p => p.enabled);
+  const activeProfName = enabledProf
+    ? (enabledProf.nickname || enabledProf.provider || enabledProf.iccid_masked)
+    : (profiles.length ? '全部停用' : '空白白卡');
+  if (document.getElementById('esim-active-prof-hint')) {
+    document.getElementById('esim-active-prof-hint').innerText = enabledProf
+      ? `当前启用: ${activeProfName}`
+      : (profiles.length ? '当前全部处于停用状态' : '全新空卡 (出厂占位态)');
+  }
+  const heroCardEl = document.getElementById('esim-hero-active-card');
+  if (heroCardEl) {
+    heroCardEl.innerText = enabledProf
+      ? `${(enabledProf.region && enabledProf.region.flag) || '💳'} ${activeProfName}`
+      : `SIM ${res.slot}: ${activeProfName}`;
+  }
+  const heroMsisdnBtn = document.getElementById('esim-hero-msisdn');
+  if (heroMsisdnBtn) {
+    const fallbackNum = enabledProf && enabledProf.phone ? String(enabledProf.phone).trim() : '';
+    const vowifiNum = (vowifiLastStatusObj && vowifiLastStatusObj.msisdn) ? String(vowifiLastStatusObj.msisdn).trim() : '';
+    const showNum = vowifiNum || fallbackNum;
+    if (showNum) {
+      heroMsisdnBtn.textContent = `📞 ${showNum}`;
+      heroMsisdnBtn.classList.remove('hidden');
+    } else {
+      heroMsisdnBtn.classList.add('hidden');
+    }
+  }
+  const defSmdpEl = document.getElementById('esim-default-smdp-input');
+  if (defSmdpEl && document.activeElement !== defSmdpEl) {
+    defSmdpEl.value = chip.default_smdp || '';
+  }
+  if (document.getElementById('esim-sas-text')) {
+    document.getElementById('esim-sas-text').innerText = chip.sas_accreditation || 'Standard eUICC';
+  }
+  if (document.getElementById('esim-svn-text')) {
+    document.getElementById('esim-svn-text').innerText = `SGP.22 v${chip.svn || '2.2'} · FW v${chip.firmware_ver || '--'}`;
+  }
+
+  // 渲染下载状态条
+  if (res.download) {
+    renderEsimDownloadBanner(res.download);
+    if (res.download.running) startEsimDownloadPolling();
+  }
+
+  // 渲染号码列表
+  const listEl = document.getElementById('esim-profiles-list');
+  if (listEl) {
+    if (!profiles.length) {
+      listEl.innerHTML = `
+        <div class="xl:col-span-2 p-6 rounded-2xl bg-slate-900/55 border border-slate-800/80 text-center space-y-3">
+          <div class="text-2xl">✨</div>
+          <div class="text-white font-bold text-sm">这是一张全新的空白大容量白卡 (${escapeHtml(cap.free_kb || '--')} KB 可用)</div>
+          <div class="text-slate-400 text-xs max-w-md mx-auto leading-relaxed">
+            可直接按 <kbd class="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 font-mono text-[10px]">Ctrl+V</kbd> 粘贴运营商 eSIM 二维码截图，或切换到「写卡与回执」上传二维码并免读卡器写入 SIM ${Number(res.slot) || 2}。
+          </div>
+          <button type="button" data-action="switchEsimSubtab" ${dataArgs('install')} class="px-4 py-2 rounded-xl bg-gradient-to-r from-purple-600 to-cyan-500 hover:from-purple-500 hover:to-cyan-400 text-white font-bold text-xs transition">
+            + 立即写入首个 eSIM 号码 →
+          </button>
+        </div>
+      `;
+    } else {
+      listEl.innerHTML = profiles.map(p => {
+        const isEn = !!p.enabled;
+        const reg = p.region || { flag: '🌍', name: '海外' };
+        const title = p.nickname || p.provider || p.profile_name || 'eSIM Profile';
+        const subTitle = p.nickname ? `${p.provider || ''} · ${p.profile_name || ''}` : (p.profile_name || '');
+        const borderCls = isEn
+          ? 'border-emerald-500/50 bg-gradient-to-br from-slate-900/95 to-emerald-950/20 shadow-md shadow-emerald-950/20'
+          : 'border-slate-800 bg-slate-900/70 hover:border-slate-700';
+        const stateBadge = isEn
+          ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500 text-black">🟢 已启用</span>'
+          : '<span class="px-2 py-0.5 rounded-full text-[10px] font-medium bg-slate-800 text-slate-400 border border-slate-700">⚪ 已停用</span>';
+        const pol = vowifiPoliciesCache[p.iccid_masked] || null;
+        const polBadge = pol
+          ? `<button type="button" data-action="switchEsimSubtab" ${dataArgs('vowifi')} class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-purple-500/15 hover:bg-purple-500/25 text-purple-300 border border-purple-500/30 transition" title="查看或调整 VoWiFi 策略">📶 ${escapeHtml(pol.preset || 'VoWiFi')}</button>`
+          : '';
+        const ka = vowifiKeepaliveMap[p.iccid_masked] || null;
+        let kaBadge = '';
+        if (ka && ka.enabled) {
+          const kaCls = ka.days_left <= 3
+            ? 'bg-rose-500/15 text-rose-300 border-rose-500/35'
+            : (ka.days_left <= 15 ? 'bg-amber-500/15 text-amber-300 border-amber-500/35' : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30');
+          const kaTxt = ka.days_left <= 0 ? `保号已到期 ${Math.abs(ka.days_left)}天` : `保号剩 ${ka.days_left}天`;
+          kaBadge = `<button type="button" data-action="openKeepaliveModal" ${dataArgs(p.iccid, title, p.iccid_masked, p.phone || '')} class="px-1.5 py-0.5 rounded text-[10px] font-mono border ${kaCls}" title="到期日: ${escapeHtml(ka.due_date || '')}（点击修改）">📅 ${escapeHtml(kaTxt)}</button>`;
+        }
+        const phoneStr = String(p.phone || '').trim();
+        const phoneBadge = phoneStr
+          ? `<button data-action="copyToClipboard" ${dataArgs(phoneStr, 'eSIM 号码')} class="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/35 font-mono text-xs font-semibold transition" title="点击复制本机号码">📞 ${escapeHtml(phoneStr)} 📋</button>`
+          : `<button data-action="promptEsimPhone" ${dataArgs(p.iccid, '', title)} class="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-400 hover:text-cyan-300 border border-slate-700/80 text-[11px] transition" title="手动补录或修正此卡本机号码">📞 未录入号码（点击补录）</button>`;
+        const iccidTail = escapeHtml((p.iccid_masked || p.iccid || '').slice(-4) || '--');
+
+        return `
+          <div class="p-4 rounded-2xl border ${borderCls} flex flex-col justify-between gap-3 transition">
+            <div class="space-y-1.5">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="text-base">${escapeHtml(reg.flag || '🌍')}</span>
+                <span class="font-bold text-white text-sm">${escapeHtml(title)}</span>
+                ${stateBadge}
+                <span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-slate-800/90 text-cyan-300 border border-slate-700">${escapeHtml(reg.name || '')}</span>
+                ${polBadge}
+                ${kaBadge}
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                ${phoneBadge}
+              </div>
+              <div class="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-400">
+                ${subTitle ? `<span>${escapeHtml(subTitle)}</span>` : ''}
+                <button data-action="copyToClipboard" ${dataArgs(p.iccid, 'eSIM ICCID')} class="font-mono text-slate-500 hover:text-cyan-300 underline decoration-dotted" title="点击复制完整 ICCID: ${escapeHtml(p.iccid_masked || '')}">
+                  ICCID …${iccidTail} 📋
+                </button>
+              </div>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-1.5 pt-2.5 border-t border-slate-800/70">
+              ${isEn ? `
+                ${res.slot !== res.active_data_slot ? `
+                  <button data-action="openFlashSwitchModal" ${dataArgs(res.slot)} class="px-2.5 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 font-bold transition" title="临时切往此卡收海外短信验证码，收到自动切回卡 1">
+                    ⏱️ 闪切收码
+                  </button>
+                ` : ''}
+                <button data-action="toggleEsimProfile" ${dataArgs(p.iccid, p.isdp_aid || '', 'disable')} class="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition">
+                  停用
+                </button>
+              ` : `
+                <button data-action="toggleEsimProfile" ${dataArgs(p.iccid, p.isdp_aid || '', 'enable')} class="px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-bold transition">
+                  🟢 启用此号
+                </button>
+              `}
+              <button data-action="openCardInbox" ${dataArgs(p.iccid_masked || title)} class="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 transition" title="查看该卡的融合短信会话">
+                💬 看短信
+              </button>
+              <button data-action="openKeepaliveModal" ${dataArgs(p.iccid, title, p.iccid_masked, p.phone || '')} class="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700 transition">
+                📅 保号
+              </button>
+              ${ka ? `
+                <button data-action="touchSimKeepalive" ${dataArgs(p.iccid_masked, title)} class="px-2 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 transition" title="记录今日已完成保号活跃">
+                  ✓ 打卡
+                </button>
+              ` : ''}
+              <button data-action="promptEsimPhone" ${dataArgs(p.iccid, p.phone || '', title)} class="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700 transition" title="手动录入或清除本机号码">
+                📞 号码
+              </button>
+              <button data-action="promptEsimNickname" ${dataArgs(p.iccid, p.nickname || '')} class="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 transition">
+                ✏️ 备注
+              </button>
+              <button data-action="confirmDeleteEsimProfile" ${dataArgs(p.iccid, p.isdp_aid || '', title, isEn)} class="px-2.5 py-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/30 transition">
+                🗑️ 删除
+              </button>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+  }
+
+  const tabNotifBadge = document.getElementById('esim-tab-notif-badge');
+  if (tabNotifBadge) {
+    tabNotifBadge.classList.toggle('hidden', notifs.length <= 0);
+    tabNotifBadge.innerText = String(notifs.length);
+  }
+
+  // 渲染通知队列
+  const nBadge = document.getElementById('esim-notif-badge');
+  if (nBadge) {
+    nBadge.innerText = `${notifs.length} 条待处理`;
+    nBadge.className = notifs.length > 0
+      ? 'px-2 py-0.5 rounded-full text-[10px] font-mono bg-amber-500/20 text-amber-300 border border-amber-500/40 font-bold'
+      : 'px-2 py-0.5 rounded-full text-[10px] font-mono bg-slate-800 text-slate-400 border border-slate-700';
+  }
+  const nList = document.getElementById('esim-notifs-list');
+  if (nList) {
+    if (!notifs.length) {
+      nList.innerHTML = '<div class="text-slate-500 text-center py-2">当前芯片无积压通知回执</div>';
+    } else {
+      nList.innerHTML = notifs.map(n => {
+        const seqNum = Number.isInteger(Number(n.seq)) ? Number(n.seq) : 0;
+        const tail = String(n.iccid_masked || '').slice(-4);
+        const mp = profiles.find(px => px.iccid_masked === n.iccid_masked || (tail && px.iccid_masked && px.iccid_masked.endsWith(tail)));
+        const nLabel = n.card_label || (mp && (mp.nickname || mp.provider)) || '';
+        const nPhone = n.phone || (mp && mp.phone) || '';
+        const idTag = [nLabel, nPhone].filter(Boolean).join(' · ');
+        return `
+        <div class="p-2.5 rounded-xl bg-slate-900/80 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div class="font-mono text-[11px]">
+            <span class="px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-300 border border-purple-500/30 mr-1.5">#${seqNum} ${escapeHtml(n.operation)}</span>
+            ${idTag ? `<span class="text-emerald-300 font-semibold mr-1.5">${escapeHtml(idTag)}</span>` : ''}
+            <span class="text-slate-500">ICCID …${escapeHtml(tail || n.iccid_masked || '')}</span>
+            <span class="text-slate-500 ml-1">→ ${escapeHtml(n.address || '')}</span>
+          </div>
+          <div class="flex items-center gap-1.5 self-end sm:self-auto">
+            <button type="button" data-action="processEsimNotifications" ${dataArgs(seqNum)} class="px-2 py-1 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 text-cyan-300 border border-cyan-500/30 text-[11px]">上报</button>
+            <button type="button" data-action="removeEsimNotifications" ${dataArgs(seqNum)} class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-rose-950 text-slate-400 hover:text-rose-300 border border-slate-700 text-[11px]">移除</button>
+          </div>
+        </div>
+      `;
+      }).join('');
+    }
+  }
+}
+
+function renderEsimDownloadBanner(dl) {
+  const banner = document.getElementById('esim-dl-banner');
+  if (!banner || !dl) return;
+  const recentDone = !dl.running && dl.finished_at && (Date.now() / 1000 - dl.finished_at < 25);
+  if (!dl.running && !recentDone) {
+    banner.classList.add('hidden');
+    return;
+  }
+  banner.classList.remove('hidden');
+  const dot = document.getElementById('esim-dl-dot');
+  const titleEl = document.getElementById('esim-dl-title');
+  const msgEl = document.getElementById('esim-dl-msg');
+  const apduEl = document.getElementById('esim-dl-apdu');
+  const elapEl = document.getElementById('esim-dl-elapsed');
+  const logsEl = document.getElementById('esim-dl-logs');
+
+  if (dl.running) {
+    banner.className = 'p-4 rounded-2xl bg-purple-950/40 border border-purple-500/40 space-y-2.5 text-xs';
+    if (dot) dot.className = 'w-2.5 h-2.5 rounded-full bg-purple-400 animate-ping shrink-0';
+    if (titleEl) titleEl.innerText = `⚡ 正在向 SIM ${dl.slot || 2} 下载写入 eSIM (${dl.smdp || ''})...`;
+  } else if (dl.ok) {
+    banner.className = 'p-4 rounded-2xl bg-emerald-950/35 border border-emerald-500/40 space-y-2.5 text-xs';
+    if (dot) dot.className = 'w-2.5 h-2.5 rounded-full bg-emerald-400 shrink-0';
+    if (titleEl) titleEl.innerText = '✅ eSIM 下载写入完成！';
+  } else {
+    banner.className = 'p-4 rounded-2xl bg-rose-950/35 border border-rose-500/40 space-y-2.5 text-xs';
+    if (dot) dot.className = 'w-2.5 h-2.5 rounded-full bg-rose-400 shrink-0';
+    if (titleEl) titleEl.innerText = '❌ eSIM 下载写入未成功';
+  }
+  if (msgEl) msgEl.innerText = dl.msg || dl.error || '';
+  if (apduEl) apduEl.innerText = `${dl.apdu_count || 0} 帧 APDU`;
+  if (elapEl) elapEl.innerText = `${dl.elapsed_s || 0}s`;
+  if (logsEl && Array.isArray(dl.logs)) {
+    logsEl.innerHTML = dl.logs.map(l => `<div>${escapeHtml(l)}</div>`).join('');
+    logsEl.scrollTop = logsEl.scrollHeight;
+  }
+}
+
+function _releaseEsimDownloadBtn() {
+  const btn = document.getElementById('btn-esim-download');
+  if (btn) {
+    delete btn.dataset.keepBusy;
+    btn.disabled = false;
+    btn.classList.remove('opacity-60', 'cursor-not-allowed');
+    btn.innerText = '⚡ 免读卡器立即下载并写入白卡';
+  }
+}
+
+function startEsimDownloadPolling() {
+  const btn = document.getElementById('btn-esim-download');
+  if (btn) {
+    btn.dataset.keepBusy = '1';
+    btn.disabled = true;
+    btn.innerText = '⏳ 正在向芯片分片写卡中，请勿拔卡...';
+  }
+  startManagedPoll('euicc_download', async () => {
+    const res = await apiCall('euicc.download_status');
+    if (!res || !res.ok || !res.download) return { error: true };
+    const dl = res.download;
+    renderEsimDownloadBanner(dl);
+    if (!dl.running) {
+      _releaseEsimDownloadBtn();
+      if (dl.ok) {
+        showToast(dl.msg || 'eSIM 写入成功！');
+        clearEsimForm();
+      } else {
+        showToast('写卡失败: ' + (dl.error || dl.msg || ''), false);
+      }
+      loadEsimOverview(true);
+      if (typeof window.loadSimOverview === 'function') window.loadSimOverview(false);
+      return { stop: true };
+    }
+    return { stop: false };
+  }, 1500, {
+    maxErrors: 15,
+    errorToast: 'eSIM 写卡进度轮询连续失败，请点击刷新检查卡片写入结果',
+    onMaxErrors: _releaseEsimDownloadBtn
+  });
+}
+
+async function submitEsimDownload() {
+  const slot = getSelectedEsimSlot();
+  const activation_code = (document.getElementById('esim-lpa-input')?.value || '').trim();
+  const smdp = (document.getElementById('esim-smdp-input')?.value || '').trim();
+  const matching_id = (document.getElementById('esim-mid-input')?.value || '').trim();
+  const nickname = (document.getElementById('esim-nick-input')?.value || '').trim();
+  const confirmation_code = (document.getElementById('esim-cc-input')?.value || '').trim();
+  const auto_enable = !!document.getElementById('esim-auto-enable')?.checked;
+  const auto_notify = !!document.getElementById('esim-auto-notify')?.checked;
+  const attach_imei = !!document.getElementById('esim-attach-imei')?.checked;
+
+  if (!activation_code && !smdp) {
+    return showToast('请先上传/粘贴 eSIM 二维码图片，或输入 LPA 激活码 / SM-DP+ 地址', false);
+  }
+  return withBusy('btn-esim-download', async () => {
+    showToast(`正在校验激活码并启动 SIM ${slot} 在线写卡任务...`);
+    const res = await apiCall('euicc.download', {
+      slot,
+      activation_code,
+      smdp,
+      matching_id,
+      confirmation_code,
+      nickname,
+      auto_enable,
+      auto_notify,
+      attach_imei
+    }, { timeout: 130000 });
+    if (res && res.ok) {
+      if (res.download) renderEsimDownloadBanner(res.download);
+      startEsimDownloadPolling();
+    } else {
+      _releaseEsimDownloadBtn();
+      showToast((res && res.error) || '启动写卡失败', false);
+    }
+  }, '⏳ 启动写卡...', 'euicc.download');
+}
+
+async function toggleEsimProfile(iccid, isdp_aid, action) {
+  return withBusy(null, async () => {
+    const slot = getSelectedEsimSlot();
+    const auto_notify = document.getElementById('esim-auto-notify') ? document.getElementById('esim-auto-notify').checked : true;
+    showToast(action === 'enable' ? '正在切换启用该 eSIM 号码（主卡不断流）...' : '正在停用该 eSIM 号码...');
+    const res = await apiCall(action === 'enable' ? 'euicc.enable' : 'euicc.disable', {
+      slot,
+      iccid,
+      isdp_aid,
+      auto_notify
+    }, { timeout: 90000 });
+    if (res && res.ok) {
+      const baseMsg = res.msg || '号码状态切换成功';
+      showToast(res.vowifi_auto_started ? `${baseMsg}（已按卡策略自动拉起 VoWiFi）` : baseMsg);
+      if (res.vowifi_auto_started) loadVowifiStatus(false, true);
+      if (res.overview && res.overview.ok) {
+        esimOverviewCache = res.overview;
+        renderEsimOverview(res.overview);
+      } else {
+        loadEsimOverview(true);
+      }
+      if (typeof window.loadSimOverview === 'function') window.loadSimOverview(false);
+    } else {
+      showToast('操作失败: ' + ((res && res.error) || ''), false);
+    }
+  }, action === 'enable' ? '启用中...' : '停用中...', 'euicc.toggle');
+}
+
+async function promptEsimNickname(iccid, curNick) {
+  const slot = getSelectedEsimSlot();
+  const next = prompt('请输入该 eSIM 号码的备注名称（支持中文与国旗 Emoji，留空则清除备注）：', curNick || '');
+  if (next === null) return;
+  showToast('正在保存号码备注...');
+  const res = await apiCall('euicc.nickname', { slot, iccid, nickname: next.trim() });
+  if (res && res.ok) {
+    showToast(res.msg || '备注已保存');
+    if (res.overview && res.overview.ok) {
+      esimOverviewCache = res.overview;
+      renderEsimOverview(res.overview);
+    } else {
+      loadEsimOverview(true);
+    }
+    if (typeof window.loadSimOverview === 'function') window.loadSimOverview(false);
+  } else {
+    showToast('保存备注失败: ' + ((res && res.error) || ''), false);
+  }
+}
+
+async function promptEsimPhone(iccid, curPhone, title) {
+  const next = prompt(
+    `为「${title || 'eSIM'}」录入/修改本机号码（留空则清除手动号码，恢复自动同步 VoWiFi 号码）：`,
+    curPhone || '',
+  );
+  if (next === null) return;
+  showToast('正在保存本机号码...');
+  const res = await apiCall('euicc.set_phone', { iccid, phone: next.trim() });
+  if (res && res.ok) {
+    showToast(res.msg || '号码已保存');
+    if (res.overview && res.overview.ok) {
+      esimOverviewCache = res.overview;
+      renderEsimOverview(res.overview);
+    } else {
+      loadEsimOverview(true);
+    }
+    if (typeof window.loadSimOverview === 'function') window.loadSimOverview(false);
+    loadVowifiMessages(false);
+    if (typeof loadVowifiStatus === 'function') loadVowifiStatus(false);
+  } else {
+    showToast('保存号码失败: ' + ((res && res.error) || ''), false);
+  }
+}
+
+async function confirmDeleteEsimProfile(iccid, isdp_aid, title, isEnabled) {
+  const slot = getSelectedEsimSlot();
+  const warn = `⚠️ 危险操作确认：\n\n确定要从白卡芯片永久删除【${title}】(${iccid}) 吗？\n` +
+    (isEnabled ? '（该号码当前处于启用态，系统将先自动停用再删除）\n' : '') +
+    '注意：部分一次性海外二维码删除后需在运营商后台重新申请补发！';
+  if (!confirm(warn)) return;
+  return withBusy(null, async () => {
+    showToast('正在从芯片安全删除号码并向运营商同步释放回执...');
+    const res = await apiCall('euicc.delete', { slot, iccid, isdp_aid, auto_notify: true }, { timeout: 90000 });
+    if (res && res.ok) {
+      showToast(res.msg || '已永久删除该 eSIM 号码');
+      if (res.overview && res.overview.ok) {
+        esimOverviewCache = res.overview;
+        renderEsimOverview(res.overview);
+      } else {
+        loadEsimOverview(true);
+      }
+      if (typeof window.loadSimOverview === 'function') window.loadSimOverview(false);
+    } else {
+      showToast('删除失败: ' + ((res && res.error) || ''), false);
+    }
+  }, '删除中...', 'euicc.delete');
+}
+
+async function processEsimNotifications(seq = 'all') {
+  const slot = getSelectedEsimSlot();
+  showToast('正在向运营商服务器同步并清理通知回执...');
+  const res = await apiCall('euicc.notif_process', { slot, seq, remove_after: true });
+  if (res && res.ok) {
+    showToast(res.msg || '通知回执已处理完成');
+    loadEsimOverview(true);
+  } else {
+    showToast('上报失败: ' + ((res && res.error) || ''), false);
+  }
+}
+
+async function removeEsimNotifications(seq = 'all') {
+  const slot = getSelectedEsimSlot();
+  if (seq === 'all' && !confirm('确定直接清空芯片内所有未上报的通知记录吗？（仅移除本地记录，不会通知运营商）')) return;
+  const res = await apiCall('euicc.notif_remove', { slot, seq });
+  if (res && res.ok) {
+    showToast(res.msg || '通知记录已清空');
+    loadEsimOverview(true);
+  } else {
+    showToast('移除失败: ' + ((res && res.error) || ''), false);
+  }
+}
+
+let vowifiPresetsCache = [];
+let vowifiConfigLoaded = false;
+let vowifiCurrentSubtab = 'euicc';
+let vowifiPoliciesCache = {};
+let vowifiKeepaliveMap = {};
+let vowifiInboxView = 'threads';
+let vowifiActiveThreadId = '';
+let vowifiInboxData = null;
+let vowifiSearchTimer = null;
+let vowifiLastStatusObj = {};
+let vowifiLastConfigObj = {};
+window.vowifiLastConfigObj = vowifiLastConfigObj;
+
+const ESIM_SUBTABS = ['euicc', 'inbox', 'vowifi', 'forward', 'install'];
+
+function switchEsimSubtab(sub) {
+  vowifiCurrentSubtab = ESIM_SUBTABS.includes(sub) ? sub : 'euicc';
+  ESIM_SUBTABS.forEach(key => {
+    const panel = document.getElementById(`esim-subpanel-${key}`);
+    const btn = document.getElementById(`esim-subtab-btn-${key}`);
+    if (panel) panel.classList.toggle('hidden', key !== vowifiCurrentSubtab);
+    if (btn) btn.classList.toggle('subtab-active', key === vowifiCurrentSubtab);
+  });
+
+  if (vowifiCurrentSubtab === 'vowifi') {
+    loadVowifiStatus(true);
+  } else if (vowifiCurrentSubtab === 'inbox') {
+    loadVowifiMessages(false);
+    loadVowifiStatus(false, true);
+  } else if (vowifiCurrentSubtab === 'forward') {
+    invokeAction('loadCommPushConfig');
+    if (!vowifiConfigLoaded) loadVowifiStatus(true, false);
+  }
+  syncVowifiPolling(String(vowifiLastStatusObj.state || 'stopped'));
+}
+
+function refreshEsimWorkspace() {
+  loadEsimOverview(true);
+  loadVowifiStatus(vowifiCurrentSubtab === 'vowifi', vowifiCurrentSubtab !== 'vowifi');
+  invokeAction('loadCommPushConfig');
+  loadVowifiMessages(vowifiCurrentSubtab === 'inbox');
+}
+
+function quickToggleVowifiFromHero() {
+  const st = String(vowifiLastStatusObj.state || 'stopped');
+  if (!st || st === 'stopped') {
+    controlVowifiService('start');
+  } else {
+    controlVowifiService('stop');
+  }
+}
+
+function copyHeroVowifiMsisdn() {
+  const profList = (esimOverviewCache && Array.isArray(esimOverviewCache.profiles)) ? esimOverviewCache.profiles : [];
+  const enabledProf = profList.find(p => p.enabled);
+  const num = String(
+    (vowifiLastStatusObj && vowifiLastStatusObj.msisdn)
+    || (enabledProf && enabledProf.phone)
+    || ''
+  ).trim();
+  if (num) copyToClipboard(num, 'VoWiFi 本机号码');
+}
+
+async function openCardInbox(cardKeyOrName) {
+  switchTab('esim');
+  switchEsimSubtab('inbox');
+  await loadVowifiMessages(false);
+  const cards = (vowifiInboxData && vowifiInboxData.cards) || [];
+  const needle = String(cardKeyOrName || '').trim();
+  const tail = needle.slice(-4);
+  const hit = cards.find(c => (
+    c.key === needle
+    || c.iccid_masked === needle
+    || c.label === needle
+    || (tail && c.iccid_masked && c.iccid_masked.endsWith(tail))
+  ));
+  const cardSel = document.getElementById('vowifi-inbox-card');
+  if (cardSel && hit) {
+    cardSel.value = hit.key;
+    await loadVowifiMessages(false);
+  } else if (needle && !hit) {
+    showToast('该卡片暂无独立短信记录，已为你展示全部收件箱');
+  }
+}
+
+function stopVowifiPolling() {
+  stopManagedPoll('vowifi_status');
+  stopManagedPoll('vowifi_inbox');
+}
+
+function isVowifiVisible() {
+  const pEsim = document.getElementById('panel-esim');
+  const pVo = document.getElementById('esim-subpanel-vowifi');
+  return Boolean(pEsim && !pEsim.classList.contains('hidden') && pVo && !pVo.classList.contains('hidden'));
+}
+
+function isVowifiInboxVisible() {
+  const pEsim = document.getElementById('panel-esim');
+  const pIn = document.getElementById('esim-subpanel-inbox');
+  return Boolean(pEsim && !pEsim.classList.contains('hidden') && pIn && !pIn.classList.contains('hidden'));
+}
+
+function syncVowifiPolling(stateStr) {
+  const activeStates = new Set(['starting', 'waiting_sim', 'suspended_sim_active', 'entitlement_check', 'probing', 'ike_connecting', 'ims_registering', 'registered', 'backoff_wait']);
+  if (isVowifiVisible() && activeStates.has(stateStr)) {
+    startManagedPoll('vowifi_status', async () => {
+      if (!isVowifiVisible()) return { stop: true };
+      await loadVowifiStatus(false, true);
+      return { stop: false };
+    }, 4000, { maxErrors: 12 });
+  } else {
+    stopManagedPoll('vowifi_status');
+  }
+
+  if (isVowifiInboxVisible() && stateStr === 'registered') {
+    startManagedPoll('vowifi_inbox', async () => {
+      if (!isVowifiInboxVisible()) return { stop: true };
+      await loadVowifiMessages(false);
+      return { stop: false };
+    }, 6000, { maxErrors: 12 });
+  } else {
+    stopManagedPoll('vowifi_inbox');
+  }
+}
+
+async function loadVowifiStatus(forceFormSync = false, skipFormFill = false) {
+  const res = await apiCall('vowifi.status', {});
+  if (!res || !res.ok) return;
+  renderVowifiStatus(res, forceFormSync || !vowifiConfigLoaded, skipFormFill);
+}
+
+function renderVowifiStatus(res, fillForm = false, skipFormFill = false) {
+  const st = res.status || {};
+  const cfg = res.config || {};
+  vowifiLastStatusObj = st;
+  vowifiLastConfigObj = cfg;
+  window.vowifiLastConfigObj = cfg;
+  const presets = Array.isArray(res.presets) ? res.presets : [];
+  if (presets.length) vowifiPresetsCache = presets;
+
+  const badge = document.getElementById('vowifi-tab-badge');
+  const pill = document.getElementById('vowifi-state-pill');
+  const state = String(st.state || 'stopped');
+  const label = st.state_label || state;
+
+  let badgeCls = 'bg-slate-800 text-slate-400 border-slate-700';
+  let badgeText = '未启动';
+  if (state === 'registered') {
+    badgeCls = 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40';
+    badgeText = '已在线';
+  } else if (state !== 'stopped') {
+    badgeCls = 'bg-amber-500/20 text-amber-300 border-amber-500/40';
+    badgeText = state === 'waiting_sim' ? '待写卡' : '连接中';
+  }
+  if (badge) {
+    badge.className = `px-1.5 py-0.5 rounded-full text-[10px] font-mono border ${badgeCls}`;
+    badge.textContent = badgeText;
+  }
+  if (pill) {
+    pill.className = `px-2.5 py-0.5 rounded-full text-[11px] font-mono border ${badgeCls}`;
+    pill.textContent = st.engine === 'ims-go' ? `${label} · ims-go` : label;
+  }
+
+  const heroVoPill = document.getElementById('esim-hero-vowifi-pill');
+  if (heroVoPill) {
+    heroVoPill.className = `px-2 py-0.5 rounded-lg border font-mono transition ${badgeCls}`;
+    heroVoPill.textContent = `📶 VoWiFi: ${badgeText}`;
+  }
+  const heroToggleBtn = document.getElementById('esim-hero-vowifi-toggle');
+  if (heroToggleBtn) {
+    if (state === 'stopped' || !state) {
+      heroToggleBtn.textContent = '▶️ 启动 VoWiFi';
+      heroToggleBtn.className = 'px-3 py-1.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/35 text-emerald-300 border border-emerald-500/35 text-xs font-semibold transition';
+    } else {
+      heroToggleBtn.textContent = '⏹️ 停止 VoWiFi';
+      heroToggleBtn.className = 'px-3 py-1.5 rounded-xl bg-rose-600/20 hover:bg-rose-600/35 text-rose-300 border border-rose-500/35 text-xs font-semibold transition';
+    }
+  }
+  const heroMsisdnBtn = document.getElementById('esim-hero-msisdn');
+  if (heroMsisdnBtn) {
+    const profList = (esimOverviewCache && Array.isArray(esimOverviewCache.profiles)) ? esimOverviewCache.profiles : [];
+    const enabledProf = profList.find(p => p.enabled);
+    const displayNum = String(st.msisdn || (enabledProf && enabledProf.phone) || '').trim();
+    if (displayNum) {
+      heroMsisdnBtn.textContent = `📞 ${displayNum}`;
+      heroMsisdnBtn.classList.remove('hidden');
+    } else {
+      heroMsisdnBtn.classList.add('hidden');
+    }
+  }
+  const sendHintEl = document.getElementById('vowifi-inbox-send-hint');
+  if (sendHintEl) {
+    sendHintEl.textContent = state === 'registered'
+      ? `✅ VoWiFi IMS 已注册 (${st.msisdn || st.carrier || 'ready'})，底部可直接回复短信或发保号短信。`
+      : '提示：VoWiFi 当前未注册，若需外发请先前往「VoWiFi 隧道」启动服务；收到新验证码时将自动出现在上方。';
+  }
+
+  const presetObj = vowifiPresetsCache.find(p => p.id === (cfg.preset || st.preset)) || vowifiPresetsCache[0];
+  const carrierBadge = document.getElementById('vowifi-carrier-badge');
+  if (carrierBadge && presetObj) {
+    carrierBadge.textContent = `${presetObj.flag || ''} ${presetObj.name}`;
+  }
+
+  const innerEl = document.getElementById('vowifi-inner-ip');
+  if (innerEl) innerEl.textContent = st.inner_ip4 || st.inner_ip6 || '--';
+  const routeEl = document.getElementById('vowifi-route-label');
+  if (routeEl) routeEl.textContent = `路由模式: ${st.route_mode || cfg.route_mode || 'auto'}`;
+
+  const epdgEl = document.getElementById('vowifi-epdg-endpoint');
+  if (epdgEl) epdgEl.textContent = st.epdg_ip ? `${st.epdg_ip}:${st.epdg_port || 4500}` : '--';
+  const epdgSub = document.getElementById('vowifi-epdg-host-sub');
+  if (epdgSub) epdgSub.textContent = st.epdg_host || cfg.epdg_host || '--';
+
+  const pcscfEl = document.getElementById('vowifi-pcscf-ip');
+  if (pcscfEl) pcscfEl.textContent = st.pcscf_ip || '--';
+  const regSub = document.getElementById('vowifi-reg-sub');
+  if (regSub) regSub.textContent = st.registered ? 'IMS 已注册 (SMS-over-IP 就绪)' : '未注册';
+
+  const msisdnEl = document.getElementById('vowifi-msisdn');
+  if (msisdnEl) msisdnEl.textContent = st.msisdn || '--';
+  const updEl = document.getElementById('vowifi-updated-at');
+  if (updEl) updEl.textContent = st.updated_at ? `更新: ${st.updated_at}` : '--';
+
+  const autostartChk = document.getElementById('vowifi-autostart-chk');
+  if (autostartChk) autostartChk.checked = Boolean(res.service_enabled);
+
+  const errBanner = document.getElementById('vowifi-error-banner');
+  if (errBanner) {
+    if (st.last_error) {
+      errBanner.classList.remove('hidden');
+      errBanner.textContent = `提示: ${st.last_error}`;
+    } else {
+      errBanner.classList.add('hidden');
+      errBanner.textContent = '';
+    }
+  }
+
+  // Env chips & ims-go readiness
+  const ig = (res.env && res.env.ims_go) || {};
+  const envEl = document.getElementById('vowifi-env-chips');
+  if (envEl && res.env) {
+    const lcOk = Boolean(res.env.libcrypto && res.env.libcrypto.ok);
+    const chips = [
+      ['libcrypto', lcOk],
+      ['/dev/net/tun', Boolean(res.env.tun_available)],
+      ['XFRM', Boolean(res.env.xfrm_available)],
+    ];
+    let htmlChips = chips.map(([name, ok]) => (
+      `<span class="px-2 py-0.5 rounded-md text-[10px] font-mono border ${ok ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' : 'bg-rose-500/15 text-rose-300 border-rose-500/30'}">${escapeHtml(name)} ${ok ? '✓' : '✗'}</span>`
+    )).join('');
+    const igLabel = ig.available ? `ims-go v${ig.version || '0.1'} ✓` : 'ims-go 未安装';
+    const igCls = ig.available
+      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+      : 'bg-slate-800 text-slate-400 border-slate-700';
+    htmlChips += `<span class="px-2 py-0.5 rounded-md text-[10px] font-mono border ${igCls}" title="${escapeHtml(ig.path || '')}">${escapeHtml(igLabel)}</span>`;
+    envEl.innerHTML = htmlChips;
+  }
+
+  const igHint = document.getElementById('vowifi-imsgo-hint');
+  if (igHint) {
+    const curEng = String(st.engine || cfg.engine || 'python');
+    if (!ig.available) {
+      igHint.textContent = '⚠️ 未检测到外置 /opt/mu300/bin/mu300-ims-go 二进制；当前可正常使用 Python 轻量引擎，或部署后切换。';
+    } else if (curEng === 'ims-go' && state === 'registered') {
+      igHint.textContent = `✅ 当前正以 ims-go v${ig.version || '0.1'}（${ig.ims_go_version || 'gVisor'}）运行并注册成功，可直接执行下方 USSI / TS.43 / 通话信令操作（实时音频流规划于 P3-2b）。`;
+    } else if (curEng === 'ims-go') {
+      igHint.textContent = `引擎已配置为 ims-go v${ig.version || '0.1'}，当前隧道状态为「${badgeText}」，启动并注册后可使用下方 USSI / TS.43 / 通话信令功能。`;
+    } else {
+      igHint.textContent = `外置 ims-go v${ig.version || '0.1'}（${ig.size_mb || '--'} MB · GPL-3.0 独立子进程）已安装就绪；日常纯短信建议保持 Python 轻量引擎，需 USSI / TS.43 / 通话信令时请在左侧切为 ims-go 并重启隧道。`;
+    }
+  }
+  const ts43Badge = document.getElementById('vowifi-ts43-files-badge');
+  if (ts43Badge) {
+    ts43Badge.textContent = `ims.json: ${ig.has_ims_json ? '✓' : '✗'} · wfc.json: ${ig.has_wfc_json ? '✓' : '✗'}`;
+  }
+  const callStEl = document.getElementById('vowifi-call-state');
+  if (callStEl) {
+    const ac = st.active_call;
+    if (ac && ac.state) {
+      const peer = ac.from || ac.to || '对方';
+      callStEl.textContent = `${ac.direction === 'incoming' ? '来电' : '去电'} ${peer} · ${ac.state}`;
+      callStEl.className = 'px-2 py-0.5 rounded text-[10px] font-mono bg-amber-500/20 text-amber-300 border border-amber-500/40 font-bold';
+    } else {
+      callStEl.textContent = '当前无活动通话';
+      callStEl.className = 'px-2 py-0.5 rounded text-[10px] font-mono bg-slate-800 text-slate-400 border border-slate-700';
+    }
+  }
+  if (st.entitlement) {
+    renderVowifiEntitlementResult(st.entitlement);
+  }
+
+  // Diagnostic logs
+  const logEl = document.getElementById('vowifi-events-log');
+  if (logEl) {
+    const evs = Array.isArray(st.events) ? st.events : [];
+    if (!evs.length) {
+      logEl.innerHTML = '<div class="text-slate-500">尚未启动 VoWiFi 守护进程</div>';
+    } else {
+      logEl.innerHTML = evs.map(ev => {
+        const cls = ev.level === 'error' ? 'text-rose-300' : (ev.level === 'warn' ? 'text-amber-300' : 'text-slate-300');
+        return `<div class="${cls}">[${escapeHtml((ev.time || '').slice(11) || '--')}] ${escapeHtml(ev.msg || '')}</div>`;
+      }).join('');
+    }
+  }
+
+  // Render probe state if present
+  if (res.probe) {
+    renderVowifiProbeState(res.probe);
+  }
+
+  // Populate preset dropdown & form fields on initial load or explicit refresh
+  if (fillForm && !skipFormFill) {
+    vowifiConfigLoaded = true;
+    const sel = document.getElementById('vowifi-preset-select');
+    if (sel && vowifiPresetsCache.length) {
+      sel.innerHTML = vowifiPresetsCache.map(p => (
+        `<option value="${escapeHtml(p.id)}">${escapeHtml(`${p.flag || '🌐'} ${p.name}${p.mcc ? ` (${p.mcc}${p.mnc})` : ''}${p.external ? ' [外部]' : ''}`)}</option>`
+      )).join('');
+      sel.value = cfg.preset || 'vodafone_nl';
+    }
+    const notesEl = document.getElementById('vowifi-preset-notes');
+    if (notesEl && presetObj) notesEl.textContent = presetObj.notes || '';
+
+    const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v ?? ''; };
+    const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
+
+    setVal('vowifi-engine-select', cfg.engine || 'python');
+    setVal('vowifi-route-mode', cfg.route_mode || 'auto');
+    setVal('vowifi-socks5-host', cfg.socks5_host || '');
+    setVal('vowifi-socks5-port', cfg.socks5_port || 1080);
+    setVal('vowifi-socks5-user', cfg.socks5_user || '');
+    const passEl = document.getElementById('vowifi-socks5-pass');
+    if (passEl) {
+      passEl.value = '';
+      passEl.placeholder = cfg.socks5_pass_set ? '已保存（留空保持不变）' : '输入新密码或留空';
+    }
+    setChk('vowifi-clear-socks5-pass', false);
+    setVal('vowifi-slot', String(cfg.slot || 2));
+    setVal('vowifi-dh-group', String(cfg.dh_group || 14));
+    setVal('vowifi-epdg-host', cfg.epdg_host || '');
+    setVal('vowifi-ims-domain', cfg.ims_domain || '');
+    setVal('vowifi-apn', cfg.apn || 'ims');
+    setVal('vowifi-epdg-port', cfg.epdg_port || 500);
+    setVal('vowifi-ip-family', cfg.ip_family || 'ipv4');
+    setVal('vowifi-ipsec-3gpp', cfg.ipsec_3gpp || 'auto');
+    setVal('vowifi-sip-transport', cfg.sip_transport || 'udp');
+    setVal('vowifi-reject-code', String(cfg.reject_code || 486));
+    setVal('vowifi-nat-keepalive', cfg.nat_keepalive || 25);
+    setVal('vowifi-dpd-interval', cfg.dpd_interval || 120);
+    setVal('vowifi-reg-expires', cfg.reg_expires || 3600);
+    setVal('vowifi-smsc', cfg.smsc || '');
+    setChk('vowifi-force-natt', cfg.force_natt !== false);
+    setChk('vowifi-subscribe-reg', cfg.subscribe_reg !== false);
+    setChk('vowifi-push-sms', cfg.push_sms !== false);
+    setChk('vowifi-push-calls', cfg.push_calls !== false);
+    setChk('fwd-vowifi-push-sms', cfg.push_sms !== false);
+    setChk('fwd-vowifi-push-calls', cfg.push_calls !== false);
+    setChk('vowifi-reject-calls', cfg.reject_calls !== false);
+    setChk('vowifi-auto-start-on-switch', cfg.auto_start_on_switch === true);
+    onVowifiRouteModeChange();
+  }
+  vowifiPoliciesCache = (cfg && cfg.card_policies && typeof cfg.card_policies === 'object') ? cfg.card_policies : {};
+  renderVowifiCardPolicies(vowifiPoliciesCache);
+
+  syncVowifiPolling(state);
+}
+
+function renderVowifiCardPolicies(policies) {
+  const box = document.getElementById('vowifi-card-policies-box');
+  if (!box) return;
+  const entries = Object.entries(policies || {});
+  if (!entries.length) {
+    box.innerHTML = '<div class="text-[11px] text-slate-500">尚未保存单卡专属 VoWiFi 策略（切号频繁时建议点击右侧「存为当前卡专属策略」）</div>';
+    return;
+  }
+  box.innerHTML = `
+    <div class="text-[11px] text-slate-400">已绑定专属策略的卡片：</div>
+    <div class="flex flex-wrap gap-1.5">
+      ${entries.map(([key, pol]) => {
+        const lbl = (pol && pol.label) || key;
+        const phPart = (pol && pol.phone) ? ` · ${pol.phone}` : '';
+        const autoTag = pol && pol.auto_start_on_switch ? ' · 自启' : '';
+        return `
+          <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-slate-900 border border-slate-700 text-[11px] font-mono text-slate-200">
+            <span>${escapeHtml(lbl)}${escapeHtml(phPart)} (${escapeHtml((pol && pol.preset) || '')}/${escapeHtml((pol && pol.route_mode) || '')}${autoTag})</span>
+            <button data-action="deleteVowifiPolicy" ${dataArgs(key)} class="text-rose-400 hover:text-rose-300" title="删除此专属策略">×</button>
+          </span>
+        `;
+      }).join('')}
+    </div>
+  `;
+}
+
+function onVowifiPresetChange() {
+  const sel = document.getElementById('vowifi-preset-select');
+  if (!sel) return;
+  const pid = sel.value;
+  const p = vowifiPresetsCache.find(x => x.id === pid);
+  const notesEl = document.getElementById('vowifi-preset-notes');
+  if (notesEl) notesEl.textContent = (p && p.notes) ? p.notes : '';
+  if (p && pid !== 'auto' && pid !== 'custom') {
+    const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v ?? ''; };
+    setVal('vowifi-epdg-host', p.epdg_host || '');
+    setVal('vowifi-ims-domain', p.ims_domain || '');
+    setVal('vowifi-apn', p.apn || 'ims');
+    setVal('vowifi-dh-group', String(p.dh_group || 14));
+    setVal('vowifi-epdg-port', p.epdg_port || 500);
+    setVal('vowifi-ip-family', p.ip_family || 'ipv4');
+    setVal('vowifi-ipsec-3gpp', p.ipsec_3gpp || 'auto');
+    setVal('vowifi-sip-transport', p.sip_transport || 'udp');
+  }
+}
+
+function onVowifiRouteModeChange() {
+  const rm = (document.getElementById('vowifi-route-mode') || {}).value || 'auto';
+  const box = document.getElementById('vowifi-socks5-box');
+  if (box) box.classList.toggle('hidden', rm !== 'socks5' && rm !== 'auto');
+}
+
+function collectVowifiFormPayload() {
+  const val = (id, d = '') => { const el = document.getElementById(id); return el ? el.value : d; };
+  const chk = (id, d = false) => { const el = document.getElementById(id); return el ? Boolean(el.checked) : d; };
+  const payload = {
+    engine: val('vowifi-engine-select', 'python'),
+    preset: val('vowifi-preset-select', 'vodafone_nl'),
+    route_mode: val('vowifi-route-mode', 'auto'),
+    socks5_host: val('vowifi-socks5-host', '').trim(),
+    socks5_port: parseInt(val('vowifi-socks5-port', '1080'), 10) || 1080,
+    socks5_user: val('vowifi-socks5-user', '').trim(),
+    clear_socks5_pass: chk('vowifi-clear-socks5-pass', false),
+    slot: parseInt(val('vowifi-slot', '2'), 10) || 2,
+    dh_group: parseInt(val('vowifi-dh-group', '14'), 10) || 14,
+    epdg_host: val('vowifi-epdg-host', '').trim(),
+    ims_domain: val('vowifi-ims-domain', '').trim(),
+    apn: val('vowifi-apn', 'ims').trim(),
+    epdg_port: parseInt(val('vowifi-epdg-port', '500'), 10) || 500,
+    ip_family: val('vowifi-ip-family', 'ipv4'),
+    ipsec_3gpp: val('vowifi-ipsec-3gpp', 'auto'),
+    sip_transport: val('vowifi-sip-transport', 'udp'),
+    reject_code: parseInt(val('vowifi-reject-code', '486'), 10) || 486,
+    nat_keepalive: parseInt(val('vowifi-nat-keepalive', '25'), 10) || 25,
+    dpd_interval: parseInt(val('vowifi-dpd-interval', '120'), 10) || 120,
+    reg_expires: parseInt(val('vowifi-reg-expires', '3600'), 10) || 3600,
+    smsc: val('vowifi-smsc', '').trim(),
+    force_natt: chk('vowifi-force-natt', true),
+    subscribe_reg: chk('vowifi-subscribe-reg', true),
+    push_sms: chk('vowifi-push-sms', true),
+    push_calls: chk('vowifi-push-calls', true),
+    reject_calls: chk('vowifi-reject-calls', true),
+    auto_start_on_switch: chk('vowifi-auto-start-on-switch', false),
+    autostart: chk('vowifi-autostart-chk', false),
+  };
+  const pwd = val('vowifi-socks5-pass', '');
+  if (pwd) payload.socks5_pass = pwd;
+  return payload;
+}
+
+async function saveCurrentVowifiPolicy() {
+  const cfgPayload = collectVowifiFormPayload();
+  const res = await apiCall('vowifi.policy_save', { slot: cfgPayload.slot || 2, config: cfgPayload });
+  if (res && res.ok) {
+    showToast(res.msg || '已存为当前卡专属策略');
+    renderVowifiStatus(res, true, false);
+    if (esimOverviewCache && esimOverviewCache.ok) renderEsimOverview(esimOverviewCache);
+  } else {
+    showToast((res && res.error) || '保存专属策略失败', false);
+  }
+}
+
+async function deleteVowifiPolicy(key) {
+  if (!confirm(`确定移除卡片策略 ${key} 吗？`)) return;
+  const res = await apiCall('vowifi.policy_delete', { key });
+  if (res && res.ok) {
+    showToast(res.msg || '已删除卡片策略');
+    renderVowifiStatus(res, false, true);
+    if (esimOverviewCache && esimOverviewCache.ok) renderEsimOverview(esimOverviewCache);
+  } else {
+    showToast((res && res.error) || '移除策略失败', false);
+  }
+}
+
+async function saveVowifiConfig() {
+  showToast('正在保存 VoWiFi 配置...');
+  const res = await apiCall('vowifi.config_set', collectVowifiFormPayload());
+  if (res && res.ok) {
+    showToast(res.msg || 'VoWiFi 配置已保存');
+    renderVowifiStatus(res, true, false);
+  } else {
+    showToast('保存失败: ' + ((res && res.error) || ''), false);
+  }
+}
+
+async function controlVowifiService(action) {
+  return withBusy(null, async () => {
+    const actMap = { start: '启动隧道', stop: '停止隧道', restart: '重启隧道', reregister: '重连注册' };
+    showToast(`正在${actMap[action] || action}...`);
+    if (action === 'start') {
+      await apiCall('vowifi.config_set', collectVowifiFormPayload());
+    }
+    const res = await apiCall(`vowifi.${action}`, {});
+    if (res && res.ok) {
+      showToast(res.msg || '操作成功');
+      if (res.status) renderVowifiStatus(res, false, true);
+      else loadVowifiStatus(false, true);
+    } else {
+      showToast('操作失败: ' + ((res && res.error) || ''), false);
+    }
+  }, '', 'vowifi.service');
+}
+
+function renderVowifiEntitlementResult(ent) {
+  const outEl = document.getElementById('vowifi-ts43-output');
+  if (!outEl || !ent) return;
+  outEl.classList.remove('hidden');
+  const wsUrl = String(ent.websheet_url || '').trim();
+  const safeWs = wsUrl.startsWith('https://') ? wsUrl : '';
+  const statusTxt = ent.entitled ? '✅ 已授权激活 (entitled)' : (ent.pending ? '⏳ 等待确认 (pending)' : `⚠️ 操作: ${ent.action || 'unknown'}`);
+  outEl.innerHTML = `
+    <div class="text-emerald-300 font-semibold">${escapeHtml(statusTxt)}${ent.scheme ? ` · 协议: ${escapeHtml(ent.scheme)}` : ''}</div>
+    ${ent.carrier ? `<div>运营商: ${escapeHtml(ent.carrier)}${ent.msisdn ? ` · 号码: ${escapeHtml(ent.msisdn)}` : ''}</div>` : ''}
+    ${ent.detail ? `<div class="text-amber-300">说明: ${escapeHtml(ent.detail)}</div>` : ''}
+    ${safeWs ? `<div>认证页面: <a href="${escapeHtml(safeWs)}" target="_blank" rel="noopener noreferrer" class="text-cyan-300 underline break-all">${escapeHtml(safeWs)}</a></div>` : ''}
+  `;
+}
+
+async function sendVowifiUssd(action) {
+  const inputEl = document.getElementById('vowifi-ussd-code');
+  const outEl = document.getElementById('vowifi-ussd-output');
+  const code = inputEl ? inputEl.value.trim() : '';
+  if (action !== 'close' && !code) {
+    showToast('请先输入 USSI 指令或回复内容', false);
+    return;
+  }
+  return withBusy(null, async () => {
+    showToast('正在执行 USSI 交互...');
+    const res = await apiCall('vowifi.ussd', { action, code }, { timeout: 65000 });
+    if (outEl) {
+      outEl.classList.remove('hidden');
+      if (res && res.ok) {
+        outEl.textContent = `${res.message || '完成'}\n[状态: ${res.closed ? '会话已结束' : '等待继续回复'}${res.error_code ? ` · code=${res.error_code}` : ''}]`;
+      } else {
+        outEl.textContent = `错误: ${(res && res.error) || 'USSI 执行失败'}`;
+      }
+    }
+    showToast((res && res.ok) ? 'USSI 响应已返回' : ((res && res.error) || 'USSI 执行失败'), Boolean(res && res.ok));
+  }, '执行中...', 'vowifi.ussd');
+}
+
+async function checkVowifiEntitlement() {
+  showToast('正在检查 GSMA TS.43 / WFC 开通资格...');
+  const res = await apiCall('vowifi.entitlement', {});
+  if (res && res.ok) {
+    renderVowifiEntitlementResult(res);
+    showToast(res.entitled ? 'WFC 资格检查通过' : '已获取 WFC 资格检查结果');
+    loadVowifiStatus(false, true);
+  } else {
+    const outEl = document.getElementById('vowifi-ts43-output');
+    if (outEl) {
+      outEl.classList.remove('hidden');
+      outEl.innerHTML = `<div class="text-amber-300">${escapeHtml((res && res.error) || 'TS.43 检查失败')}</div>`;
+    }
+    showToast((res && res.error) || 'TS.43 检查失败', false);
+  }
+}
+
+async function controlVowifiCall(action) {
+  const to = (document.getElementById('vowifi-call-to') || {}).value || '';
+  const digits = (document.getElementById('vowifi-call-dtmf') || {}).value || '';
+  if (action === 'dial' && !to.trim()) {
+    showToast('请先输入被叫号码', false);
+    return;
+  }
+  if (action === 'dtmf' && !digits.trim()) {
+    showToast('请先输入 DTMF 按键', false);
+    return;
+  }
+  return withBusy(null, async () => {
+    const res = await apiCall('vowifi.call', { action, to: to.trim(), digits: digits.trim() });
+    showToast((res && res.ok) ? (res.msg || '通话指令已执行') : ((res && res.error) || '通话指令失败'), Boolean(res && res.ok));
+    loadVowifiStatus(false, true);
+  }, '', 'vowifi.call');
+}
+
+async function runVowifiSimCheck() {
+  const box = document.getElementById('vowifi-simcheck-box');
+  const slot = parseInt((document.getElementById('vowifi-slot') || {}).value || '2', 10) || 2;
+  if (box) {
+    box.classList.remove('hidden');
+    box.innerHTML = '<div class="text-cyan-300">正在通过独立 AT 通道探测副卡 USIM / ISIM，SIM 1 全程不断网...</div>';
+  }
+  const res = await apiCall('vowifi.sim_check', { slot });
+  if (!box) return;
+  if (!res || !res.ok) {
+    box.innerHTML = `<div class="text-rose-300">探测失败: ${escapeHtml((res && res.error) || (res && res.reason) || '未知错误')}</div>`;
+    return;
+  }
+  const readyBadge = res.ready_for_vowifi
+    ? '<span class="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">就绪</span>'
+    : '<span class="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">未就绪</span>';
+  const goWriteBtn = res.blank_seed
+    ? `<button data-action="switchEsimSubtab" ${dataArgs('install')} class="mt-2 px-3 py-1 rounded-lg bg-purple-600/30 hover:bg-purple-600/40 text-purple-200 border border-purple-500/40 font-sans font-semibold transition">前往「写卡与回执」写入号码 →</button>`
+    : '';
+  box.innerHTML = `
+    <div class="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-800">
+      <span class="text-white font-semibold">SIM ${escapeHtml(res.slot)} 探测结果 (当前上网主卡: SIM ${escapeHtml(res.active_data_slot)})</span>
+      ${readyBadge}
+    </div>
+    <div class="text-slate-300">ICCID: ${escapeHtml(res.iccid_masked || '--')} · IMSI: ${escapeHtml(res.imsi_masked || '--')} · PLMN: ${escapeHtml((res.mcc && res.mnc) ? `${res.mcc}-${res.mnc}` : '--')}</div>
+    <div class="text-slate-400">USIM AID: ${escapeHtml(res.usim_aid || '--')} · ISIM AID: ${escapeHtml(res.isim_aid || '无 (按 USIM 推导)')}</div>
+    ${res.epdg_fqdn ? `<div class="text-cyan-300">推导 ePDG: ${escapeHtml(res.epdg_fqdn)} · IMS 域: ${escapeHtml(res.ims_domain || '--')}</div>` : ''}
+    <div class="text-amber-200 font-sans pt-1">${escapeHtml(res.reason || '')}</div>
+    ${goWriteBtn}
+  `;
+}
+
+async function runVowifiProbe() {
+  return withBusy(null, async () => {
+    const epdgHost = (document.getElementById('vowifi-epdg-host') || {}).value || '';
+    const preset = (document.getElementById('vowifi-preset-select') || {}).value || 'vodafone_nl';
+    const dhGroup = parseInt((document.getElementById('vowifi-dh-group') || {}).value || '14', 10) || 14;
+    const port = parseInt((document.getElementById('vowifi-epdg-port') || {}).value || '500', 10) || 500;
+    const ipFamily = (document.getElementById('vowifi-ip-family') || {}).value || 'ipv4';
+    const box = document.getElementById('vowifi-probe-box');
+    if (box) {
+      box.classList.remove('hidden');
+      box.innerHTML = '<div class="p-3 rounded-xl bg-slate-900/80 border border-purple-500/30 text-purple-200">📡 正在向 ePDG 发送 IKE_SA_INIT 探活矩阵（default / direct / socks5 × 500/4500）...</div>';
+    }
+    const socksHost = (document.getElementById('vowifi-socks5-host') || {}).value || '';
+    if (socksHost.trim()) {
+      await apiCall('vowifi.config_set', collectVowifiFormPayload());
+    }
+    const res = await apiCall('vowifi.probe', {
+      preset,
+      host: epdgHost.trim(),
+      ports: port === 4500 ? [4500] : [port, 4500],
+      dh_group: dhGroup,
+      ip_family: ipFamily,
+      timeout: 2.5,
+    }, { timeout: 115000 });
+    if (!res || !res.ok) {
+      if (box) box.innerHTML = `<div class="p-3 rounded-xl bg-rose-950/50 border border-rose-500/30 text-rose-300">探活启动失败: ${escapeHtml((res && res.error) || '')}</div>`;
+      return;
+    }
+    stopManagedPoll('vowifi_probe');
+    startManagedPoll('vowifi_probe', pollVowifiProbe, 900, {
+      maxErrors: 12,
+      errorToast: 'ePDG 探活状态轮询连续失败，已停止自动刷新',
+      onMaxErrors: () => {
+        if (box) box.innerHTML = '<div class="p-3 rounded-xl bg-rose-950/50 border border-rose-500/30 text-rose-300">探活状态查询超时，请稍后重新执行探活</div>';
+      }
+    });
+  }, '探活中...', 'vowifi.probe');
+}
+
+async function pollVowifiProbe() {
+  const res = await apiCall('vowifi.probe_status', {});
+  if (!res || !res.ok || !res.probe) return { error: true };
+  renderVowifiProbeState(res.probe);
+  if (!res.probe.running) {
+    return { stop: true };
+  }
+  return { stop: false };
+}
+
+function renderVowifiProbeState(probe) {
+  const box = document.getElementById('vowifi-probe-box');
+  if (!box) return;
+  if (probe.running) {
+    box.classList.remove('hidden');
+    box.innerHTML = '<div class="p-3 rounded-xl bg-slate-900/80 border border-purple-500/30 text-purple-200">📡 ePDG 探活进行中，请稍候...</div>';
+    return;
+  }
+  if (probe.error) {
+    box.classList.remove('hidden');
+    box.innerHTML = `<div class="p-3 rounded-xl bg-rose-950/50 border border-rose-500/30 text-rose-300">探活异常: ${escapeHtml(probe.error)}</div>`;
+    return;
+  }
+  const r = probe.result;
+  if (!r || !Array.isArray(r.results)) return;
+  box.classList.remove('hidden');
+  const rows = r.results.map(item => {
+    const stCls = item.ok ? 'text-emerald-300' : (item.status === 'timeout' ? 'text-amber-300' : 'text-rose-300');
+    return `
+      <tr class="border-t border-slate-800/80">
+        <td class="py-1.5 pr-2 font-mono text-white">${escapeHtml(item.route_mode)}</td>
+        <td class="py-1.5 pr-2 font-mono text-slate-300">:${escapeHtml(item.port)}</td>
+        <td class="py-1.5 pr-2 font-mono text-slate-400">${escapeHtml(item.resolved_ip || '--')}</td>
+        <td class="py-1.5 pr-2 font-mono ${stCls}">${escapeHtml(item.status)}</td>
+        <td class="py-1.5 pr-2 font-mono text-slate-300">${item.rtt_ms !== null && item.rtt_ms !== undefined ? `${escapeHtml(item.rtt_ms)}ms` : '--'}</td>
+        <td class="py-1.5 text-slate-400">${escapeHtml(item.detail || '')}</td>
+      </tr>
+    `;
+  }).join('');
+  const sumCls = r.any_replied ? 'bg-emerald-950/40 border-emerald-500/30 text-emerald-200' : 'bg-amber-950/40 border-amber-500/30 text-amber-200';
+  box.innerHTML = `
+    <div class="p-3 rounded-xl border ${sumCls} text-[11px] leading-relaxed">${escapeHtml(r.summary || '')}</div>
+    <div class="overflow-x-auto rounded-xl border border-slate-800 bg-slate-950/70 p-2.5">
+      <table class="w-full text-left text-[11px]">
+        <thead class="text-slate-400">
+          <tr><th class="pb-1 pr-2">路由</th><th class="pb-1 pr-2">端口</th><th class="pb-1 pr-2">解析 IP</th><th class="pb-1 pr-2">状态</th><th class="pb-1 pr-2">RTT</th><th class="pb-1">细节</th></tr>
+        </thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>
+  `;
+}
+
+async function sendVowifiSms() {
+  const toEl = document.getElementById('vowifi-sms-to');
+  const txtEl = document.getElementById('vowifi-sms-text');
+  const to = (toEl ? toEl.value : '').trim();
+  const text = (txtEl ? txtEl.value : '').trim();
+  if (!to || !text) {
+    showToast('请填写收件号码和短信内容', false);
+    return;
+  }
+  return withBusy(null, async () => {
+    showToast('正在通过 VoWiFi IMS 发送短信...');
+    const res = await apiCall('vowifi.send_sms', { to, text });
+    if (res && res.ok) {
+      showToast(res.msg || '短信已发送');
+      if (txtEl) txtEl.value = '';
+      loadVowifiMessages();
+    } else {
+      showToast('发送失败: ' + ((res && res.error) || ''), false);
+    }
+  }, '发送中...', 'vowifi.send_sms');
+}
+
+function setVowifiInboxView(mode) {
+  vowifiInboxView = mode === 'timeline' ? 'timeline' : 'threads';
+  const pane = document.getElementById('vowifi-inbox-pane');
+  const detail = document.getElementById('vowifi-thread-detail');
+  const mainCol = document.getElementById('vowifi-inbox-main-col');
+  const tl = document.getElementById('vowifi-messages-list');
+  const bTh = document.getElementById('btn-vowifi-view-threads');
+  const bTl = document.getElementById('btn-vowifi-view-timeline');
+  if (pane) pane.classList.toggle('hidden', vowifiInboxView !== 'threads');
+  if (detail) detail.classList.toggle('hidden', vowifiInboxView !== 'threads');
+  if (tl) tl.classList.toggle('hidden', vowifiInboxView !== 'timeline');
+  if (mainCol) {
+    mainCol.classList.toggle('lg:col-span-8', vowifiInboxView === 'threads');
+    mainCol.classList.toggle('lg:col-span-12', vowifiInboxView !== 'threads');
+  }
+  if (bTh) bTh.className = vowifiInboxView === 'threads'
+    ? 'px-2.5 py-1 rounded-lg bg-cyan-600/30 text-cyan-200 border border-cyan-500/40 text-[11px] font-semibold transition'
+    : 'px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 border border-slate-700 text-[11px] transition';
+  if (bTl) bTl.className = vowifiInboxView === 'timeline'
+    ? 'px-2.5 py-1 rounded-lg bg-cyan-600/30 text-cyan-200 border border-cyan-500/40 text-[11px] font-semibold transition'
+    : 'px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 border border-slate-700 text-[11px] transition';
+}
+
+function onVowifiInboxFilterChange(debounced = false) {
+  if (debounced) {
+    if (vowifiSearchTimer) clearTimeout(vowifiSearchTimer);
+    vowifiSearchTimer = setTimeout(() => loadVowifiMessages(false), 260);
+    return;
+  }
+  loadVowifiMessages(false);
+}
+
+function _getVowifiInboxFilters() {
+  return {
+    card: ((document.getElementById('vowifi-inbox-card') || {}).value || '').trim(),
+    channel: ((document.getElementById('vowifi-inbox-channel') || {}).value || 'all').trim(),
+    kind: ((document.getElementById('vowifi-inbox-kind') || {}).value || 'all').trim(),
+    query: ((document.getElementById('vowifi-inbox-search') || {}).value || '').trim(),
+    include_cellular: true,
+    limit: 200,
+  };
+}
+
+function _deliveryPillHtml(m) {
+  if (m.direction !== 'outbound') return '';
+  if (m.delivery_status === 'ack') return '<span class="px-1.5 py-0.5 rounded text-[10px] bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">RP-ACK</span>';
+  if (m.delivery_status === 'failed') return `<span class="px-1.5 py-0.5 rounded text-[10px] bg-rose-500/15 text-rose-300 border border-rose-500/30" title="${escapeHtml(m.error || '')}">失败</span>`;
+  return '<span class="px-1.5 py-0.5 rounded text-[10px] bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">已接收</span>';
+}
+
+let _vowifiInboxReqSeq = 0;
+
+async function loadVowifiMessages(forceCellular = false) {
+  const reqSeq = ++_vowifiInboxReqSeq;
+  const filters = _getVowifiInboxFilters();
+  filters.force_cellular = !!forceCellular;
+  const res = await apiCall('vowifi.inbox', filters);
+  if (reqSeq !== _vowifiInboxReqSeq) return;
+  if (!res || !res.ok) return;
+  vowifiInboxData = res;
+  renderVowifiInbox();
+}
+
+function renderVowifiInbox() {
+  const res = vowifiInboxData || { threads: [], items: [], cards: [], total_unread: 0 };
+  const threads = Array.isArray(res.threads) ? res.threads : [];
+  const items = Array.isArray(res.items) ? res.items : [];
+  const cards = Array.isArray(res.cards) ? res.cards : [];
+  const totalUnread = Number(res.total_unread || 0);
+
+  const unreadBadge = document.getElementById('vowifi-unread-badge');
+  if (unreadBadge) {
+    unreadBadge.classList.toggle('hidden', totalUnread <= 0);
+    unreadBadge.textContent = `${totalUnread} 未读`;
+  }
+  const tabUnread = document.getElementById('esim-tab-unread-badge');
+  if (tabUnread) {
+    tabUnread.classList.toggle('hidden', totalUnread <= 0);
+    tabUnread.textContent = String(totalUnread);
+  }
+  const navUnread = document.getElementById('nav-vowifi-unread');
+  if (navUnread) {
+    navUnread.classList.toggle('hidden', totalUnread <= 0);
+    navUnread.textContent = `${totalUnread}条`;
+  }
+
+  const cardSel = document.getElementById('vowifi-inbox-card');
+  if (cardSel) {
+    const prev = cardSel.value;
+    cardSel.innerHTML = '<option value="">全部卡片</option>' + cards.map(c => (
+      `<option value="${escapeHtml(c.key)}">${escapeHtml(`${c.label}${c.card_phone ? ` (${c.card_phone})` : (c.iccid_masked ? ` (…${c.iccid_masked.slice(-4)})` : '')} · ${c.count}`)}</option>`
+    )).join('');
+    cardSel.value = cards.some(c => c.key === prev) ? prev : '';
+  }
+
+  if (threads.length && (!vowifiActiveThreadId || !threads.some(t => t.thread_id === vowifiActiveThreadId))) {
+    vowifiActiveThreadId = threads[0].thread_id;
+  }
+
+  const thList = document.getElementById('vowifi-threads-list');
+  if (thList) {
+    if (!threads.length) {
+      thList.innerHTML = '<div class="text-slate-500 text-center py-6">暂无会话记录</div>';
+    } else {
+      thList.innerHTML = threads.map(th => {
+        const active = th.thread_id === vowifiActiveThreadId;
+        const cls = active
+          ? 'bg-cyan-950/50 border-cyan-500/50'
+          : 'bg-slate-900/75 border-slate-800 hover:border-slate-700';
+        const unBadge = th.unread_count > 0
+          ? `<span class="px-1.5 py-0.5 rounded-full text-[10px] font-mono bg-emerald-500 text-black font-bold">${th.unread_count}</span>`
+          : '';
+        const otpTag = th.last_otp
+          ? `<span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-cyan-500/20 text-cyan-200 border border-cyan-500/40">${escapeHtml(th.last_otp)}</span>`
+          : '';
+        return `
+          <div data-action="selectVowifiThread" ${dataArgs(th.thread_id)} class="p-2.5 rounded-xl border ${cls} cursor-pointer space-y-1 transition">
+            <div class="flex items-center justify-between gap-1.5">
+              <span class="font-mono font-semibold text-white truncate">${escapeHtml(th.peer || '未知')}</span>
+              <div class="flex items-center gap-1 shrink-0">${otpTag}${unBadge}</div>
+            </div>
+            <div class="flex items-center justify-between text-[10px] text-slate-400">
+              <span class="truncate">${escapeHtml(th.card_label || '')}${th.card_phone ? ` (${escapeHtml(th.card_phone)})` : ''} · ${escapeHtml((th.channels || []).map(ch => ch === 'cellular' ? '蜂窝' : 'VoWiFi').join('/'))}</span>
+              <span class="font-mono shrink-0">${escapeHtml((th.last_time || '').slice(5, 16))}</span>
+            </div>
+            <div class="text-[11px] text-slate-300 truncate">${escapeHtml(th.last_text || '')}</div>
+          </div>
+        `;
+      }).join('');
+    }
+  }
+
+  const detailEl = document.getElementById('vowifi-thread-detail');
+  if (detailEl) {
+    const activeTh = threads.find(t => t.thread_id === vowifiActiveThreadId);
+    if (!activeTh) {
+      detailEl.innerHTML = '<div class="text-slate-500 text-center py-10">暂无会话内容</div>';
+    } else {
+      const bubbles = (activeTh.messages || []).map(m => {
+        const isOut = m.direction === 'outbound';
+        const alignCls = isOut ? 'ml-6 bg-cyan-950/45 border-cyan-700/50' : 'mr-6 bg-slate-900/90 border-slate-800';
+        const chTag = m.channel === 'cellular'
+          ? '<span class="px-1 py-0.5 rounded text-[9px] bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">蜂窝</span>'
+          : '<span class="px-1 py-0.5 rounded text-[9px] bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">VoWiFi</span>';
+        const otpBtn = m.otp_code
+          ? `<button data-action="copyText" data-stop-prop="1" ${dataArgs(m.otp_code, '验证码')} class="px-2 py-0.5 rounded bg-cyan-500/25 hover:bg-cyan-500/35 text-cyan-200 border border-cyan-500/40 font-mono text-[10px]">复制 ${escapeHtml(m.otp_code)} 📋</button>`
+          : '';
+        return `
+          <div class="p-2.5 rounded-xl border ${alignCls} space-y-1">
+            <div class="flex flex-wrap items-center justify-between gap-1.5 text-[10px] text-slate-400">
+              <div class="flex items-center gap-1.5">${chTag}<span>${isOut ? '发出' : (m.kind === 'call' ? '来电' : '收到')}</span>${_deliveryPillHtml(m)}${otpBtn}</div>
+              <span class="font-mono text-slate-500">${escapeHtml(m.time || '')}</span>
+            </div>
+            <div class="text-slate-100 break-words leading-relaxed">${escapeHtml(m.text || '')}</div>
+          </div>
+        `;
+      }).join('');
+      detailEl.innerHTML = `
+        <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800">
+          <div class="font-mono font-bold text-white">${escapeHtml(activeTh.peer || '')}</div>
+          <span class="text-[10px] text-slate-400">${escapeHtml(activeTh.card_label || '')}${activeTh.card_phone ? ` · <span class="font-mono text-emerald-300">${escapeHtml(activeTh.card_phone)}</span>` : ''} (${activeTh.total_count || 0} 条)</span>
+        </div>
+        <div class="space-y-2">${bubbles}</div>
+      `;
+    }
+  }
+
+  const listEl = document.getElementById('vowifi-messages-list');
+  if (listEl) {
+    if (!items.length) {
+      listEl.innerHTML = '<div class="text-slate-500 text-center py-4">暂无 VoWiFi 或蜂窝短信记录</div>';
+    } else {
+      listEl.innerHTML = items.map(m => {
+        const dirLabel = m.kind === 'call' ? '📞 来电拒接' : (m.direction === 'outbound' ? '📤 已发送' : '📥 收到短信');
+        const dirCls = m.kind === 'call' ? 'bg-amber-500/15 text-amber-300 border-amber-500/30' : (m.direction === 'outbound' ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30' : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30');
+        const chTag = m.channel === 'cellular'
+          ? '<span class="px-1.5 py-0.5 rounded text-[10px] bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">蜂窝</span>'
+          : '<span class="px-1.5 py-0.5 rounded text-[10px] bg-slate-800 text-slate-300 border border-slate-700">VoWiFi</span>';
+        const otpBtn = m.otp_code
+          ? `<button data-action="copyText" data-stop-prop="1" ${dataArgs(m.otp_code, '验证码')} class="px-2 py-0.5 rounded bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-200 border border-cyan-500/40 font-mono">复制验证码 ${escapeHtml(m.otp_code)} 📋</button>`
+          : '';
+        return `
+          <div class="p-3 rounded-xl bg-slate-900/75 border border-slate-800 space-y-1">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="px-1.5 py-0.5 rounded text-[10px] border ${dirCls}">${dirLabel}</span>
+                ${chTag}
+                <span class="px-1.5 py-0.5 rounded text-[10px] bg-slate-800 text-slate-300">${escapeHtml(m.card_label || '')}${m.card_phone ? ` · ${escapeHtml(m.card_phone)}` : ''}</span>
+                <span class="font-mono font-semibold text-white">${escapeHtml(m.peer || '未知')}</span>
+                ${_deliveryPillHtml(m)}
+                ${otpBtn}
+              </div>
+              <span class="text-[10px] font-mono text-slate-500">${escapeHtml(m.time || '')}</span>
+            </div>
+            <div class="text-slate-200 break-words leading-relaxed">${escapeHtml(m.text || '')}</div>
+          </div>
+        `;
+      }).join('');
+    }
+  }
+}
+
+async function selectVowifiThread(threadId) {
+  vowifiActiveThreadId = threadId;
+  const threads = (vowifiInboxData && vowifiInboxData.threads) || [];
+  const th = threads.find(t => t.thread_id === threadId);
+  const toEl = document.getElementById('vowifi-sms-to');
+  if (th && toEl && /^\+?[0-9]{3,20}$/.test(String(th.peer || '').trim())) {
+    toEl.value = th.peer.trim();
+  }
+  renderVowifiInbox();
+  if (th && th.unread_count > 0) {
+    await apiCall('vowifi.mark_read', { peer: th.peer, iccid_masked: th.iccid_masked || '' });
+    loadVowifiMessages(false);
+  }
+}
+
+async function markAllVowifiRead() {
+  const res = await apiCall('vowifi.mark_read', { all: true });
+  if (res && res.ok) {
+    showToast(`已标记 ${res.marked || 0} 条消息为已读`);
+    loadVowifiMessages(false);
+  }
+}
+
+async function exportVowifiMessages(fmt) {
+  const filters = _getVowifiInboxFilters();
+  filters.format = fmt || 'html';
+  showToast(`正在生成 ${String(filters.format).toUpperCase()} 归档文件...`);
+  const res = await apiCall('vowifi.export_messages', filters);
+  if (!res || !res.ok || !res.content) {
+    showToast((res && res.error) || '导出失败', false);
+    return;
+  }
+  const blob = new Blob([res.content], { type: res.mime || 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = res.filename || `u30air-sms.${filters.format}`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  showToast(`已导出 ${res.count || 0} 条记录 (${res.filename})`);
+}
+
+async function clearVowifiMessages() {
+  if (!confirm('确定清空所有已记录的 VoWiFi 短信与来电记录吗？')) return;
+  const res = await apiCall('vowifi.messages_clear', {});
+  if (res && res.ok) {
+    showToast(res.msg || '已清空记录');
+    loadVowifiMessages();
+  } else {
+    showToast('清空失败: ' + ((res && res.error) || ''), false);
+  }
+}
+
+let _esimDropzoneBound = false;
+function initEsimQrDropzoneEvents() {
+  if (_esimDropzoneBound) return;
+  const dz = document.getElementById('esim-qr-dropzone');
+  if (!dz) return;
+  _esimDropzoneBound = true;
+  dz.addEventListener('dragover', onEsimQrDragOver);
+  dz.addEventListener('dragleave', onEsimQrDragLeave);
+  dz.addEventListener('drop', onEsimQrDrop);
+}
+initEsimQrDropzoneEvents();
+
+window.registerActions({
+  getSelectedEsimSlot,
+  jumpToEsimTab,
+  onEsimSlotChange,
+  copyEsimEid,
+  ensureJsQrLoaded,
+  decodeQrFromFile,
+  onEsimQrFileSelect,
+  onEsimQrDragOver,
+  onEsimQrDragLeave,
+  onEsimQrDrop,
+  onEsimLpaInput,
+  syncLpaFromParts,
+  clearEsimForm,
+  loadSimKeepalive,
+  openKeepaliveModal,
+  closeKeepaliveModal,
+  setKeepaliveQuickDays,
+  saveKeepaliveModal,
+  promptSimKeepalive,
+  saveEsimDefaultSmdp,
+  touchSimKeepalive,
+  resetStandbyEsimSlot,
+  loadEsimOverview,
+  renderEsimErrorState,
+  renderEsimOverview,
+  renderEsimDownloadBanner,
+  startEsimDownloadPolling,
+  submitEsimDownload,
+  toggleEsimProfile,
+  promptEsimNickname,
+  promptEsimPhone,
+  confirmDeleteEsimProfile,
+  processEsimNotifications,
+  removeEsimNotifications,
+  switchEsimSubtab,
+  refreshEsimWorkspace,
+  quickToggleVowifiFromHero,
+  copyHeroVowifiMsisdn,
+  openCardInbox,
+  stopVowifiPolling,
+  isVowifiVisible,
+  isVowifiInboxVisible,
+  syncVowifiPolling,
+  loadVowifiStatus,
+  renderVowifiStatus,
+  renderVowifiCardPolicies,
+  onVowifiPresetChange,
+  onVowifiRouteModeChange,
+  collectVowifiFormPayload,
+  saveCurrentVowifiPolicy,
+  deleteVowifiPolicy,
+  saveVowifiConfig,
+  controlVowifiService,
+  renderVowifiEntitlementResult,
+  sendVowifiUssd,
+  checkVowifiEntitlement,
+  controlVowifiCall,
+  runVowifiSimCheck,
+  runVowifiProbe,
+  pollVowifiProbe,
+  renderVowifiProbeState,
+  sendVowifiSms,
+  setVowifiInboxView,
+  onVowifiInboxFilterChange,
+  loadVowifiMessages,
+  renderVowifiInbox,
+  selectVowifiThread,
+  markAllVowifiRead,
+  exportVowifiMessages,
+  clearVowifiMessages
+});

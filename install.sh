@@ -121,11 +121,21 @@ elif [[ -t 0 && "${OPT_MIHOMO}" -eq 0 && "${OPT_BATTERY}" -eq 0 && "${OPT_KEEP_O
 fi
 
 echo "[1/6] Installing u30air-webui files to ${INSTALL_DIR} ..."
-mkdir -p "${INSTALL_DIR}/web" "${INSTALL_DIR}/bin" "${INSTALL_DIR}/service"
+mkdir -p "${INSTALL_DIR}/web" "${INSTALL_DIR}/modules" "${INSTALL_DIR}/web/modules" "${INSTALL_DIR}/bin" "${INSTALL_DIR}/service"
 cp -f "${SRC_DIR}/server.py" "${INSTALL_DIR}/server.py"
+rm -f "${INSTALL_DIR}/modules/"*.py "${INSTALL_DIR}/vpn_overlay.json"
+if [[ -d "${SRC_DIR}/modules" ]] && compgen -G "${SRC_DIR}/modules/*.py" >/dev/null; then
+  cp -f "${SRC_DIR}/modules/"*.py "${INSTALL_DIR}/modules/"
+  chmod 644 "${INSTALL_DIR}/modules/"*.py
+fi
 cp -f "${SRC_DIR}/web/index.html" "${INSTALL_DIR}/web/index.html"
 cp -f "${SRC_DIR}/web/app.css" "${INSTALL_DIR}/web/app.css"
 cp -f "${SRC_DIR}/web/app.js" "${INSTALL_DIR}/web/app.js"
+rm -f "${INSTALL_DIR}/web/modules/"*.js
+if [[ -d "${SRC_DIR}/web/modules" ]] && compgen -G "${SRC_DIR}/web/modules/*.js" >/dev/null; then
+  cp -f "${SRC_DIR}/web/modules/"*.js "${INSTALL_DIR}/web/modules/"
+  chmod 644 "${INSTALL_DIR}/web/modules/"*.js
+fi
 if [[ -f "${SRC_DIR}/web/jsqr.min.js" ]]; then
   cp -f "${SRC_DIR}/web/jsqr.min.js" "${INSTALL_DIR}/web/jsqr.min.js"
 fi

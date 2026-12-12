@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>U30Air Linux · 智能控制台</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='1' x2='1' y2='0'%3E%3Cstop offset='0' stop-color='%2306b6d4'/%3E%3Cstop offset='1' stop-color='%234f46e5'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Ctext x='32' y='41' text-anchor='middle' fill='%23fff' font-family='system-ui,sans-serif' font-weight='900' font-size='26'%3E5G%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/app.css?v=09ea8c57">
+  <link rel="stylesheet" href="/app.css?v=7b4e94bc">
 </head>
 <body class="bg-[#0b0f19] text-slate-200 font-sans antialiased min-h-screen flex flex-col scrollbar-thin selection:bg-cyan-500 selection:text-white relative">
 
@@ -29,7 +29,7 @@
         </div>
         <div>
           <label class="text-slate-300 font-medium">登录密码</label>
-          <input type="password" id="login-pass" class="w-full mt-1 bg-slate-900/90 border border-slate-700 rounded-xl px-3.5 py-2.5 text-white focus:outline-none focus:border-cyan-400 transition" placeholder="系统登录密码" onkeydown="if(event.key==='Enter')doLogin()">
+          <input type="password" id="login-pass" class="w-full mt-1 bg-slate-900/90 border border-slate-700 rounded-xl px-3.5 py-2.5 text-white focus:outline-none focus:border-cyan-400 transition" placeholder="系统登录密码" data-enter-action="doLogin">
         </div>
         <div class="flex items-center justify-between text-slate-400">
           <label class="flex items-center gap-2 cursor-pointer">
@@ -40,7 +40,7 @@
 
         <div id="login-error-msg" class="text-rose-400 text-xs text-center py-1 hidden"></div>
 
-        <button type="button" onclick="doLogin()" id="btn-login" class="w-full py-2.5 bg-gradient-to-r from-cyan-500 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-white font-bold rounded-xl shadow-lg shadow-cyan-500/25 transition">
+        <button type="button" data-action="doLogin" id="btn-login" class="w-full py-2.5 bg-gradient-to-r from-cyan-500 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-white font-bold rounded-xl shadow-lg shadow-cyan-500/25 transition">
           立即登录
         </button>
       </div>
@@ -75,23 +75,23 @@
 
       <!-- 快捷操作与状态按钮 -->
       <div class="flex items-center gap-2 sm:gap-2.5">
-        <button type="button" onclick="openPasswordModal()" title="点击修改面板与 SSH 系统密码" class="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-slate-800/60 hover:bg-slate-800 border border-slate-800 hover:border-cyan-500/40 text-xs text-slate-300 hover:text-white transition">
+        <button type="button" data-action="openPasswordModal" title="点击修改面板与 SSH 系统密码" class="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-slate-800/60 hover:bg-slate-800 border border-slate-800 hover:border-cyan-500/40 text-xs text-slate-300 hover:text-white transition">
           <svg class="w-3.5 h-3.5 text-cyan-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"></path></svg>
           <span id="top-user-name" class="font-mono">ubuntu</span>
         </button>
-        <button type="button" onclick="fetchOverview(true)" title="立即刷新数据" class="p-2 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 transition flex items-center gap-1.5 text-xs">
+        <button type="button" data-action="fetchOverview" data-args="[true]" title="立即刷新数据" class="p-2 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 transition flex items-center gap-1.5 text-xs">
           <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path></svg>
           <span class="hidden sm:inline">刷新</span>
         </button>
-        <button type="button" onclick="openPasswordModal()" title="修改面板与 SSH 系统密码" class="p-2 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-300 hover:text-cyan-400 border border-slate-700 transition text-xs flex items-center gap-1">
+        <button type="button" data-action="openPasswordModal" title="修改面板与 SSH 系统密码" class="p-2 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-300 hover:text-cyan-400 border border-slate-700 transition text-xs flex items-center gap-1">
           <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z"></path></svg>
           <span class="hidden sm:inline">改密</span>
         </button>
-        <button type="button" onclick="doLogout()" title="退出登录" class="p-2 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-400 hover:text-rose-400 border border-slate-700 transition text-xs flex items-center gap-1">
+        <button type="button" data-action="doLogout" title="退出登录" class="p-2 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-400 hover:text-rose-400 border border-slate-700 transition text-xs flex items-center gap-1">
           <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"></path></svg>
           <span class="hidden sm:inline">退出</span>
         </button>
-        <button type="button" onclick="quickAction('reboot')" class="px-3 py-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/20 transition text-xs font-medium flex items-center gap-1.5">
+        <button type="button" data-action="quickAction" data-arg="reboot" class="px-3 py-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/20 transition text-xs font-medium flex items-center gap-1.5">
           <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"></path></svg>
           <span>重启</span>
         </button>
@@ -101,18 +101,18 @@
     <!-- 11 个核心功能二级 Tab 切换栏 -->
     <div class="max-w-7xl mx-auto px-4 sm:px-6 overflow-x-auto scrollbar-thin">
       <nav class="flex space-x-1 border-t border-slate-800/60 py-1.5 text-xs font-medium" id="tab-nav-bar">
-        <button type="button" onclick="switchTab('overview')" class="tab-btn nav-tab-active px-3 py-1.5 rounded-lg border-b-2 border-transparent text-slate-400 hover:text-slate-200 transition whitespace-nowrap" data-tab="overview">概览</button>
-        <button type="button" onclick="switchTab('network')" class="tab-btn px-3 py-1.5 rounded-lg border-b-2 border-transparent text-slate-400 hover:text-slate-200 transition whitespace-nowrap" data-tab="network">移动网络</button>
-        <button type="button" onclick="switchTab('esim')" class="tab-btn px-3 py-1.5 rounded-lg border-b-2 border-transparent text-slate-400 hover:text-slate-200 transition whitespace-nowrap flex items-center gap-1" data-tab="esim">eSIM / VoWiFi <span id="nav-esim-count" class="hidden px-1.5 py-0.5 rounded-full text-[10px] bg-purple-500/20 text-purple-300 border border-purple-500/30 font-mono">0</span><span id="nav-vowifi-unread" class="hidden px-1.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-emerald-500 text-black leading-none">0</span></button>
-        <button type="button" onclick="switchTab('sms')" class="tab-btn px-3 py-1.5 rounded-lg border-b-2 border-transparent text-slate-400 hover:text-slate-200 transition whitespace-nowrap" data-tab="sms">短信</button>
-        <button type="button" onclick="switchTab('at')" class="tab-btn px-3 py-1.5 rounded-lg border-b-2 border-transparent text-slate-400 hover:text-slate-200 transition whitespace-nowrap" data-tab="at">AT 终端</button>
-        <button type="button" onclick="switchTab('traffic')" class="tab-btn px-3 py-1.5 rounded-lg border-b-2 border-transparent text-slate-400 hover:text-slate-200 transition whitespace-nowrap" data-tab="traffic">流量统计</button>
-        <button type="button" onclick="switchTab('wifi')" class="tab-btn px-3 py-1.5 rounded-lg border-b-2 border-transparent text-slate-400 hover:text-slate-200 transition whitespace-nowrap flex items-center gap-1" data-tab="wifi">Wi-Fi <span id="nav-wifi-count" class="hidden px-1.5 py-0.5 rounded-full text-[10px] bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 font-mono">0</span></button>
-        <button type="button" onclick="switchTab('vpn')" class="tab-btn px-3 py-1.5 rounded-lg border-b-2 border-transparent text-slate-400 hover:text-slate-200 transition whitespace-nowrap" data-tab="vpn">VPN</button>
-        <button type="button" onclick="switchTab('power')" class="tab-btn px-3 py-1.5 rounded-lg border-b-2 border-transparent text-slate-400 hover:text-slate-200 transition whitespace-nowrap" data-tab="power">电源和 CPU</button>
-        <button type="button" onclick="switchTab('system')" class="tab-btn px-3 py-1.5 rounded-lg border-b-2 border-transparent text-slate-400 hover:text-slate-200 transition whitespace-nowrap" data-tab="system">系统</button>
-        <button type="button" onclick="switchTab('update')" class="tab-btn px-3 py-1.5 rounded-lg border-b-2 border-transparent text-slate-400 hover:text-slate-200 transition whitespace-nowrap" data-tab="update">更新</button>
-        <button type="button" onclick="switchTab('backup')" class="tab-btn px-3 py-1.5 rounded-lg border-b-2 border-transparent text-slate-400 hover:text-slate-200 transition whitespace-nowrap" data-tab="backup">备份</button>
+        <button type="button" data-action="switchTab" data-arg="overview" class="tab-btn nav-tab-active px-3 py-1.5 rounded-lg border-b-2 border-transparent text-slate-400 hover:text-slate-200 transition whitespace-nowrap" data-tab="overview">概览</button>
+        <button type="button" data-action="switchTab" data-arg="network" class="tab-btn px-3 py-1.5 rounded-lg border-b-2 border-transparent text-slate-400 hover:text-slate-200 transition whitespace-nowrap" data-tab="network">移动网络</button>
+        <button type="button" data-action="switchTab" data-arg="esim" class="tab-btn px-3 py-1.5 rounded-lg border-b-2 border-transparent text-slate-400 hover:text-slate-200 transition whitespace-nowrap flex items-center gap-1" data-tab="esim">eSIM / VoWiFi <span id="nav-esim-count" class="hidden px-1.5 py-0.5 rounded-full text-[10px] bg-purple-500/20 text-purple-300 border border-purple-500/30 font-mono">0</span><span id="nav-vowifi-unread" class="hidden px-1.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-emerald-500 text-black leading-none">0</span></button>
+        <button type="button" data-action="switchTab" data-arg="sms" class="tab-btn px-3 py-1.5 rounded-lg border-b-2 border-transparent text-slate-400 hover:text-slate-200 transition whitespace-nowrap" data-tab="sms">短信</button>
+        <button type="button" data-action="switchTab" data-arg="at" class="tab-btn px-3 py-1.5 rounded-lg border-b-2 border-transparent text-slate-400 hover:text-slate-200 transition whitespace-nowrap" data-tab="at">AT 终端</button>
+        <button type="button" data-action="switchTab" data-arg="traffic" class="tab-btn px-3 py-1.5 rounded-lg border-b-2 border-transparent text-slate-400 hover:text-slate-200 transition whitespace-nowrap" data-tab="traffic">流量统计</button>
+        <button type="button" data-action="switchTab" data-arg="wifi" class="tab-btn px-3 py-1.5 rounded-lg border-b-2 border-transparent text-slate-400 hover:text-slate-200 transition whitespace-nowrap flex items-center gap-1" data-tab="wifi">Wi-Fi <span id="nav-wifi-count" class="hidden px-1.5 py-0.5 rounded-full text-[10px] bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 font-mono">0</span></button>
+        <button type="button" data-action="switchTab" data-arg="vpn" class="tab-btn px-3 py-1.5 rounded-lg border-b-2 border-transparent text-slate-400 hover:text-slate-200 transition whitespace-nowrap" data-tab="vpn">VPN</button>
+        <button type="button" data-action="switchTab" data-arg="power" class="tab-btn px-3 py-1.5 rounded-lg border-b-2 border-transparent text-slate-400 hover:text-slate-200 transition whitespace-nowrap" data-tab="power">电源和 CPU</button>
+        <button type="button" data-action="switchTab" data-arg="system" class="tab-btn px-3 py-1.5 rounded-lg border-b-2 border-transparent text-slate-400 hover:text-slate-200 transition whitespace-nowrap" data-tab="system">系统</button>
+        <button type="button" data-action="switchTab" data-arg="update" class="tab-btn px-3 py-1.5 rounded-lg border-b-2 border-transparent text-slate-400 hover:text-slate-200 transition whitespace-nowrap" data-tab="update">更新</button>
+        <button type="button" data-action="switchTab" data-arg="backup" class="tab-btn px-3 py-1.5 rounded-lg border-b-2 border-transparent text-slate-400 hover:text-slate-200 transition whitespace-nowrap" data-tab="backup">备份</button>
       </nav>
     </div>
   </header>
@@ -133,7 +133,7 @@
             <div class="text-slate-300 text-[11px] font-mono mt-0.5" id="ov-traffic-alert-desc">本周期已使用 --</div>
           </div>
         </div>
-        <button type="button" onclick="switchTab('traffic')" class="px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/40 font-semibold transition shrink-0 self-start sm:self-auto">
+        <button type="button" data-action="switchTab" data-arg="traffic" class="px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/40 font-semibold transition shrink-0 self-start sm:self-auto">
           管理流量限额 &rarr;
         </button>
       </div>
@@ -380,7 +380,7 @@
                     </span>
                     <div class="flex items-center gap-2">
                       <span class="text-slate-300 font-mono text-[11px]" id="ov-ram-txt">-- / 1.4G</span>
-                      <button type="button" onclick="dropSystemCaches()" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-cyan-400 border border-slate-700 text-[10px] transition" title="安全释放 Linux PageCache 缓存，回收空闲内存">释放缓存</button>
+                      <button type="button" data-action="dropSystemCaches" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-cyan-400 border border-slate-700 text-[10px] transition" title="安全释放 Linux PageCache 缓存，回收空闲内存">释放缓存</button>
                     </div>
                   </div>
                   <div class="w-full bg-slate-800/90 rounded-full h-1.5 overflow-hidden">
@@ -423,8 +423,8 @@
                     公网 IPv4
                   </span>
                   <div class="flex items-center gap-1.5">
-                    <span class="font-mono text-emerald-400 font-bold text-xs tracking-tight select-all cursor-pointer hover:underline" id="ov-cell-ipv4" title="点击复制公网 IPv4" onclick="copyToClipboard(this.innerText, '公网 IPv4')">读取中...</span>
-                    <button type="button" onclick="copyToClipboard(document.getElementById('ov-cell-ipv4').innerText, '公网 IPv4')" class="text-slate-500 hover:text-slate-300 transition" title="复制公网 IPv4">
+                    <span class="font-mono text-emerald-400 font-bold text-xs tracking-tight select-all cursor-pointer hover:underline" id="ov-cell-ipv4" title="点击复制公网 IPv4" data-action="copySelfText" data-arg="公网 IPv4">读取中...</span>
+                    <button type="button" data-action="copyElemText" data-arg="ov-cell-ipv4" data-arg2="公网 IPv4" class="text-slate-500 hover:text-slate-300 transition" title="复制公网 IPv4">
                       <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"></path></svg>
                     </button>
                   </div>
@@ -437,8 +437,8 @@
                     公网 IPv6
                   </span>
                   <div class="flex items-start justify-end gap-1.5 max-w-[210px] sm:max-w-[240px]">
-                    <span class="font-mono text-cyan-400 font-medium text-[11px] sm:text-xs text-right break-all leading-snug select-all cursor-pointer hover:underline" id="ov-cell-ipv6" title="点击复制 IPv6" onclick="copyToClipboard(this.innerText, 'IPv6')">读取中...</span>
-                    <button type="button" onclick="copyToClipboard(document.getElementById('ov-cell-ipv6').innerText, 'IPv6')" class="text-slate-500 hover:text-slate-300 transition shrink-0 pt-0.5" title="复制 IPv6">
+                    <span class="font-mono text-cyan-400 font-medium text-[11px] sm:text-xs text-right break-all leading-snug select-all cursor-pointer hover:underline" id="ov-cell-ipv6" title="点击复制 IPv6" data-action="copySelfText" data-arg="IPv6">读取中...</span>
+                    <button type="button" data-action="copyElemText" data-arg="ov-cell-ipv6" data-arg2="IPv6" class="text-slate-500 hover:text-slate-300 transition shrink-0 pt-0.5" title="复制 IPv6">
                       <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"></path></svg>
                     </button>
                   </div>
@@ -454,14 +454,14 @@
               <span class="text-[10px] text-slate-500 font-mono">蜂窝链路自愈</span>
             </div>
             <div class="grid grid-cols-2 gap-2">
-              <button type="button" onclick="quickAction('reconnect-data')" class="p-2.5 bg-slate-900/90 hover:bg-slate-800/90 border border-slate-800/90 hover:border-cyan-500/40 rounded-xl text-left transition group">
+              <button type="button" data-action="quickAction" data-arg="reconnect-data" class="p-2.5 bg-slate-900/90 hover:bg-slate-800/90 border border-slate-800/90 hover:border-cyan-500/40 rounded-xl text-left transition group">
                 <div class="text-xs text-cyan-400 group-hover:text-cyan-300 font-medium flex items-center gap-1.5">
                   <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path></svg>
                   重连蜂窝数据
                 </div>
                 <div class="text-[10px] text-slate-500 mt-0.5">重置移动网络拨号</div>
               </button>
-              <button type="button" onclick="quickAction('restart-modem')" class="p-2.5 bg-slate-900/90 hover:bg-slate-800/90 border border-slate-800/90 hover:border-indigo-500/40 rounded-xl text-left transition group">
+              <button type="button" data-action="quickAction" data-arg="restart-modem" class="p-2.5 bg-slate-900/90 hover:bg-slate-800/90 border border-slate-800/90 hover:border-indigo-500/40 rounded-xl text-left transition group">
                 <div class="text-xs text-indigo-400 group-hover:text-indigo-300 font-medium flex items-center gap-1.5">
                   <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10"></path></svg>
                   重启调制解调器
@@ -470,10 +470,10 @@
               </button>
             </div>
             <div class="grid grid-cols-4 gap-1.5 text-[11px] font-mono">
-              <button type="button" onclick="quickLockBand('41')" class="py-1.5 px-1.5 rounded-lg bg-slate-900/90 hover:bg-cyan-950/60 border border-slate-800 hover:border-cyan-500/40 text-cyan-300 transition text-center" title="快速锁定移动主力频段 N41">锁 N41</button>
-              <button type="button" onclick="quickLockBand('78')" class="py-1.5 px-1.5 rounded-lg bg-slate-900/90 hover:bg-cyan-950/60 border border-slate-800 hover:border-cyan-500/40 text-cyan-300 transition text-center" title="快速锁定电信/联通主力频段 N78">锁 N78</button>
-              <button type="button" onclick="quickLockBand('28')" class="py-1.5 px-1.5 rounded-lg bg-slate-900/90 hover:bg-cyan-950/60 border border-slate-800 hover:border-cyan-500/40 text-cyan-300 transition text-center" title="快速锁定 700M 黄金穿墙频段 N28">锁 N28</button>
-              <button type="button" onclick="quickLockBand('unlock')" class="py-1.5 px-1.5 rounded-lg bg-slate-900/90 hover:bg-emerald-950/60 border border-slate-800 hover:border-emerald-500/40 text-emerald-300 transition text-center" title="恢复全频段自动选网">全频段</button>
+              <button type="button" data-action="quickLockBand" data-arg="41" class="py-1.5 px-1.5 rounded-lg bg-slate-900/90 hover:bg-cyan-950/60 border border-slate-800 hover:border-cyan-500/40 text-cyan-300 transition text-center" title="快速锁定移动主力频段 N41">锁 N41</button>
+              <button type="button" data-action="quickLockBand" data-arg="78" class="py-1.5 px-1.5 rounded-lg bg-slate-900/90 hover:bg-cyan-950/60 border border-slate-800 hover:border-cyan-500/40 text-cyan-300 transition text-center" title="快速锁定电信/联通主力频段 N78">锁 N78</button>
+              <button type="button" data-action="quickLockBand" data-arg="28" class="py-1.5 px-1.5 rounded-lg bg-slate-900/90 hover:bg-cyan-950/60 border border-slate-800 hover:border-cyan-500/40 text-cyan-300 transition text-center" title="快速锁定 700M 黄金穿墙频段 N28">锁 N28</button>
+              <button type="button" data-action="quickLockBand" data-arg="unlock" class="py-1.5 px-1.5 rounded-lg bg-slate-900/90 hover:bg-emerald-950/60 border border-slate-800 hover:border-emerald-500/40 text-emerald-300 transition text-center" title="恢复全频段自动选网">全频段</button>
             </div>
           </div>
         </div>
@@ -496,13 +496,13 @@
             </span>
           </div>
           <div class="flex flex-wrap items-center gap-2">
-            <button type="button" onclick="loadCellularHealth(true)" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-xs font-medium transition">
+            <button type="button" data-action="loadCellularHealth" data-args="[true]" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-xs font-medium transition">
               🔄 重新体检
             </button>
-            <button type="button" onclick="fastRedialCellular()" id="btn-fast-redial" class="px-3 py-1.5 rounded-xl bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300 border border-indigo-500/40 text-xs font-semibold transition" title="跳过 15s 冷启动等待，秒级重启数据拨号刷新公网 IPv4 / IPv6">
+            <button type="button" data-action="fastRedialCellular" id="btn-fast-redial" class="px-3 py-1.5 rounded-xl bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300 border border-indigo-500/40 text-xs font-semibold transition" title="跳过 15s 冷启动等待，秒级重启数据拨号刷新公网 IPv4 / IPv6">
               ⚡ 秒换公网 IP (快速重拨)
             </button>
-            <button type="button" onclick="toggleAirplaneMode()" id="btn-airplane-mode" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-amber-500/20 text-slate-300 hover:text-amber-300 border border-slate-700 text-xs font-medium transition" title="一键关闭或恢复全部基带射频">
+            <button type="button" data-action="toggleAirplaneMode" id="btn-airplane-mode" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-amber-500/20 text-slate-300 hover:text-amber-300 border border-slate-700 text-xs font-medium transition" title="一键关闭或恢复全部基带射频">
               ✈️ 飞行模式: 关
             </button>
           </div>
@@ -533,10 +533,10 @@
             </p>
           </div>
           <div class="flex flex-wrap items-center gap-2 shrink-0">
-            <button type="button" id="btn-enable-sim-hot" onclick="enableDualSimHot()" class="hidden px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 text-xs font-semibold transition">
+            <button type="button" id="btn-enable-sim-hot" data-action="enableDualSimHot" class="hidden px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 text-xs font-semibold transition">
               🔧 一键激活双卡热切通道
             </button>
-            <button type="button" onclick="loadSimOverview(true)" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-xs font-medium transition">
+            <button type="button" data-action="loadSimOverview" data-args="[true]" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-xs font-medium transition">
               刷新双卡状态
             </button>
           </div>
@@ -553,7 +553,7 @@
           </div>
           <div class="flex items-center gap-2 shrink-0">
             <span id="sim-flash-countdown" class="hidden px-2.5 py-1 rounded-lg bg-slate-900 font-mono font-bold text-amber-300 border border-amber-500/30">120s</span>
-            <button type="button" id="btn-cancel-flash" onclick="cancelFlashSwitch()" class="hidden px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/40 font-semibold transition">
+            <button type="button" id="btn-cancel-flash" data-action="cancelFlashSwitch" class="hidden px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/40 font-semibold transition">
               立即切回主卡
             </button>
           </div>
@@ -580,8 +580,8 @@
                 <p class="text-xs text-slate-400 mt-0.5">实时监控活动卡槽 5G/4G 签约速率与双栈地址</p>
               </div>
               <div class="flex items-center gap-2">
-                <button type="button" onclick="fastRedialCellular()" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-400 border border-slate-700 text-xs transition" title="秒级重拨刷新公网 IP">快速重拨</button>
-                <button type="button" onclick="toggleMobileData()" id="btn-toggle-data" class="px-3 py-1 rounded-lg bg-emerald-500 text-black font-semibold text-xs transition">数据已开启</button>
+                <button type="button" data-action="fastRedialCellular" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-400 border border-slate-700 text-xs transition" title="秒级重拨刷新公网 IP">快速重拨</button>
+                <button type="button" data-action="toggleMobileData" id="btn-toggle-data" class="px-3 py-1 rounded-lg bg-emerald-500 text-black font-semibold text-xs transition">数据已开启</button>
               </div>
             </div>
 
@@ -650,15 +650,15 @@
             <div class="space-y-2 text-xs divide-y divide-slate-800/60" id="sim-info-box">
               <div class="pt-2 flex justify-between items-center">
                 <span class="text-slate-400">蜂窝公网 IPv4</span>
-                <span class="text-emerald-400 font-mono font-bold text-xs select-all cursor-pointer hover:underline" id="net-ip" title="点击复制公网 IPv4" onclick="copyToClipboard(this.innerText, '公网 IPv4')">读取中...</span>
+                <span class="text-emerald-400 font-mono font-bold text-xs select-all cursor-pointer hover:underline" id="net-ip" title="点击复制公网 IPv4" data-action="copySelfText" data-arg="公网 IPv4">读取中...</span>
               </div>
               <div class="pt-2 flex justify-between items-center">
                 <span class="text-slate-400">蜂窝内网 IPv4</span>
-                <span class="text-slate-300 font-mono text-xs select-all cursor-pointer hover:underline" id="net-local-ip" title="点击复制内网 IPv4" onclick="copyToClipboard(this.innerText, '内网 IPv4')">--</span>
+                <span class="text-slate-300 font-mono text-xs select-all cursor-pointer hover:underline" id="net-local-ip" title="点击复制内网 IPv4" data-action="copySelfText" data-arg="内网 IPv4">--</span>
               </div>
               <div class="pt-2 flex justify-between items-start">
                 <span class="text-slate-400 shrink-0 pt-0.5">蜂窝移动 IPv6</span>
-                <span class="text-cyan-400 font-mono font-medium text-[11px] sm:text-xs text-right break-all max-w-[240px] select-all cursor-pointer hover:underline" id="net-ipv6" title="点击复制 IPv6" onclick="copyToClipboard(this.innerText, 'IPv6')">--</span>
+                <span class="text-cyan-400 font-mono font-medium text-[11px] sm:text-xs text-right break-all max-w-[240px] select-all cursor-pointer hover:underline" id="net-ipv6" title="点击复制 IPv6" data-action="copySelfText" data-arg="IPv6">--</span>
               </div>
             </div>
           </div>
@@ -694,34 +694,34 @@
                   <p class="text-xs text-slate-400 mt-0.5">锁定指定主力频段，防止展锐 T760 基带向弱信号频段漂移</p>
                 </div>
                 <div class="flex items-center gap-2">
-                  <select id="net-lock-mode" onchange="applyNetMode(this.value)" class="bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1 text-white font-mono text-xs focus:outline-none focus:border-cyan-500">
+                  <select id="net-lock-mode" data-change="applyNetMode" data-pass="value" class="bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1 text-white font-mono text-xs focus:outline-none focus:border-cyan-500">
                     <option value="auto">制式: 5G/4G 自动</option>
                     <option value="sa">制式: 仅 5G SA</option>
                     <option value="nsa">制式: 5G NSA</option>
                     <option value="4g">制式: 仅 4G LTE</option>
                   </select>
-                  <button type="button" onclick="loadNetworkTab()" class="px-2.5 py-1 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs text-cyan-400 transition">刷新</button>
+                  <button type="button" data-action="loadNetworkTab" class="px-2.5 py-1 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs text-cyan-400 transition">刷新</button>
                 </div>
               </div>
 
               <!-- 一键快捷锁频预设 -->
               <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-xs font-mono">
-                <button type="button" onclick="quickLockBand('41')" class="py-1.5 px-2.5 rounded-xl bg-slate-900/90 hover:bg-cyan-950/60 border border-slate-800 hover:border-cyan-500/40 text-cyan-300 transition flex items-center justify-center gap-1">
+                <button type="button" data-action="quickLockBand" data-arg="41" class="py-1.5 px-2.5 rounded-xl bg-slate-900/90 hover:bg-cyan-950/60 border border-slate-800 hover:border-cyan-500/40 text-cyan-300 transition flex items-center justify-center gap-1">
                   <span>⚡</span> 锁 N41 (移动)
                 </button>
-                <button type="button" onclick="quickLockBand('78')" class="py-1.5 px-2.5 rounded-xl bg-slate-900/90 hover:bg-cyan-950/60 border border-slate-800 hover:border-cyan-500/40 text-cyan-300 transition flex items-center justify-center gap-1">
+                <button type="button" data-action="quickLockBand" data-arg="78" class="py-1.5 px-2.5 rounded-xl bg-slate-900/90 hover:bg-cyan-950/60 border border-slate-800 hover:border-cyan-500/40 text-cyan-300 transition flex items-center justify-center gap-1">
                   <span>⚡</span> 锁 N78 (电/联)
                 </button>
-                <button type="button" onclick="quickLockBand('41,78')" class="py-1.5 px-2.5 rounded-xl bg-slate-900/90 hover:bg-cyan-950/60 border border-slate-800 hover:border-cyan-500/40 text-cyan-300 transition flex items-center justify-center gap-1">
+                <button type="button" data-action="quickLockBand" data-arg="41,78" class="py-1.5 px-2.5 rounded-xl bg-slate-900/90 hover:bg-cyan-950/60 border border-slate-800 hover:border-cyan-500/40 text-cyan-300 transition flex items-center justify-center gap-1">
                   <span>🚀</span> 锁 N41+N78
                 </button>
-                <button type="button" onclick="quickLockBand('28')" class="py-1.5 px-2.5 rounded-xl bg-slate-900/90 hover:bg-cyan-950/60 border border-slate-800 hover:border-cyan-500/40 text-cyan-300 transition flex items-center justify-center gap-1">
+                <button type="button" data-action="quickLockBand" data-arg="28" class="py-1.5 px-2.5 rounded-xl bg-slate-900/90 hover:bg-cyan-950/60 border border-slate-800 hover:border-cyan-500/40 text-cyan-300 transition flex items-center justify-center gap-1">
                   <span>📶</span> 锁 N28 (700M)
                 </button>
-                <button type="button" onclick="applyNetMode('4g')" class="py-1.5 px-2.5 rounded-xl bg-slate-900/90 hover:bg-amber-950/60 border border-slate-800 hover:border-amber-500/40 text-amber-300 transition flex items-center justify-center gap-1" title="弱信号或纯待机收码时切 4G LTE 可降低约 35% 基带发热与功耗">
+                <button type="button" data-action="applyNetMode" data-arg="4g" class="py-1.5 px-2.5 rounded-xl bg-slate-900/90 hover:bg-amber-950/60 border border-slate-800 hover:border-amber-500/40 text-amber-300 transition flex items-center justify-center gap-1" title="弱信号或纯待机收码时切 4G LTE 可降低约 35% 基带发热与功耗">
                   <span>🍃</span> 仅 4G 省电
                 </button>
-                <button type="button" onclick="quickLockBand('unlock')" class="py-1.5 px-2.5 rounded-xl bg-slate-900/90 hover:bg-emerald-950/60 border border-slate-800 hover:border-emerald-500/40 text-emerald-300 transition flex items-center justify-center gap-1">
+                <button type="button" data-action="quickLockBand" data-arg="unlock" class="py-1.5 px-2.5 rounded-xl bg-slate-900/90 hover:bg-emerald-950/60 border border-slate-800 hover:border-emerald-500/40 text-emerald-300 transition flex items-center justify-center gap-1">
                   <span>🔄</span> 全频段自动
                 </button>
               </div>
@@ -795,7 +795,7 @@
               </div>
             </div>
 
-            <button type="button" onclick="saveBandLock()" class="w-full py-2 bg-cyan-600 hover:bg-cyan-500 text-black font-bold text-xs rounded-xl transition mt-2">保存并应用频段锁定配置</button>
+            <button type="button" data-action="saveBandLock" class="w-full py-2 bg-cyan-600 hover:bg-cyan-500 text-black font-bold text-xs rounded-xl transition mt-2">保存并应用频段锁定配置</button>
           </div>
 
           <!-- 分卡槽独立 APN 接入点与国际漫游配置 -->
@@ -806,11 +806,11 @@
                 <p class="text-[11px] text-slate-400">可提前为 SIM 2 (海外卡 / 9eSIM 流量包) 预设专属 APN 与漫游开关，切卡前无需断网</p>
               </div>
               <div class="flex items-center gap-2">
-                <select id="apn-target-slot" onchange="loadSlotApnForm(this.value)" class="bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1 text-cyan-300 font-mono text-xs focus:outline-none focus:border-cyan-500">
+                <select id="apn-target-slot" data-change="loadSlotApnForm" data-pass="value" class="bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1 text-cyan-300 font-mono text-xs focus:outline-none focus:border-cyan-500">
                   <option value="1">目标: SIM 1 (外置卡槽)</option>
                   <option value="2">目标: SIM 2 (内置/改装槽)</option>
                 </select>
-                <button type="button" onclick="saveApnConfig()" class="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs rounded-xl transition shrink-0">保存 APN</button>
+                <button type="button" data-action="saveApnConfig" class="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs rounded-xl transition shrink-0">保存 APN</button>
               </div>
             </div>
             <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
@@ -877,30 +877,30 @@
               <span id="esim-hero-active-card" class="px-2 py-0.5 rounded-lg bg-slate-900/90 text-slate-300 border border-slate-800 font-mono truncate max-w-[240px]">
                 当前启用卡: 检测中...
               </span>
-              <button type="button" id="esim-hero-msisdn" onclick="copyHeroVowifiMsisdn()" class="hidden px-2 py-0.5 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-mono transition" title="点击复制本机号码">
+              <button type="button" id="esim-hero-msisdn" data-action="copyHeroVowifiMsisdn" class="hidden px-2 py-0.5 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-mono transition" title="点击复制本机号码">
                 --
               </button>
-              <button type="button" id="esim-hero-vowifi-pill" onclick="switchEsimSubtab('vowifi')" class="px-2 py-0.5 rounded-lg bg-slate-900/90 hover:border-cyan-500/40 text-slate-300 border border-slate-800 font-mono transition">
+              <button type="button" id="esim-hero-vowifi-pill" data-action="switchEsimSubtab" data-arg="vowifi" class="px-2 py-0.5 rounded-lg bg-slate-900/90 hover:border-cyan-500/40 text-slate-300 border border-slate-800 font-mono transition">
                 📶 VoWiFi: 未启动
               </button>
-              <button type="button" id="esim-hero-tg-pill" onclick="switchEsimSubtab('forward')" class="px-2 py-0.5 rounded-lg bg-slate-900/90 hover:border-sky-500/40 text-slate-400 border border-slate-800 font-mono transition">
+              <button type="button" id="esim-hero-tg-pill" data-action="switchEsimSubtab" data-arg="forward" class="px-2 py-0.5 rounded-lg bg-slate-900/90 hover:border-sky-500/40 text-slate-400 border border-slate-800 font-mono transition">
                 🤖 转发: 检测中...
               </button>
             </div>
           </div>
 
           <div class="flex flex-wrap items-center gap-2 shrink-0">
-            <select id="esim-slot-select" onchange="onEsimSlotChange()" class="bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-cyan-300 font-mono focus:outline-none focus:border-cyan-500">
+            <select id="esim-slot-select" data-change="onEsimSlotChange" class="bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-cyan-300 font-mono focus:outline-none focus:border-cyan-500">
               <option value="2" selected>目标卡槽: SIM 2 (内置/改装槽)</option>
               <option value="1">目标卡槽: SIM 1 (外置卡槽)</option>
             </select>
-            <button type="button" onclick="quickToggleVowifiFromHero()" id="esim-hero-vowifi-toggle" class="px-3 py-1.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/35 text-emerald-300 border border-emerald-500/35 text-xs font-semibold transition">
+            <button type="button" data-action="quickToggleVowifiFromHero" id="esim-hero-vowifi-toggle" class="px-3 py-1.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/35 text-emerald-300 border border-emerald-500/35 text-xs font-semibold transition">
               ▶️ 启动 VoWiFi
             </button>
-            <button type="button" onclick="resetStandbyEsimSlot()" id="btn-esim-sim-reset" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-amber-950/60 text-amber-300 border border-slate-700 text-xs font-semibold transition" title="当待机副卡 AT/芯片偶发无响应时单次软复位卡槽（不影响主流量卡）">
+            <button type="button" data-action="resetStandbyEsimSlot" id="btn-esim-sim-reset" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-amber-950/60 text-amber-300 border border-slate-700 text-xs font-semibold transition" title="当待机副卡 AT/芯片偶发无响应时单次软复位卡槽（不影响主流量卡）">
               🔌 复位待机副卡
             </button>
-            <button type="button" onclick="refreshEsimWorkspace()" id="btn-esim-refresh" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-xs font-semibold transition">
+            <button type="button" data-action="refreshEsimWorkspace" id="btn-esim-refresh" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-xs font-semibold transition">
               🔄 刷新
             </button>
           </div>
@@ -909,23 +909,23 @@
 
       <!-- 5 标签页导航栏：号码卡片 / 短信会话 / VoWiFi 隧道 / 转发与 TG Bot / 写卡与回执 -->
       <div class="flex items-center gap-1.5 bg-slate-900/80 p-1.5 rounded-2xl border border-slate-800/90 overflow-x-auto scrollbar-thin">
-        <button type="button" id="esim-subtab-btn-euicc" onclick="switchEsimSubtab('euicc')" class="subtab-active px-3.5 py-2 rounded-xl text-xs font-semibold text-slate-300 hover:text-white transition flex items-center gap-1.5 whitespace-nowrap shrink-0">
+        <button type="button" id="esim-subtab-btn-euicc" data-action="switchEsimSubtab" data-arg="euicc" class="subtab-active px-3.5 py-2 rounded-xl text-xs font-semibold text-slate-300 hover:text-white transition flex items-center gap-1.5 whitespace-nowrap shrink-0">
           <span>💳</span> 号码卡片
           <span id="esim-tab-prof-count" class="px-1.5 py-0.5 rounded-full text-[10px] font-mono bg-slate-800 text-slate-300 border border-slate-700">0</span>
         </button>
-        <button type="button" id="esim-subtab-btn-inbox" onclick="switchEsimSubtab('inbox')" class="px-3.5 py-2 rounded-xl text-xs font-semibold text-slate-300 hover:text-white transition flex items-center gap-1.5 whitespace-nowrap shrink-0">
+        <button type="button" id="esim-subtab-btn-inbox" data-action="switchEsimSubtab" data-arg="inbox" class="px-3.5 py-2 rounded-xl text-xs font-semibold text-slate-300 hover:text-white transition flex items-center gap-1.5 whitespace-nowrap shrink-0">
           <span>💬</span> 短信会话
           <span id="esim-tab-unread-badge" class="hidden px-1.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-emerald-500 text-black">0</span>
         </button>
-        <button type="button" id="esim-subtab-btn-vowifi" onclick="switchEsimSubtab('vowifi')" class="px-3.5 py-2 rounded-xl text-xs font-semibold text-slate-300 hover:text-white transition flex items-center gap-1.5 whitespace-nowrap shrink-0">
+        <button type="button" id="esim-subtab-btn-vowifi" data-action="switchEsimSubtab" data-arg="vowifi" class="px-3.5 py-2 rounded-xl text-xs font-semibold text-slate-300 hover:text-white transition flex items-center gap-1.5 whitespace-nowrap shrink-0">
           <span>📶</span> VoWiFi 隧道
           <span id="vowifi-tab-badge" class="px-1.5 py-0.5 rounded-full text-[10px] font-mono bg-slate-800 text-slate-400 border border-slate-700">未启动</span>
         </button>
-        <button type="button" id="esim-subtab-btn-forward" onclick="switchEsimSubtab('forward')" class="px-3.5 py-2 rounded-xl text-xs font-semibold text-slate-300 hover:text-white transition flex items-center gap-1.5 whitespace-nowrap shrink-0">
+        <button type="button" id="esim-subtab-btn-forward" data-action="switchEsimSubtab" data-arg="forward" class="px-3.5 py-2 rounded-xl text-xs font-semibold text-slate-300 hover:text-white transition flex items-center gap-1.5 whitespace-nowrap shrink-0">
           <span>🤖</span> 转发与 TG Bot
           <span id="esim-tab-fwd-badge" class="px-1.5 py-0.5 rounded-full text-[10px] font-mono bg-slate-800 text-slate-400 border border-slate-700">未配置</span>
         </button>
-        <button type="button" id="esim-subtab-btn-install" onclick="switchEsimSubtab('install')" class="px-3.5 py-2 rounded-xl text-xs font-semibold text-slate-300 hover:text-white transition flex items-center gap-1.5 whitespace-nowrap shrink-0">
+        <button type="button" id="esim-subtab-btn-install" data-action="switchEsimSubtab" data-arg="install" class="px-3.5 py-2 rounded-xl text-xs font-semibold text-slate-300 hover:text-white transition flex items-center gap-1.5 whitespace-nowrap shrink-0">
           <span>📲</span> 写卡与回执
           <span id="esim-tab-notif-badge" class="hidden px-1.5 py-0.5 rounded-full text-[10px] font-mono bg-amber-500/20 text-amber-300 border border-amber-500/40 font-bold">0</span>
         </button>
@@ -956,7 +956,7 @@
           <div class="glass-card rounded-2xl p-3.5 space-y-1">
             <div class="flex items-center justify-between text-[11px] text-slate-400">
               <span>卡片 32 位 EID</span>
-              <button type="button" onclick="copyEsimEid()" class="text-cyan-400 hover:text-cyan-300 font-mono">复制 📋</button>
+              <button type="button" data-action="copyEsimEid" class="text-cyan-400 hover:text-cyan-300 font-mono">复制 📋</button>
             </div>
             <div id="esim-eid-text" class="font-mono font-bold text-white text-xs truncate select-all">--</div>
             <div id="esim-cert-sub" class="text-[10px] text-slate-500 font-mono">GSMA SGP.22 标准认证</div>
@@ -999,10 +999,10 @@
               <p class="text-[11px] text-slate-400 mt-0.5">启用后可直接通过 VoWiFi 长期挂机收发短信，或使用「⏱️ 闪切收码」，主卡全程不断网。</p>
             </div>
             <div class="flex items-center gap-2 shrink-0">
-              <button type="button" onclick="switchEsimSubtab('inbox')" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-semibold transition">
+              <button type="button" data-action="switchEsimSubtab" data-arg="inbox" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-semibold transition">
                 💬 打开短信收件箱
               </button>
-              <button type="button" onclick="switchEsimSubtab('install')" class="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-purple-600 to-cyan-500 hover:from-purple-500 hover:to-cyan-400 text-white font-bold transition shadow-md shadow-purple-950/40">
+              <button type="button" data-action="switchEsimSubtab" data-arg="install" class="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-purple-600 to-cyan-500 hover:from-purple-500 hover:to-cyan-400 text-white font-bold transition shadow-md shadow-purple-950/40">
                 + 写入新 eSIM
               </button>
             </div>
@@ -1025,18 +1025,18 @@
                 <span>💬</span> 统一短信收件箱 &amp; 保号外发
               </h4>
               <span id="vowifi-unread-badge" class="hidden px-2 py-0.5 rounded-full text-[10px] font-mono bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-bold">0 未读</span>
-              <button type="button" id="vowifi-inbox-fwd-pill" onclick="switchEsimSubtab('forward')" class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-slate-900 hover:border-sky-500/40 text-slate-400 border border-slate-700 transition">
+              <button type="button" id="vowifi-inbox-fwd-pill" data-action="switchEsimSubtab" data-arg="forward" class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-slate-900 hover:border-sky-500/40 text-slate-400 border border-slate-700 transition">
                 🤖 TG 转发: 检测中 →
               </button>
             </div>
             <div class="flex flex-wrap items-center gap-1.5">
-              <button type="button" onclick="setVowifiInboxView('threads')" id="btn-vowifi-view-threads" class="px-2.5 py-1 rounded-lg bg-cyan-600/30 text-cyan-200 border border-cyan-500/40 text-[11px] font-semibold transition">对话气泡</button>
-              <button type="button" onclick="setVowifiInboxView('timeline')" id="btn-vowifi-view-timeline" class="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 border border-slate-700 text-[11px] transition">时间轴</button>
-              <button type="button" onclick="markAllVowifiRead()" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-[11px] transition">全部已读</button>
-              <button type="button" onclick="exportVowifiMessages('html')" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-[11px] font-mono transition">HTML</button>
-              <button type="button" onclick="exportVowifiMessages('json')" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-[11px] font-mono transition">JSON</button>
-              <button type="button" onclick="exportVowifiMessages('csv')" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-[11px] font-mono transition">CSV</button>
-              <button type="button" onclick="clearVowifiMessages()" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-rose-950/60 text-slate-400 hover:text-rose-300 border border-slate-700 text-[11px] transition">
+              <button type="button" data-action="setVowifiInboxView" data-arg="threads" id="btn-vowifi-view-threads" class="px-2.5 py-1 rounded-lg bg-cyan-600/30 text-cyan-200 border border-cyan-500/40 text-[11px] font-semibold transition">对话气泡</button>
+              <button type="button" data-action="setVowifiInboxView" data-arg="timeline" id="btn-vowifi-view-timeline" class="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 border border-slate-700 text-[11px] transition">时间轴</button>
+              <button type="button" data-action="markAllVowifiRead" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-[11px] transition">全部已读</button>
+              <button type="button" data-action="exportVowifiMessages" data-arg="html" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-[11px] font-mono transition">HTML</button>
+              <button type="button" data-action="exportVowifiMessages" data-arg="json" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-[11px] font-mono transition">JSON</button>
+              <button type="button" data-action="exportVowifiMessages" data-arg="csv" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-[11px] font-mono transition">CSV</button>
+              <button type="button" data-action="clearVowifiMessages" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-rose-950/60 text-slate-400 hover:text-rose-300 border border-slate-700 text-[11px] transition">
                 清空 VoWiFi
               </button>
             </div>
@@ -1044,21 +1044,21 @@
 
           <!-- 多维筛选条 -->
           <div class="grid grid-cols-1 sm:grid-cols-12 gap-2">
-            <select id="vowifi-inbox-card" onchange="onVowifiInboxFilterChange()" class="sm:col-span-3 bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1.5 text-slate-200 text-[11px] focus:outline-none focus:border-cyan-500">
+            <select id="vowifi-inbox-card" data-change="onVowifiInboxFilterChange" class="sm:col-span-3 bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1.5 text-slate-200 text-[11px] focus:outline-none focus:border-cyan-500">
               <option value="">全部卡片</option>
             </select>
-            <select id="vowifi-inbox-channel" onchange="onVowifiInboxFilterChange()" class="sm:col-span-2 bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1.5 text-slate-200 text-[11px] focus:outline-none focus:border-cyan-500">
+            <select id="vowifi-inbox-channel" data-change="onVowifiInboxFilterChange" class="sm:col-span-2 bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1.5 text-slate-200 text-[11px] focus:outline-none focus:border-cyan-500">
               <option value="all">全部通道</option>
               <option value="vowifi">仅 VoWiFi</option>
               <option value="cellular">仅蜂窝短信</option>
             </select>
-            <select id="vowifi-inbox-kind" onchange="onVowifiInboxFilterChange()" class="sm:col-span-2 bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1.5 text-slate-200 text-[11px] focus:outline-none focus:border-cyan-500">
+            <select id="vowifi-inbox-kind" data-change="onVowifiInboxFilterChange" class="sm:col-span-2 bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1.5 text-slate-200 text-[11px] focus:outline-none focus:border-cyan-500">
               <option value="all">全部类型</option>
               <option value="sms">仅短信</option>
               <option value="call">仅来电记录</option>
             </select>
-            <input id="vowifi-inbox-search" type="text" oninput="onVowifiInboxFilterChange(true)" placeholder="搜索发件人 / 验证码 / 正文关键词..." class="sm:col-span-4 bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1.5 text-white text-[11px] focus:outline-none focus:border-cyan-500">
-            <button type="button" onclick="loadVowifiMessages(true)" class="sm:col-span-1 px-2 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 transition font-semibold" title="同步最新蜂窝与 VoWiFi 消息">🔄 同步</button>
+            <input id="vowifi-inbox-search" type="text" data-input="onVowifiInboxFilterChange" data-args="[true]" placeholder="搜索发件人 / 验证码 / 正文关键词..." class="sm:col-span-4 bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1.5 text-white text-[11px] focus:outline-none focus:border-cyan-500">
+            <button type="button" data-action="loadVowifiMessages" data-args="[true]" class="sm:col-span-1 px-2 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 transition font-semibold" title="同步最新蜂窝与 VoWiFi 消息">🔄 同步</button>
           </div>
 
           <!-- 主工作区：左侧会话列表 + 右侧消息气泡/时间轴及底部发送栏 -->
@@ -1082,8 +1082,8 @@
               <div class="border-t border-slate-800 bg-slate-900/75 p-3 space-y-1.5">
                 <div class="grid grid-cols-1 sm:grid-cols-12 gap-2">
                   <input id="vowifi-sms-to" type="text" placeholder="收件号码 (如 +447xxxxxxxxx)" class="sm:col-span-4 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono focus:outline-none focus:border-cyan-500">
-                  <input id="vowifi-sms-text" type="text" placeholder="输入短信内容（通过当前已注册 VoWiFi 通道外发）" onkeydown="if(event.key==='Enter')sendVowifiSms()" class="sm:col-span-6 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-cyan-500">
-                  <button type="button" onclick="sendVowifiSms()" id="btn-vowifi-send-sms" class="sm:col-span-2 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold transition">
+                  <input id="vowifi-sms-text" type="text" placeholder="输入短信内容（通过当前已注册 VoWiFi 通道外发）" data-enter-action="sendVowifiSms" class="sm:col-span-6 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-cyan-500">
+                  <button type="button" data-action="sendVowifiSms" id="btn-vowifi-send-sms" class="sm:col-span-2 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold transition">
                     📤 发送
                   </button>
                 </div>
@@ -1122,16 +1122,16 @@
                 <input type="checkbox" id="vowifi-autostart-chk" class="rounded border-slate-600 bg-slate-800 text-cyan-500">
                 <span>开机自启</span>
               </label>
-              <button type="button" onclick="controlVowifiService('start')" id="btn-vowifi-start" class="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition">
+              <button type="button" data-action="controlVowifiService" data-arg="start" id="btn-vowifi-start" class="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition">
                 ▶️ 启动隧道
               </button>
-              <button type="button" onclick="controlVowifiService('stop')" id="btn-vowifi-stop" class="px-3.5 py-1.5 rounded-xl bg-rose-600/80 hover:bg-rose-500 text-white text-xs font-semibold transition">
+              <button type="button" data-action="controlVowifiService" data-arg="stop" id="btn-vowifi-stop" class="px-3.5 py-1.5 rounded-xl bg-rose-600/80 hover:bg-rose-500 text-white text-xs font-semibold transition">
                 ⏹️ 停止
               </button>
-              <button type="button" onclick="controlVowifiService('reregister')" id="btn-vowifi-rereg" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 text-xs font-semibold transition">
+              <button type="button" data-action="controlVowifiService" data-arg="reregister" id="btn-vowifi-rereg" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 text-xs font-semibold transition">
                 🔁 重连注册
               </button>
-              <button type="button" onclick="loadVowifiStatus(true)" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-xs font-semibold transition">
+              <button type="button" data-action="loadVowifiStatus" data-args="[true]" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-xs font-semibold transition">
                 🔄 刷新
               </button>
             </div>
@@ -1186,13 +1186,13 @@
 
               <div>
                 <label class="block text-slate-300 font-medium mb-1">运营商预设</label>
-                <select id="vowifi-preset-select" onchange="onVowifiPresetChange()" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-cyan-500"></select>
+                <select id="vowifi-preset-select" data-change="onVowifiPresetChange" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-cyan-500"></select>
                 <div id="vowifi-preset-notes" class="mt-2 p-2.5 rounded-xl bg-slate-900/70 border border-slate-800 text-[11px] text-slate-300 leading-relaxed"></div>
               </div>
 
               <div>
                 <label class="block text-slate-300 font-medium mb-1">ePDG 出站路由模式 (UDP 500/4500)</label>
-                <select id="vowifi-route-mode" onchange="onVowifiRouteModeChange()" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono focus:outline-none focus:border-cyan-500">
+                <select id="vowifi-route-mode" data-change="onVowifiRouteModeChange" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono focus:outline-none focus:border-cyan-500">
                   <option value="auto">auto — 启动时自动探活择优 (default → direct → socks5)</option>
                   <option value="default">default — 走设备默认网络路由 / 代理 TUN</option>
                   <option value="direct">direct — 打标 SO_MARK=0x2d0 直连蜂窝 5G 出口</option>
@@ -1362,10 +1362,10 @@
               </label>
 
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <button type="button" onclick="saveVowifiConfig()" class="w-full py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-semibold text-xs transition shadow-lg shadow-cyan-950/40">
+                <button type="button" data-action="saveVowifiConfig" class="w-full py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-semibold text-xs transition shadow-lg shadow-cyan-950/40">
                   💾 保存 VoWiFi 配置
                 </button>
-                <button type="button" onclick="saveCurrentVowifiPolicy()" class="w-full py-2.5 rounded-xl bg-purple-600/30 hover:bg-purple-600/45 text-purple-200 border border-purple-500/40 font-semibold text-xs transition">
+                <button type="button" data-action="saveCurrentVowifiPolicy" class="w-full py-2.5 rounded-xl bg-purple-600/30 hover:bg-purple-600/45 text-purple-200 border border-purple-500/40 font-semibold text-xs transition">
                   📌 存为当前卡专属策略
                 </button>
               </div>
@@ -1386,13 +1386,13 @@
               </div>
 
               <div class="flex flex-wrap items-center gap-2">
-                <button type="button" onclick="runVowifiSimCheck()" id="btn-vowifi-simcheck" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 font-semibold transition">
+                <button type="button" data-action="runVowifiSimCheck" id="btn-vowifi-simcheck" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 font-semibold transition">
                   🔍 探测副卡 USIM/ISIM
                 </button>
-                <button type="button" onclick="runVowifiProbe()" id="btn-vowifi-probe" class="px-3.5 py-2 rounded-xl bg-purple-600/25 hover:bg-purple-600/35 text-purple-200 border border-purple-500/40 font-semibold transition">
+                <button type="button" data-action="runVowifiProbe" id="btn-vowifi-probe" class="px-3.5 py-2 rounded-xl bg-purple-600/25 hover:bg-purple-600/35 text-purple-200 border border-purple-500/40 font-semibold transition">
                   📡 ePDG UDP 500/4500 探活
                 </button>
-                <button type="button" onclick="switchEsimSubtab('inbox')" class="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-emerald-300 border border-slate-700 transition">
+                <button type="button" data-action="switchEsimSubtab" data-arg="inbox" class="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-emerald-300 border border-slate-700 transition">
                   💬 查看已收短信 →
                 </button>
               </div>
@@ -1419,9 +1419,9 @@
                   </div>
                   <div class="flex flex-wrap items-center gap-2">
                     <input id="vowifi-ussd-code" type="text" placeholder="输入指令或回复内容（例：*#100# 或 1）" class="flex-1 min-w-[160px] bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
-                    <button type="button" onclick="sendVowifiUssd('send')" class="px-3 py-1.5 rounded-lg bg-cyan-600/25 hover:bg-cyan-600/35 text-cyan-200 border border-cyan-500/40 font-semibold transition">发送</button>
-                    <button type="button" onclick="sendVowifiUssd('reply')" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition">回复</button>
-                    <button type="button" onclick="sendVowifiUssd('close')" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-rose-950 text-slate-300 hover:text-rose-300 border border-slate-700 transition">结束会话</button>
+                    <button type="button" data-action="sendVowifiUssd" data-arg="send" class="px-3 py-1.5 rounded-lg bg-cyan-600/25 hover:bg-cyan-600/35 text-cyan-200 border border-cyan-500/40 font-semibold transition">发送</button>
+                    <button type="button" data-action="sendVowifiUssd" data-arg="reply" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition">回复</button>
+                    <button type="button" data-action="sendVowifiUssd" data-arg="close" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-rose-950 text-slate-300 hover:text-rose-300 border border-slate-700 transition">结束会话</button>
                   </div>
                   <pre id="vowifi-ussd-output" class="hidden p-2.5 rounded-lg bg-slate-950 border border-slate-800 text-[11px] font-mono text-emerald-300 whitespace-pre-wrap break-words max-h-36 overflow-y-auto"></pre>
                 </div>
@@ -1433,7 +1433,7 @@
                     <span id="vowifi-ts43-files-badge" class="px-2 py-0.5 rounded text-[10px] font-mono bg-slate-800 text-slate-400 border border-slate-700">/etc/mu300/ims-go: 未检测</span>
                   </div>
                   <div class="flex flex-wrap items-center gap-2">
-                    <button type="button" onclick="checkVowifiEntitlement()" class="px-3 py-1.5 rounded-lg bg-purple-600/25 hover:bg-purple-600/35 text-purple-200 border border-purple-500/40 font-semibold transition">🔎 检查 TS.43 WFC 资格</button>
+                    <button type="button" data-action="checkVowifiEntitlement" class="px-3 py-1.5 rounded-lg bg-purple-600/25 hover:bg-purple-600/35 text-purple-200 border border-purple-500/40 font-semibold transition">🔎 检查 TS.43 WFC 资格</button>
                     <span class="text-[11px] text-slate-400">可按 ims-go 格式在 <code class="font-mono text-slate-300">/etc/mu300/ims-go/wfc.json</code> 补充运营商规则</span>
                   </div>
                   <div id="vowifi-ts43-output" class="hidden p-2.5 rounded-lg bg-slate-950 border border-slate-800 text-[11px] font-mono text-slate-200 space-y-1"></div>
@@ -1447,13 +1447,13 @@
                   </div>
                   <div class="flex flex-wrap items-center gap-2">
                     <input id="vowifi-call-to" type="text" placeholder="被叫号码（例：+44800...）" class="flex-1 min-w-[150px] bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
-                    <button type="button" onclick="controlVowifiCall('dial')" class="px-3 py-1.5 rounded-lg bg-emerald-600/25 hover:bg-emerald-600/35 text-emerald-200 border border-emerald-500/40 font-semibold transition">📞 拨出</button>
-                    <button type="button" onclick="controlVowifiCall('answer')" class="px-2.5 py-1.5 rounded-lg bg-cyan-600/25 hover:bg-cyan-600/35 text-cyan-200 border border-cyan-500/40 transition">接听</button>
-                    <button type="button" onclick="controlVowifiCall('hangup')" class="px-2.5 py-1.5 rounded-lg bg-rose-600/25 hover:bg-rose-600/35 text-rose-200 border border-rose-500/40 transition">拒接/挂断</button>
+                    <button type="button" data-action="controlVowifiCall" data-arg="dial" class="px-3 py-1.5 rounded-lg bg-emerald-600/25 hover:bg-emerald-600/35 text-emerald-200 border border-emerald-500/40 font-semibold transition">📞 拨出</button>
+                    <button type="button" data-action="controlVowifiCall" data-arg="answer" class="px-2.5 py-1.5 rounded-lg bg-cyan-600/25 hover:bg-cyan-600/35 text-cyan-200 border border-cyan-500/40 transition">接听</button>
+                    <button type="button" data-action="controlVowifiCall" data-arg="hangup" class="px-2.5 py-1.5 rounded-lg bg-rose-600/25 hover:bg-rose-600/35 text-rose-200 border border-rose-500/40 transition">拒接/挂断</button>
                   </div>
                   <div class="flex flex-wrap items-center gap-2">
                     <input id="vowifi-call-dtmf" type="text" placeholder="DTMF 按键（例：123#）" class="w-40 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
-                    <button type="button" onclick="controlVowifiCall('dtmf')" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-200 border border-slate-700 transition">发送 DTMF</button>
+                    <button type="button" data-action="controlVowifiCall" data-arg="dtmf" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-200 border border-slate-700 transition">发送 DTMF</button>
                     <span class="text-[10px] text-slate-500">（关闭「来电自动拒接」可在此手动接听或挂断）</span>
                   </div>
                 </div>
@@ -1489,10 +1489,10 @@
                 <input type="checkbox" id="comm-push-enabled" class="rounded border-slate-700 text-emerald-500">
                 <span class="text-emerald-400 font-bold">启用全局转发</span>
               </label>
-              <button type="button" onclick="saveCommPushConfig()" class="px-4 py-1.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-black font-bold transition">
+              <button type="button" data-action="saveCommPushConfig" class="px-4 py-1.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-black font-bold transition">
                 💾 保存全部设置
               </button>
-              <button type="button" onclick="testCommPush()" class="px-3.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 font-medium transition">
+              <button type="button" data-action="testCommPush" class="px-3.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 font-medium transition">
                 📨 测试全部已配置通道
               </button>
             </div>
@@ -1531,7 +1531,7 @@
               </h4>
               <span id="comm-tg-status" class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-slate-800 text-slate-400 border border-slate-700">未配置</span>
             </div>
-            <button type="button" onclick="clearPushChannel('tg')" class="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-rose-950/60 text-slate-400 hover:text-rose-300 border border-slate-700 text-[11px] transition">
+            <button type="button" data-action="clearPushChannel" data-arg="tg" class="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-rose-950/60 text-slate-400 hover:text-rose-300 border border-slate-700 text-[11px] transition">
               清空 TG 配置
             </button>
           </div>
@@ -1563,13 +1563,13 @@
           </details>
 
           <div class="flex flex-wrap items-center gap-2">
-            <button type="button" onclick="testTelegramBot()" id="btn-comm-tg-check" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 font-semibold transition">
+            <button type="button" data-action="testTelegramBot" id="btn-comm-tg-check" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 font-semibold transition">
               🔍 检测 Bot (getMe)
             </button>
-            <button type="button" onclick="testCommPush('telegram')" class="px-3.5 py-2 rounded-xl bg-sky-600/25 hover:bg-sky-600/40 text-sky-200 border border-sky-500/40 font-semibold transition">
+            <button type="button" data-action="testCommPush" data-arg="telegram" class="px-3.5 py-2 rounded-xl bg-sky-600/25 hover:bg-sky-600/40 text-sky-200 border border-sky-500/40 font-semibold transition">
               📨 发送 TG 测试短信
             </button>
-            <button type="button" onclick="saveCommPushConfig()" class="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-black font-bold transition">
+            <button type="button" data-action="saveCommPushConfig" class="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-black font-bold transition">
               💾 保存 TG 配置
             </button>
           </div>
@@ -1611,8 +1611,8 @@
               </div>
               <div class="flex items-center gap-1.5">
                 <span id="comm-bark-status" class="text-slate-500 font-mono text-[11px]">未配置</span>
-                <button type="button" onclick="testCommPush('bark')" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-[10px]">测试</button>
-                <button type="button" onclick="clearPushChannel('bark')" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-rose-950/60 text-slate-400 hover:text-rose-300 border border-slate-700 text-[10px]">清除</button>
+                <button type="button" data-action="testCommPush" data-arg="bark" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-[10px]">测试</button>
+                <button type="button" data-action="clearPushChannel" data-arg="bark" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-rose-950/60 text-slate-400 hover:text-rose-300 border border-slate-700 text-[10px]">清除</button>
               </div>
             </div>
             <input type="text" id="comm-bark-url" placeholder="https://api.day.app/您的BarkKey" class="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-white font-mono focus:outline-none focus:border-cyan-500">
@@ -1627,8 +1627,8 @@
               </div>
               <div class="flex items-center gap-1.5">
                 <span id="comm-pushplus-status" class="text-slate-500 font-mono text-[11px]">未配置</span>
-                <button type="button" onclick="testCommPush('pushplus')" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-[10px]">测试</button>
-                <button type="button" onclick="clearPushChannel('pushplus')" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-rose-950/60 text-slate-400 hover:text-rose-300 border border-slate-700 text-[10px]">清除</button>
+                <button type="button" data-action="testCommPush" data-arg="pushplus" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-[10px]">测试</button>
+                <button type="button" data-action="clearPushChannel" data-arg="pushplus" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-rose-950/60 text-slate-400 hover:text-rose-300 border border-slate-700 text-[10px]">清除</button>
               </div>
             </div>
             <input type="password" id="comm-pushplus-token" placeholder="输入 PushPlus Token" class="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-white font-mono focus:outline-none focus:border-cyan-500">
@@ -1643,8 +1643,8 @@
               </div>
               <div class="flex items-center gap-1.5">
                 <span id="comm-wh-status" class="text-slate-500 font-mono text-[11px]">未配置</span>
-                <button type="button" onclick="testCommPush('webhook')" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-[10px]">测试</button>
-                <button type="button" onclick="clearPushChannel('webhook')" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-rose-950/60 text-slate-400 hover:text-rose-300 border border-slate-700 text-[10px]">清除</button>
+                <button type="button" data-action="testCommPush" data-arg="webhook" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-[10px]">测试</button>
+                <button type="button" data-action="clearPushChannel" data-arg="webhook" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-rose-950/60 text-slate-400 hover:text-rose-300 border border-slate-700 text-[10px]">清除</button>
               </div>
             </div>
             <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
@@ -1662,8 +1662,8 @@
               </div>
               <div class="flex items-center gap-1.5">
                 <span id="comm-smtp-status" class="text-slate-500 font-mono text-[11px]">未配置</span>
-                <button type="button" onclick="testCommPush('email')" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-[10px]">测试</button>
-                <button type="button" onclick="clearPushChannel('smtp')" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-rose-950/60 text-slate-400 hover:text-rose-300 border border-slate-700 text-[10px]">清除</button>
+                <button type="button" data-action="testCommPush" data-arg="email" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-[10px]">测试</button>
+                <button type="button" data-action="clearPushChannel" data-arg="smtp" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-rose-950/60 text-slate-400 hover:text-rose-300 border border-slate-700 text-[10px]">清除</button>
               </div>
             </div>
             <div class="grid grid-cols-1 sm:grid-cols-4 gap-2">
@@ -1696,7 +1696,7 @@
             </div>
             <div class="p-3 rounded-xl bg-slate-900/75 border border-slate-800 flex flex-wrap items-center justify-between gap-2">
               <div id="comm-retry-stats" class="text-[11px] font-mono text-slate-300">重试队列：待重试 0 条</div>
-              <button type="button" onclick="retryCommPushNow()" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 text-[11px] font-semibold transition">
+              <button type="button" data-action="retryCommPushNow" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 text-[11px] font-semibold transition">
                 🔁 立即重试
               </button>
             </div>
@@ -1705,7 +1705,7 @@
           <div class="lg:col-span-7 glass-card rounded-2xl p-4 space-y-2.5">
             <div class="flex items-center justify-between pb-2 border-b border-slate-800">
               <div class="font-semibold text-white">📜 最近转发与通信审计日志</div>
-              <button type="button" onclick="loadCommPushConfig()" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-[11px] transition">🔄 刷新</button>
+              <button type="button" data-action="loadCommPushConfig" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-[11px] transition">🔄 刷新</button>
             </div>
             <div id="comm-events-box" class="max-h-56 overflow-y-auto scrollbar-thin space-y-1.5 text-[11px] font-mono text-slate-400">
               <div class="text-slate-500">暂无推送或来电事件</div>
@@ -1727,8 +1727,8 @@
             </div>
 
             <!-- 离线二维码拖拽 / 粘贴 / 上传区 -->
-            <div id="esim-qr-dropzone" onclick="document.getElementById('esim-qr-file').click()" ondragover="onEsimQrDragOver(event)" ondragleave="onEsimQrDragLeave(event)" ondrop="onEsimQrDrop(event)" class="p-4 rounded-2xl border-2 border-dashed border-slate-700 hover:border-cyan-400/70 bg-slate-900/60 hover:bg-slate-900/90 cursor-pointer transition text-center space-y-1.5 select-none">
-              <input type="file" id="esim-qr-file" accept="image/*" class="hidden" onchange="onEsimQrFileSelect(event)">
+            <div id="esim-qr-dropzone" data-action="triggerQrFilePicker" class="p-4 rounded-2xl border-2 border-dashed border-slate-700 hover:border-cyan-400/70 bg-slate-900/60 hover:bg-slate-900/90 cursor-pointer transition text-center space-y-1.5 select-none">
+              <input type="file" id="esim-qr-file" accept="image/*" class="hidden" data-change="onEsimQrFileSelect" data-pass="event">
               <div class="text-2xl">📷</div>
               <div class="font-semibold text-slate-200">点击选择二维码图片 / 拖拽至此 / 直接 Ctrl+V 粘贴截图</div>
               <div id="esim-qr-status" class="text-[11px] text-slate-400">100% 浏览器本地离线解码，二维码图片不会上传至任何第三方</div>
@@ -1738,19 +1738,19 @@
               <div>
                 <div class="flex items-center justify-between mb-1">
                   <label class="text-slate-300 font-medium">LPA 完整激活码串 <span class="text-slate-500 font-normal">(扫码自动填入)</span></label>
-                  <button type="button" onclick="clearEsimForm()" class="text-[11px] text-slate-400 hover:text-white">清空</button>
+                  <button type="button" data-action="clearEsimForm" class="text-[11px] text-slate-400 hover:text-white">清空</button>
                 </div>
-                <input type="text" id="esim-lpa-input" oninput="onEsimLpaInput()" placeholder="LPA:1$rsp.truphone.com$MATCHING-ID" class="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-cyan-300 font-mono focus:outline-none focus:border-cyan-500">
+                <input type="text" id="esim-lpa-input" data-input="onEsimLpaInput" placeholder="LPA:1$rsp.truphone.com$MATCHING-ID" class="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-cyan-300 font-mono focus:outline-none focus:border-cyan-500">
               </div>
 
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div>
                   <label class="text-slate-400 block mb-1">SM-DP+ 服务器地址</label>
-                  <input type="text" id="esim-smdp-input" oninput="syncLpaFromParts()" placeholder="例如 rsp.truphone.com" class="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-white font-mono focus:outline-none focus:border-cyan-500">
+                  <input type="text" id="esim-smdp-input" data-input="syncLpaFromParts" placeholder="例如 rsp.truphone.com" class="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-white font-mono focus:outline-none focus:border-cyan-500">
                 </div>
                 <div>
                   <label class="text-slate-400 block mb-1">激活码 (Matching ID)</label>
-                  <input type="text" id="esim-mid-input" oninput="syncLpaFromParts()" placeholder="例如 QR-G-5C-..." class="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-white font-mono focus:outline-none focus:border-cyan-500">
+                  <input type="text" id="esim-mid-input" data-input="syncLpaFromParts" placeholder="例如 QR-G-5C-..." class="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-white font-mono focus:outline-none focus:border-cyan-500">
                 </div>
               </div>
 
@@ -1780,7 +1780,7 @@
                 </label>
               </div>
 
-              <button type="button" onclick="submitEsimDownload()" id="btn-esim-download" class="w-full py-2.5 rounded-xl bg-gradient-to-r from-purple-600 to-cyan-500 hover:from-purple-500 hover:to-cyan-400 text-white font-bold shadow-lg shadow-purple-900/30 transition">
+              <button type="button" data-action="submitEsimDownload" id="btn-esim-download" class="w-full py-2.5 rounded-xl bg-gradient-to-r from-purple-600 to-cyan-500 hover:from-purple-500 hover:to-cyan-400 text-white font-bold shadow-lg shadow-purple-900/30 transition">
                 ⚡ 免读卡器立即下载并写入白卡
               </button>
             </div>
@@ -1795,10 +1795,10 @@
                   <span id="esim-notif-badge" class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-slate-800 text-slate-400 border border-slate-700">0 条待处理</span>
                 </div>
                 <div class="flex items-center gap-2">
-                  <button type="button" onclick="processEsimNotifications('all')" class="px-2.5 py-1 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 text-cyan-300 border border-cyan-500/30 font-semibold transition">
+                  <button type="button" data-action="processEsimNotifications" data-arg="all" class="px-2.5 py-1 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 text-cyan-300 border border-cyan-500/30 font-semibold transition">
                     📤 一键上报并清理全部
                   </button>
-                  <button type="button" onclick="removeEsimNotifications('all')" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-rose-950/60 text-slate-400 hover:text-rose-300 border border-slate-700 transition">
+                  <button type="button" data-action="removeEsimNotifications" data-arg="all" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-rose-950/60 text-slate-400 hover:text-rose-300 border border-slate-700 transition">
                     仅本地清空
                   </button>
                 </div>
@@ -1819,7 +1819,7 @@
               </div>
               <div class="flex flex-col sm:flex-row gap-2">
                 <input type="text" id="esim-default-smdp-input" placeholder="例如 rsp.truphone.com" class="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono focus:outline-none focus:border-cyan-500">
-                <button type="button" onclick="saveEsimDefaultSmdp()" class="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-black font-bold transition shrink-0">
+                <button type="button" data-action="saveEsimDefaultSmdp" class="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-black font-bold transition shrink-0">
                   💾 保存默认 SM-DP+
                 </button>
               </div>
@@ -1853,13 +1853,13 @@
                 <span id="sms-count-badge" class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-slate-800 text-cyan-300 border border-slate-700">0 条</span>
               </div>
               <div class="flex flex-wrap items-center gap-2">
-                <select id="sms-slot-select" onchange="onSmsSlotChange()" class="bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1 text-xs text-cyan-300 font-mono focus:outline-none focus:border-cyan-500">
+                <select id="sms-slot-select" data-change="onSmsSlotChange" class="bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1 text-xs text-cyan-300 font-mono focus:outline-none focus:border-cyan-500">
                   <option value="">当前主用卡槽</option>
                   <option value="1">SIM 1 (外置卡槽)</option>
                   <option value="2">SIM 2 (内置/改装槽)</option>
                 </select>
-                <button type="button" onclick="fetchSmsList()" class="px-2.5 py-1 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs text-cyan-400 transition">刷新短信</button>
-                <button type="button" onclick="deleteAllSms()" class="px-2.5 py-1 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/25 text-xs text-rose-400 transition">清空</button>
+                <button type="button" data-action="fetchSmsList" class="px-2.5 py-1 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs text-cyan-400 transition">刷新短信</button>
+                <button type="button" data-action="deleteAllSms" class="px-2.5 py-1 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/25 text-xs text-rose-400 transition">清空</button>
               </div>
             </div>
             <div id="sms-list-container" class="space-y-2.5 max-h-[430px] overflow-y-auto scrollbar-thin">
@@ -1876,16 +1876,16 @@
                   <h3 class="font-semibold text-white text-sm">#️⃣ USSD 运营商快捷菜单</h3>
                   <p class="text-[11px] text-slate-400">海外卡免流量查询余额、本机号码与套餐</p>
                 </div>
-                <button type="button" onclick="cancelUssdSession()" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] transition">结束会话</button>
+                <button type="button" data-action="cancelUssdSession" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] transition">结束会话</button>
               </div>
               <div class="flex flex-wrap gap-1.5 font-mono text-[11px]">
-                <button type="button" onclick="quickUssd('*101#')" class="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-cyan-300">*101#</button>
-                <button type="button" onclick="quickUssd('*102#')" class="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-cyan-300">*102#</button>
-                <button type="button" onclick="quickUssd('*#100#')" class="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-cyan-300">*#100#</button>
+                <button type="button" data-action="quickUssd" data-arg="*101#" class="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-cyan-300">*101#</button>
+                <button type="button" data-action="quickUssd" data-arg="*102#" class="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-cyan-300">*102#</button>
+                <button type="button" data-action="quickUssd" data-arg="*#100#" class="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-cyan-300">*#100#</button>
               </div>
               <div class="flex gap-2">
                 <input type="text" id="ussd-code-input" placeholder="输入 *101# 或菜单回复数字 1" class="flex-1 bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-white font-mono focus:outline-none focus:border-cyan-500">
-                <button type="button" onclick="sendUssdCode()" class="px-3.5 py-1.5 bg-cyan-600 hover:bg-cyan-500 text-black font-bold rounded-xl transition">发送</button>
+                <button type="button" data-action="sendUssdCode" class="px-3.5 py-1.5 bg-cyan-600 hover:bg-cyan-500 text-black font-bold rounded-xl transition">发送</button>
               </div>
               <div id="ussd-output-box" class="min-h-[84px] max-h-36 overflow-y-auto scrollbar-thin bg-black/80 border border-slate-800/80 rounded-xl p-2.5 font-mono text-[11px] text-emerald-300 whitespace-pre-wrap">// 等待发送 USSD 指令（跟随上方所选卡槽）</div>
             </div>
@@ -1897,16 +1897,16 @@
                   <h3 class="font-semibold text-white text-sm">📞 信令语音拨号保号与来电</h3>
                   <p class="text-[11px] text-slate-400">发起 ATD 真实信令呼叫激活海外卡保号周期</p>
                 </div>
-                <button type="button" onclick="loadCallStatus()" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-400 text-[11px] transition">刷新状态</button>
+                <button type="button" data-action="loadCallStatus" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-400 text-[11px] transition">刷新状态</button>
               </div>
               <div class="flex gap-2">
                 <input type="text" id="call-dial-number" placeholder="如 10086 / +1800..." class="flex-1 bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-white font-mono focus:outline-none focus:border-emerald-500">
-                <button type="button" onclick="dialVoiceCall()" class="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-black font-bold rounded-xl transition">呼叫</button>
-                <button type="button" onclick="hangupVoiceCall()" class="px-3 py-1.5 bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/40 font-semibold rounded-xl transition">挂断</button>
+                <button type="button" data-action="dialVoiceCall" class="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-black font-bold rounded-xl transition">呼叫</button>
+                <button type="button" data-action="hangupVoiceCall" class="px-3 py-1.5 bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/40 font-semibold rounded-xl transition">挂断</button>
               </div>
               <div class="flex gap-2">
                 <input type="text" id="call-dtmf-digits" placeholder="通话中发送 DTMF 按键 (如 1#)" class="flex-1 bg-slate-900 border border-slate-800 rounded-xl px-3 py-1 text-white font-mono">
-                <button type="button" onclick="sendCallDtmf()" class="px-3 py-1 bg-slate-800 hover:bg-slate-700 text-cyan-300 rounded-xl border border-slate-700 transition">按键</button>
+                <button type="button" data-action="sendCallDtmf" class="px-3 py-1 bg-slate-800 hover:bg-slate-700 text-cyan-300 rounded-xl border border-slate-700 transition">按键</button>
               </div>
               <div id="call-status-box" class="min-h-[60px] max-h-28 overflow-y-auto scrollbar-thin bg-black/80 border border-slate-800/80 rounded-xl p-2.5 font-mono text-[11px] text-slate-300 space-y-1">
                 <div class="text-slate-500">当前无活动通话</div>
@@ -1930,7 +1930,7 @@
               <label class="text-xs text-slate-400">短信内容</label>
               <textarea id="sms-content" rows="3" placeholder="输入短信正文 (如 CXLL 查流量)..." class="w-full mt-1 bg-slate-900 border border-slate-800 rounded-xl p-2 text-xs text-white focus:outline-none focus:border-cyan-500"></textarea>
             </div>
-            <button type="button" onclick="sendSms()" class="w-full py-2 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs rounded-xl transition">立即发送短信</button>
+            <button type="button" data-action="sendSms" class="w-full py-2 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs rounded-xl transition">立即发送短信</button>
           </div>
 
           <div class="glass-card rounded-2xl p-5 space-y-3 text-xs">
@@ -1953,7 +1953,7 @@
               </div>
             </div>
 
-            <button type="button" onclick="openEsimForwarding()" class="w-full py-2.5 bg-cyan-600/25 hover:bg-cyan-600/40 text-cyan-200 border border-cyan-500/40 font-semibold rounded-xl transition">
+            <button type="button" data-action="openEsimForwarding" class="w-full py-2.5 bg-cyan-600/25 hover:bg-cyan-600/40 text-cyan-200 border border-cyan-500/40 font-semibold rounded-xl transition">
               🤖 前往「eSIM / VoWiFi → 转发与 TG Bot」配置转发 →
             </button>
 
@@ -1984,17 +1984,17 @@
               <option value="1">SIM 1 通道 (stty_nr1)</option>
               <option value="2">SIM 2 通道 (stty_nr4)</option>
             </select>
-            <button type="button" onclick="clearAtTerminal()" class="text-xs text-slate-400 hover:text-white px-2 py-1">清屏</button>
+            <button type="button" data-action="clearAtTerminal" class="text-xs text-slate-400 hover:text-white px-2 py-1">清屏</button>
           </div>
         </div>
 
         <div class="flex flex-wrap gap-2 text-xs">
-          <button type="button" onclick="execAtCmd('AT+CPIN?')" class="px-2.5 py-1 bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded-lg text-cyan-400">AT+CPIN? (SIM就绪)</button>
-          <button type="button" onclick="execAtCmd('AT+CCID')" class="px-2.5 py-1 bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded-lg text-cyan-400">AT+CCID (读卡号)</button>
-          <button type="button" onclick="execAtCmd('AT+SFUN?')" class="px-2.5 py-1 bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded-lg text-cyan-400">AT+SFUN? (卡槽供电态)</button>
-          <button type="button" onclick="execAtCmd('AT+COPS?')" class="px-2.5 py-1 bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded-lg text-cyan-400">AT+COPS? (运营商)</button>
-          <button type="button" onclick="execAtCmd('AT+C5GREG?')" class="px-2.5 py-1 bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded-lg text-cyan-400">AT+C5GREG? (5G驻网)</button>
-          <button type="button" onclick="execAtCmd('AT+CAVIMS?')" class="px-2.5 py-1 bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded-lg text-cyan-400">AT+CAVIMS? (IMS状态)</button>
+          <button type="button" data-action="execAtCmd" data-arg="AT+CPIN?" class="px-2.5 py-1 bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded-lg text-cyan-400">AT+CPIN? (SIM就绪)</button>
+          <button type="button" data-action="execAtCmd" data-arg="AT+CCID" class="px-2.5 py-1 bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded-lg text-cyan-400">AT+CCID (读卡号)</button>
+          <button type="button" data-action="execAtCmd" data-arg="AT+SFUN?" class="px-2.5 py-1 bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded-lg text-cyan-400">AT+SFUN? (卡槽供电态)</button>
+          <button type="button" data-action="execAtCmd" data-arg="AT+COPS?" class="px-2.5 py-1 bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded-lg text-cyan-400">AT+COPS? (运营商)</button>
+          <button type="button" data-action="execAtCmd" data-arg="AT+C5GREG?" class="px-2.5 py-1 bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded-lg text-cyan-400">AT+C5GREG? (5G驻网)</button>
+          <button type="button" data-action="execAtCmd" data-arg="AT+CAVIMS?" class="px-2.5 py-1 bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded-lg text-cyan-400">AT+CAVIMS? (IMS状态)</button>
         </div>
 
         <div id="at-console-out" class="w-full h-72 bg-black/90 border border-slate-800/80 rounded-xl p-3 text-xs text-emerald-400 overflow-y-auto scrollbar-thin space-y-1">
@@ -2002,8 +2002,8 @@
         </div>
 
         <div class="flex gap-2 pt-1 font-sans">
-          <input type="text" id="at-cmd-input" placeholder="输入 AT 命令 (例如: AT+CPIN?)..." class="flex-1 bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-emerald-300 font-mono focus:outline-none focus:border-emerald-500">
-          <button type="button" onclick="submitAtCmd()" class="px-5 py-2 bg-emerald-600 hover:bg-emerald-500 text-black font-bold text-xs rounded-xl transition">执行</button>
+          <input type="text" id="at-cmd-input" data-enter-action="submitAtCmd" placeholder="输入 AT 命令 (例如: AT+CPIN?)..." class="flex-1 bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-emerald-300 font-mono focus:outline-none focus:border-emerald-500">
+          <button type="button" data-action="submitAtCmd" class="px-5 py-2 bg-emerald-600 hover:bg-emerald-500 text-black font-bold text-xs rounded-xl transition">执行</button>
         </div>
       </div>
     </section>
@@ -2045,7 +2045,7 @@
                 <option value="switch_sim">⚡ 超额自动热切换至另一张备用 SIM 卡</option>
               </select>
             </div>
-            <button type="button" onclick="saveTrafficQuota()" class="w-full py-2 bg-cyan-600 hover:bg-cyan-500 text-black font-bold text-xs rounded-xl transition">保存当前 SIM 卡配额策略</button>
+            <button type="button" data-action="saveTrafficQuota" class="w-full py-2 bg-cyan-600 hover:bg-cyan-500 text-black font-bold text-xs rounded-xl transition">保存当前 SIM 卡配额策略</button>
           </div>
         </div>
 
@@ -2088,11 +2088,11 @@
             <p class="text-xs text-slate-400 mt-0.5">监控当前连接到本随身 Wi-Fi 的手机、电脑与智能终端，支持一键踢出或拉黑拦截</p>
           </div>
           <div class="flex items-center gap-2">
-            <button type="button" onclick="fetchWifiClients(true)" class="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl text-xs font-medium transition flex items-center gap-1.5">
+            <button type="button" data-action="fetchWifiClients" data-args="[true]" class="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl text-xs font-medium transition flex items-center gap-1.5">
               <svg class="w-3.5 h-3.5 text-cyan-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path></svg>
               刷新终端
             </button>
-            <button type="button" onclick="toggleBlocklistPanel()" id="btn-blocklist-toggle" class="px-3 py-1.5 bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/20 rounded-xl text-xs font-medium transition flex items-center gap-1.5">
+            <button type="button" data-action="toggleBlocklistPanel" id="btn-blocklist-toggle" class="px-3 py-1.5 bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/20 rounded-xl text-xs font-medium transition flex items-center gap-1.5">
               <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636"></path></svg>
               黑名单 (<span id="blocklist-count">0</span>)
             </button>
@@ -2128,7 +2128,7 @@
             <div class="flex items-center gap-2">
               <h3 class="text-base font-semibold text-white flex items-center gap-2">
                 <svg class="w-5 h-5 text-indigo-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"></path></svg>
-                固定 IP 绑定与按设备 VPN 策略组分流
+                <span id="lan-policy-title-text">固定 IP 绑定与按设备 VPN 策略组分流</span>
               </h3>
               <span id="policy-rules-badge" class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
                 支持按设备指定代理组或纯直连
@@ -2153,10 +2153,10 @@
               <div class="flex items-center justify-between mb-1">
                 <label class="text-slate-400">固定局域网 IP</label>
                 <div class="space-x-1 text-[10px] font-mono">
-                  <button type="button" onclick="fillQuickStaticIp('10')" class="text-cyan-400 hover:underline">.10</button>
-                  <button type="button" onclick="fillQuickStaticIp('20')" class="text-cyan-400 hover:underline">.20</button>
-                  <button type="button" onclick="fillQuickStaticIp('50')" class="text-cyan-400 hover:underline">.50</button>
-                  <button type="button" onclick="fillQuickStaticIp('88')" class="text-cyan-400 hover:underline">.88</button>
+                  <button type="button" data-action="fillQuickStaticIp" data-arg="10" class="text-cyan-400 hover:underline">.10</button>
+                  <button type="button" data-action="fillQuickStaticIp" data-arg="20" class="text-cyan-400 hover:underline">.20</button>
+                  <button type="button" data-action="fillQuickStaticIp" data-arg="50" class="text-cyan-400 hover:underline">.50</button>
+                  <button type="button" data-action="fillQuickStaticIp" data-arg="88" class="text-cyan-400 hover:underline">.88</button>
                 </div>
               </div>
               <input type="text" id="bind-dev-ip" placeholder="192.168.78.10" class="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 text-emerald-300 font-mono focus:border-cyan-500 focus:outline-none">
@@ -2176,8 +2176,8 @@
               <span>强制断开该终端 Wi-Fi 使其立即重获新 IP（不勾选亦可通过双 IP 映射立即分流，免断网）</span>
             </label>
             <div class="flex items-center gap-2">
-              <button type="button" onclick="clearBindForm()" class="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl transition">清空表单</button>
-              <button type="button" onclick="submitClientBind()" class="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold rounded-xl transition">保存固定 IP 与分流规则</button>
+              <button type="button" data-action="clearBindForm" class="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl transition">清空表单</button>
+              <button type="button" data-action="submitClientBind" class="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold rounded-xl transition">保存固定 IP 与分流规则</button>
             </div>
           </div>
         </div>
@@ -2198,7 +2198,7 @@
               </div>
               <p class="text-[11px] text-slate-400 mt-0.5">纯远程当服务器/短信盒子用时可关闭 Wi-Fi 省电降温（5G 蜂窝与远程组网保持在线）</p>
             </div>
-            <button type="button" onclick="toggleWifiPower()" id="btn-wifi-toggle" class="px-3 py-1.5 rounded-lg bg-emerald-500 text-black font-semibold text-xs transition shrink-0">Wi-Fi 已开启</button>
+            <button type="button" data-action="toggleWifiPower" id="btn-wifi-toggle" class="px-3 py-1.5 rounded-lg bg-emerald-500 text-black font-semibold text-xs transition shrink-0">Wi-Fi 已开启</button>
           </div>
           <div class="space-y-3 text-xs">
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -2213,7 +2213,7 @@
             </div>
             <div>
               <label class="text-slate-400">频段选择</label>
-              <select id="wifi-band" onchange="onWifiBandOrCountryChange()" class="w-full mt-1 bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-white">
+              <select id="wifi-band" data-change="onWifiBandOrCountryChange" class="w-full mt-1 bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-white">
                 <option value="5">5 GHz (80MHz 高速抗干扰 - 推荐)</option>
                 <option value="2.4">2.4 GHz (远距离穿墙省电)</option>
               </select>
@@ -2221,7 +2221,7 @@
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label class="text-slate-400">无线国家/地区码 (决定合法功率与信道)</label>
-                <select id="wifi-country" onchange="onWifiBandOrCountryChange()" class="w-full mt-1 bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-white font-mono">
+                <select id="wifi-country" data-change="onWifiBandOrCountryChange" class="w-full mt-1 bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-white font-mono">
                   <option value="CN">CN 中国大陆 (解锁 149-165 高频穿墙)</option>
                   <option value="US">US 美国 (36-48 / 149-165 全频段)</option>
                   <option value="SG">SG 新加坡 (全频段)</option>
@@ -2245,14 +2245,14 @@
                 </select>
               </div>
             </div>
-            <button type="button" onclick="saveWifiConfig()" class="w-full py-2 bg-cyan-600 hover:bg-cyan-500 text-black font-bold text-xs rounded-xl transition">保存热点、国家码与信道配置</button>
+            <button type="button" data-action="saveWifiConfig" class="w-full py-2 bg-cyan-600 hover:bg-cyan-500 text-black font-bold text-xs rounded-xl transition">保存热点、国家码与信道配置</button>
           </div>
         </div>
 
         <div class="glass-card rounded-2xl p-5 space-y-4">
           <div class="flex items-center justify-between pb-3 border-b border-slate-800">
             <h3 class="font-semibold text-white">无线中继模式 (Wi-Fi Client)</h3>
-            <button type="button" onclick="scanWifiNetworks()" class="text-xs text-cyan-400 hover:text-cyan-300">扫描周围 Wi-Fi</button>
+            <button type="button" data-action="scanWifiNetworks" class="text-xs text-cyan-400 hover:text-cyan-300">扫描周围 Wi-Fi</button>
           </div>
           <p class="text-xs text-slate-400">让 U30 Air 连接到外接路由器，节省 5G 手机卡流量：</p>
           <div id="wifi-scan-results" class="space-y-2 max-h-56 overflow-y-auto scrollbar-thin text-xs">
@@ -2269,8 +2269,8 @@
             <span id="nfc-sync-badge" class="px-2 py-0.5 rounded text-[11px] font-medium bg-cyan-500/10 text-cyan-400 border border-cyan-500/20">读取中...</span>
           </div>
           <div class="flex items-center gap-2">
-            <button type="button" onclick="loadNfcStatus(true)" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-xs transition">刷新读取</button>
-            <button type="button" onclick="toggleNfcPower()" id="btn-nfc-toggle" data-enabled="true" class="px-3 py-1 rounded-lg bg-emerald-500 text-black font-semibold text-xs transition">NFC 已开启</button>
+            <button type="button" data-action="loadNfcStatus" data-args="[true]" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-xs transition">刷新读取</button>
+            <button type="button" data-action="toggleNfcPower" id="btn-nfc-toggle" data-enabled="true" class="px-3 py-1 rounded-lg bg-emerald-500 text-black font-semibold text-xs transition">NFC 已开启</button>
           </div>
         </div>
 
@@ -2282,8 +2282,8 @@
               <div id="nfc-rf-hint" class="text-[11px] text-slate-400">修改上方热点名称或密码后将自动同步至芯片（公共场合可关闭右上角 NFC 射频防蹭网）</div>
             </div>
             <div class="flex flex-wrap gap-2">
-              <button type="button" onclick="writeNfcTag('wifi')" class="flex-1 min-w-[160px] py-2 px-3 bg-cyan-600 hover:bg-cyan-500 text-black font-bold rounded-xl transition">📡 写入当前 Wi-Fi 一碰连</button>
-              <button type="button" onclick="writeNfcTag('clear')" class="py-2 px-3.5 bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 rounded-xl transition">清空标签</button>
+              <button type="button" data-action="writeNfcTag" data-arg="wifi" class="flex-1 min-w-[160px] py-2 px-3 bg-cyan-600 hover:bg-cyan-500 text-black font-bold rounded-xl transition">📡 写入当前 Wi-Fi 一碰连</button>
+              <button type="button" data-action="writeNfcTag" data-arg="clear" class="py-2 px-3.5 bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 rounded-xl transition">清空标签</button>
             </div>
             <div class="text-[11px] text-slate-500 leading-relaxed">
               注：安卓 / 鸿蒙手机解锁贴近机身可直接弹窗免密连 Wi-Fi；苹果 iPhone 因 iOS 限制不响应 WSC Wi-Fi 标签，但支持右侧「网址链接」一碰弹窗打开网页。
@@ -2293,13 +2293,13 @@
           <div class="space-y-3 p-3.5 rounded-xl bg-slate-900/50 border border-slate-800/80">
             <div class="font-medium text-slate-200">自定义写入网址 / 文本记录 <span class="text-[11px] font-normal text-slate-400">(写入网址后改 Wi-Fi 不会覆盖它)</span></div>
             <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
-              <select id="nfc-custom-mode" onchange="onNfcCustomModeChange()" class="bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-white">
+              <select id="nfc-custom-mode" data-change="onNfcCustomModeChange" class="bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-white">
                 <option value="url">网址链接 (URL)</option>
                 <option value="text">纯文本 (Text)</option>
               </select>
               <input type="text" id="nfc-custom-val" placeholder="如 http://192.168.78.1:8080/ 或 https://..." class="sm:col-span-2 bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-white font-mono">
             </div>
-            <button type="button" onclick="writeNfcCustom()" class="w-full py-2 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold rounded-xl transition">写入自定义 NFC 内容</button>
+            <button type="button" data-action="writeNfcCustom" class="w-full py-2 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold rounded-xl transition">写入自定义 NFC 内容</button>
           </div>
         </div>
       </div>
@@ -2317,17 +2317,17 @@
               <h3 class="text-base font-semibold text-white">VPN / 代理全局状态</h3>
               <span id="vpn-active-badge" class="px-2 py-0.5 rounded text-[11px] font-bold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">已连接 · 运行中</span>
             </div>
-            <p class="text-xs text-slate-400 mt-0.5">自适应代理架构：支持单订阅开箱即用，或多订阅自动生成独立策略组并按局域网设备 IP 分流</p>
+            <p id="vpn-header-subtitle" class="text-xs text-slate-400 mt-0.5">自适应代理架构：支持单订阅开箱即用，或多订阅自动生成独立策略组并按局域网设备 IP 分流</p>
           </div>
 
           <div class="flex items-center gap-2">
-            <button type="button" onclick="toggleVpnService('toggle')" id="btn-vpn-main-toggle" class="px-3.5 py-1.5 bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/20 rounded-xl text-xs font-semibold transition">
+            <button type="button" data-action="toggleVpnService" data-arg="toggle" id="btn-vpn-main-toggle" class="px-3.5 py-1.5 bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/20 rounded-xl text-xs font-semibold transition">
               停止 VPN
             </button>
-            <button type="button" onclick="toggleVpnService('restart')" class="px-3.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl text-xs font-medium transition">
+            <button type="button" data-action="toggleVpnService" data-arg="restart" class="px-3.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl text-xs font-medium transition">
               重启服务
             </button>
-            <button type="button" onclick="toggleVpnKillswitch()" id="btn-vpn-ks" class="px-3 py-1.5 bg-cyan-500/10 text-cyan-400 border border-cyan-500/20 rounded-xl text-xs font-medium transition">
+            <button type="button" data-action="toggleVpnKillswitch" id="btn-vpn-ks" class="px-3 py-1.5 bg-cyan-500/10 text-cyan-400 border border-cyan-500/20 rounded-xl text-xs font-medium transition">
               断网保护: 开启
             </button>
           </div>
@@ -2349,7 +2349,7 @@
           <div class="bg-slate-900/40 p-2.5 rounded-xl border border-slate-800/50 flex flex-col justify-between">
             <div class="flex justify-between items-center">
               <span class="text-slate-400 text-[11px]">策略组出口 IP 校验</span>
-              <button type="button" onclick="fetchExitIp()" id="btn-probe-ip" class="text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 hover:bg-cyan-500/25 transition">出口探测</button>
+              <button type="button" data-action="fetchExitIp" id="btn-probe-ip" class="text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 hover:bg-cyan-500/25 transition">出口探测</button>
             </div>
             <div class="font-bold text-emerald-400 font-mono text-[11px] truncate mt-0.5" id="vpn-exit-ip">点击「出口探测」校验</div>
           </div>
@@ -2358,11 +2358,11 @@
 
       <!-- VPN 功能子导航 (Sub-Tabs) -->
       <div class="flex items-center gap-2 border-b border-slate-800 pb-2 text-xs overflow-x-auto scrollbar-thin">
-        <button type="button" onclick="switchVpnSubTab('nodes')" class="vpn-subtab subtab-active px-3 py-1.5 rounded-xl font-medium transition" data-sub="nodes">节点与策略组</button>
-        <button type="button" onclick="switchVpnSubTab('subs')" class="vpn-subtab px-3 py-1.5 rounded-xl bg-slate-900 text-slate-400 hover:text-white transition" data-sub="subs">订阅管理</button>
-        <button type="button" onclick="switchVpnSubTab('profiles')" class="vpn-subtab px-3 py-1.5 rounded-xl bg-slate-900 text-slate-400 hover:text-white transition" data-sub="profiles">配置与链接导入</button>
-        <button type="button" onclick="switchVpnSubTab('engines')" class="vpn-subtab px-3 py-1.5 rounded-xl bg-slate-900 text-slate-400 hover:text-white transition" data-sub="engines">核心引擎</button>
-        <button type="button" onclick="switchVpnSubTab('logs')" class="vpn-subtab px-3 py-1.5 rounded-xl bg-slate-900 text-slate-400 hover:text-white transition" data-sub="logs">运行日志</button>
+        <button type="button" data-action="switchVpnSubTab" data-arg="nodes" class="vpn-subtab subtab-active px-3 py-1.5 rounded-xl font-medium transition" data-sub="nodes">节点与策略组</button>
+        <button type="button" data-action="switchVpnSubTab" data-arg="subs" class="vpn-subtab px-3 py-1.5 rounded-xl bg-slate-900 text-slate-400 hover:text-white transition" data-sub="subs">订阅管理</button>
+        <button type="button" data-action="switchVpnSubTab" data-arg="profiles" class="vpn-subtab px-3 py-1.5 rounded-xl bg-slate-900 text-slate-400 hover:text-white transition" data-sub="profiles">配置与链接导入</button>
+        <button type="button" data-action="switchVpnSubTab" data-arg="engines" class="vpn-subtab px-3 py-1.5 rounded-xl bg-slate-900 text-slate-400 hover:text-white transition" data-sub="engines">核心引擎</button>
+        <button type="button" data-action="switchVpnSubTab" data-arg="logs" class="vpn-subtab px-3 py-1.5 rounded-xl bg-slate-900 text-slate-400 hover:text-white transition" data-sub="logs">运行日志</button>
       </div>
 
       <!-- 子面板 1: 节点与策略组 -->
@@ -2379,24 +2379,24 @@
             <div class="flex flex-wrap items-center gap-3">
               <div class="flex items-center gap-2 text-xs">
                 <span class="text-slate-400">当前查看策略组:</span>
-                <select id="vpn-select-group" onchange="renderNodesForCurrentGroup()" class="bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-white font-semibold text-xs focus:outline-none">
+                <select id="vpn-select-group" data-change="renderNodesForCurrentGroup" class="bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-white font-semibold text-xs focus:outline-none">
                   <option value="PROXY">🚀 默认策略组</option>
                 </select>
               </div>
               <div class="hidden sm:flex items-center gap-2 text-xs">
                 <span class="text-slate-500">底层配置:</span>
-                <select id="vpn-select-profile" onchange="changeVpnProfile(this.value)" class="bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-1 text-slate-300 font-mono text-xs focus:outline-none">
+                <select id="vpn-select-profile" data-change="changeVpnProfile" data-pass="value" class="bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-1 text-slate-300 font-mono text-xs focus:outline-none">
                   <option value="mihomo">Mihomo 自适应配置</option>
                 </select>
               </div>
             </div>
 
             <div class="flex items-center gap-2">
-              <button type="button" onclick="testAllNodesDelay()" id="btn-test-all-nodes" class="px-3 py-1.5 bg-cyan-600 hover:bg-cyan-500 text-black font-bold text-xs rounded-xl transition flex items-center gap-1.5">
+              <button type="button" data-action="testAllNodesDelay" id="btn-test-all-nodes" class="px-3 py-1.5 bg-cyan-600 hover:bg-cyan-500 text-black font-bold text-xs rounded-xl transition flex items-center gap-1.5">
                 <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M13 10V3L4 14h7v7l9-11h-7z"></path></svg>
                 <span>一键测速当前组</span>
               </button>
-              <button type="button" onclick="loadVpnNodes(currentVpnProfileId)" class="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs rounded-xl transition">
+              <button type="button" data-action="loadVpnNodes" class="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs rounded-xl transition">
                 刷新节点
               </button>
             </div>
@@ -2430,7 +2430,7 @@
                 <h4 class="font-semibold text-white">已保存的订阅源</h4>
                 <p class="text-[11px] text-slate-400 mt-0.5">添加 1 条订阅时直接作为默认策略组运行；添加多条订阅时自动为每条订阅生成独立策略组并支持按设备 IP 分流</p>
               </div>
-              <button type="button" onclick="refreshAllSubs()" class="px-3 py-1 bg-cyan-600 hover:bg-cyan-500 text-black font-bold text-xs rounded-xl transition shrink-0">
+              <button type="button" data-action="refreshAllSubs" class="px-3 py-1 bg-cyan-600 hover:bg-cyan-500 text-black font-bold text-xs rounded-xl transition shrink-0">
                 一键更新全部订阅
               </button>
             </div>
@@ -2460,7 +2460,7 @@
               <label class="text-xs text-slate-400">自动定时更新间隔 (小时, 0 为手动)</label>
               <input type="number" id="sub-add-int" value="24" min="0" max="720" class="w-full mt-1 bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-xs text-white font-mono">
             </div>
-            <button type="button" onclick="addSubscription()" class="w-full py-2 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs rounded-xl transition">保存并拉取订阅节点</button>
+            <button type="button" data-action="addSubscription" class="w-full py-2 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs rounded-xl transition">保存并拉取订阅节点</button>
           </div>
         </div>
       </div>
@@ -2485,7 +2485,7 @@
               <label class="text-xs text-slate-400">分享链接或完整 YAML/JSON 内容</label>
               <textarea id="profile-add-data" rows="4" placeholder="vless://... 或 vmess://... 或 trojan://... 或完整配置" class="w-full mt-1 bg-slate-900 border border-slate-800 rounded-xl p-2 text-xs text-white font-mono"></textarea>
             </div>
-            <button type="button" onclick="addProfileDirect()" class="w-full py-2 bg-cyan-600 hover:bg-cyan-500 text-black font-bold text-xs rounded-xl transition">导入配置</button>
+            <button type="button" data-action="addProfileDirect" class="w-full py-2 bg-cyan-600 hover:bg-cyan-500 text-black font-bold text-xs rounded-xl transition">导入配置</button>
           </div>
         </div>
       </div>
@@ -2503,13 +2503,13 @@
               <p class="text-[11px] text-slate-400 mt-0.5">直连官方稳定版通道（自动校验 SHA256 摘要 + <code class="text-cyan-300">mihomo -t</code> 预检通过后原子热替换，异常自动保护原内核）</p>
             </div>
             <div class="flex flex-wrap items-center gap-2 shrink-0">
-              <button type="button" onclick="checkMihomoUpdate(true)" id="btn-mihomo-check" class="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl text-xs font-medium transition">
+              <button type="button" data-action="checkMihomoUpdate" data-args="[true]" id="btn-mihomo-check" class="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl text-xs font-medium transition">
                 🔍 检测官方更新
               </button>
-              <button type="button" onclick="startMihomoUpdate('geo')" id="btn-mihomo-geo" class="px-3 py-1.5 bg-indigo-600/90 hover:bg-indigo-500 text-white rounded-xl text-xs font-semibold transition">
+              <button type="button" data-action="startMihomoUpdate" data-arg="geo" id="btn-mihomo-geo" class="px-3 py-1.5 bg-indigo-600/90 hover:bg-indigo-500 text-white rounded-xl text-xs font-semibold transition">
                 🌍 仅刷新 Geo 库
               </button>
-              <button type="button" onclick="startMihomoUpdate('all')" id="btn-mihomo-upgrade" class="px-3.5 py-1.5 bg-cyan-500 hover:bg-cyan-400 text-black font-bold rounded-xl text-xs shadow-lg shadow-cyan-500/20 transition">
+              <button type="button" data-action="startMihomoUpdate" data-arg="all" id="btn-mihomo-upgrade" class="px-3.5 py-1.5 bg-cyan-500 hover:bg-cyan-400 text-black font-bold rounded-xl text-xs shadow-lg shadow-cyan-500/20 transition">
                 ⚡ 一键更新内核 + Geo 库
               </button>
             </div>
@@ -2564,7 +2564,7 @@
         <div class="glass-card rounded-2xl p-5 space-y-3">
           <div class="flex items-center justify-between pb-3 border-b border-slate-800">
             <h4 class="font-semibold text-white">VPN 实时运行日志 (最新 200 行)</h4>
-            <button type="button" onclick="fetchVpnLogs()" class="text-xs text-cyan-400">刷新日志</button>
+            <button type="button" data-action="fetchVpnLogs" class="text-xs text-cyan-400">刷新日志</button>
           </div>
           <div id="vpn-log-content" class="h-80 bg-black/90 rounded-xl p-3 text-xs font-mono text-emerald-400 overflow-y-auto scrollbar-thin whitespace-pre-wrap">
             点击“刷新日志”拉取最新代理内核运行日志...
@@ -2636,7 +2636,7 @@
             </h3>
             <p class="text-xs text-slate-400 mt-0.5">实时读取 SoC 核心、A76/A55 大小核集群、5G 射频功放、基带、充电芯片与锂电池温度</p>
           </div>
-          <button type="button" onclick="loadPowerTab()" class="px-3 py-1 bg-slate-800 hover:bg-slate-700 text-cyan-400 rounded-xl text-xs transition">刷新温度</button>
+          <button type="button" data-action="loadPowerTab" class="px-3 py-1 bg-slate-800 hover:bg-slate-700 text-cyan-400 rounded-xl text-xs transition">刷新温度</button>
         </div>
         <div id="pwr-thermal-grid" class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
           <div class="p-3 rounded-xl bg-slate-900/60 border border-slate-800 text-center text-slate-500 col-span-full">正在读取全机硬件温度传感器...</div>
@@ -2653,11 +2653,11 @@
           </div>
           <div class="space-y-3.5 text-xs">
             <div class="grid grid-cols-2 gap-2.5">
-              <button type="button" onclick="applyPowerPreset('preset_server_60')" id="btn-preset-60" class="p-2.5 rounded-xl bg-slate-900/80 hover:bg-emerald-500/15 border border-slate-800 hover:border-emerald-500/40 text-left transition">
+              <button type="button" data-action="applyPowerPreset" data-arg="preset_server_60" id="btn-preset-60" class="p-2.5 rounded-xl bg-slate-900/80 hover:bg-emerald-500/15 border border-slate-800 hover:border-emerald-500/40 text-left transition">
                 <div class="font-semibold text-emerald-400">长期插电养护 (推荐)</div>
                 <div class="text-[10px] text-slate-400 mt-0.5 font-mono">60% 停充 · &lt;50% 补电 (≈3.90V)</div>
               </button>
-              <button type="button" onclick="applyPowerPreset('preset_portable_80')" id="btn-preset-80" class="p-2.5 rounded-xl bg-slate-900/80 hover:bg-cyan-500/15 border border-slate-800 hover:border-cyan-500/40 text-left transition">
+              <button type="button" data-action="applyPowerPreset" data-arg="preset_portable_80" id="btn-preset-80" class="p-2.5 rounded-xl bg-slate-900/80 hover:bg-cyan-500/15 border border-slate-800 hover:border-cyan-500/40 text-left transition">
                 <div class="font-semibold text-cyan-400">日常随身均衡</div>
                 <div class="text-[10px] text-slate-400 mt-0.5 font-mono">80% 停充 · &lt;70% 补电 (兼顾续航)</div>
               </button>
@@ -2667,21 +2667,21 @@
                 <span class="text-slate-400">充电上限保护 (CHARGE_TO)</span>
                 <span class="text-cyan-400 font-mono font-bold" id="txt-charge-cap">80%</span>
               </div>
-              <input type="range" id="range-charge-cap" min="50" max="100" value="80" oninput="onChargeCapInput(this.value)" class="w-full h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-cyan-500">
+              <input type="range" id="range-charge-cap" min="50" max="100" value="80" data-input="onChargeCapInput" data-pass="value" class="w-full h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-cyan-500">
             </div>
             <div>
               <div class="flex justify-between mb-1">
                 <span class="text-slate-400">恢复充电阈值 (RESUME_AT 宽幅滞回防微循环)</span>
                 <span class="text-emerald-400 font-mono font-bold" id="txt-resume-cap">70%</span>
               </div>
-              <input type="range" id="range-resume-cap" min="40" max="95" value="70" oninput="document.getElementById('txt-resume-cap').innerText = this.value + '%'" class="w-full h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-emerald-500">
+              <input type="range" id="range-resume-cap" min="40" max="95" value="70" data-input="syncPercentLabel" data-target="txt-resume-cap" class="w-full h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-emerald-500">
             </div>
             <div>
               <div class="flex justify-between mb-1">
                 <span class="text-slate-400">纯电池低电量省电阈值 (SAVER_BELOW)</span>
                 <span class="text-amber-400 font-mono font-bold" id="txt-saver-cap">20%</span>
               </div>
-              <input type="range" id="range-saver-cap" min="5" max="40" value="20" oninput="document.getElementById('txt-saver-cap').innerText = this.value + '%'" class="w-full h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-amber-500">
+              <input type="range" id="range-saver-cap" min="5" max="40" value="20" data-input="syncPercentLabel" data-target="txt-saver-cap" class="w-full h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-amber-500">
             </div>
             <div class="p-3 rounded-xl bg-slate-900/75 border border-slate-800 flex items-center justify-between gap-3">
               <div>
@@ -2689,15 +2689,15 @@
                 <div class="text-[11px] text-slate-400 font-mono mt-0.5" id="hiz-drain-hint">电量高出上限 ≥3% 时自动内部断电消耗至设定上限，达标恢复 0mA 直供</div>
               </div>
               <div class="flex items-center gap-2 shrink-0">
-                <button type="button" onclick="triggerHizDrainAction()" id="btn-hiz-now" class="px-2.5 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/40 text-[11px] font-semibold transition">立即回落</button>
-                <input type="checkbox" id="chk-auto-drain" checked onchange="toggleAutoHizDrain(this.checked)" class="rounded border-slate-700 text-cyan-500 focus:ring-0 w-4 h-4 cursor-pointer">
+                <button type="button" data-action="triggerHizDrainAction" id="btn-hiz-now" class="px-2.5 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/40 text-[11px] font-semibold transition">立即回落</button>
+                <input type="checkbox" id="chk-auto-drain" checked data-change="toggleAutoHizDrain" data-pass="checked" class="rounded border-slate-700 text-cyan-500 focus:ring-0 w-4 h-4 cursor-pointer">
               </div>
             </div>
             <div class="grid grid-cols-2 gap-2.5 pt-0.5">
-              <button type="button" onclick="toggleFullOnceCharge()" id="btn-full-once" class="py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-medium transition">出门前单次充满 100%</button>
-              <button type="button" onclick="toggleManualChargePause()" id="btn-pause-charge" class="py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-medium transition">手动停充直供</button>
+              <button type="button" data-action="toggleFullOnceCharge" id="btn-full-once" class="py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-medium transition">出门前单次充满 100%</button>
+              <button type="button" data-action="toggleManualChargePause" id="btn-pause-charge" class="py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-medium transition">手动停充直供</button>
             </div>
-            <button type="button" onclick="savePowerConfig()" class="w-full py-2 bg-cyan-600 hover:bg-cyan-500 text-black font-bold text-xs rounded-xl transition">保存自定义阈值并立即生效</button>
+            <button type="button" data-action="savePowerConfig" class="w-full py-2 bg-cyan-600 hover:bg-cyan-500 text-black font-bold text-xs rounded-xl transition">保存自定义阈值并立即生效</button>
           </div>
         </div>
 
@@ -2710,11 +2710,11 @@
           </div>
           <div class="space-y-3.5 text-xs">
             <div class="grid grid-cols-2 gap-2.5">
-              <button type="button" onclick="toggleCpuEcoMode(false)" id="btn-cpu-full" class="p-2.5 rounded-xl bg-cyan-500/15 border border-cyan-500/50 text-left transition">
+              <button type="button" data-action="toggleCpuEcoMode" data-args="[false]" id="btn-cpu-full" class="p-2.5 rounded-xl bg-cyan-500/15 border border-cyan-500/50 text-left transition">
                 <div class="font-semibold text-cyan-300">🚀 8 核满血智能调度</div>
                 <div class="text-[10px] text-slate-400 mt-0.5 font-mono">CPU7 在线 · A76 最高 2.3GHz</div>
               </button>
-              <button type="button" onclick="toggleCpuEcoMode(true)" id="btn-cpu-eco" class="p-2.5 rounded-xl bg-slate-900/80 hover:bg-emerald-500/15 border border-slate-800 hover:border-emerald-500/40 text-left transition">
+              <button type="button" data-action="toggleCpuEcoMode" data-args="[true]" id="btn-cpu-eco" class="p-2.5 rounded-xl bg-slate-900/80 hover:bg-emerald-500/15 border border-slate-800 hover:border-emerald-500/40 text-left transition">
                 <div class="font-semibold text-emerald-400">🍃 Eco 低温长续航</div>
                 <div class="text-[10px] text-slate-400 mt-0.5 font-mono">下线超大核 CPU7 · 限频 1.5GHz</div>
               </button>
@@ -2727,7 +2727,7 @@
                 <div class="text-[11px] text-slate-400 font-mono mt-0.5" id="rps-live-hint">CPU0 基带硬中断 → CPU1-3 协议栈转发 → CPU4-7 代理加解密</div>
               </div>
               <label class="inline-flex items-center cursor-pointer shrink-0">
-                <input type="checkbox" id="chk-rps-enable" checked onchange="toggleRpsAccel(this.checked)" class="rounded border-slate-700 text-emerald-500 focus:ring-0 w-4 h-4">
+                <input type="checkbox" id="chk-rps-enable" checked data-change="toggleRpsAccel" data-pass="checked" class="rounded border-slate-700 text-emerald-500 focus:ring-0 w-4 h-4">
               </label>
             </div>
 
@@ -2748,7 +2748,7 @@
                 </select>
               </div>
             </div>
-            <button type="button" onclick="saveCpuConfig()" class="w-full py-2 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs rounded-xl transition">应用 CPU 调度器与 ZRAM 配置</button>
+            <button type="button" data-action="saveCpuConfig" class="w-full py-2 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs rounded-xl transition">应用 CPU 调度器与 ZRAM 配置</button>
           </div>
         </div>
       </div>
@@ -2767,7 +2767,7 @@
               <div class="font-semibold text-white">🔌 断电再来电自动开机</div>
               <div class="text-[11px] text-slate-400 mt-0.5">耗尽关机后恢复供电时直接启动进 Ubuntu 系统防失联</div>
             </div>
-            <button type="button" onclick="togglePowerOnCharger()" id="btn-poc-toggle" class="w-full py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-semibold transition">
+            <button type="button" data-action="togglePowerOnCharger" id="btn-poc-toggle" class="w-full py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-semibold transition">
               读取中...
             </button>
           </div>
@@ -2777,7 +2777,7 @@
               <div class="font-semibold text-white">🌙 机身指示灯模式 (LED)</div>
               <div class="text-[11px] text-slate-400 mt-0.5">卧室夜晚或放包内可设为全黑零光扰</div>
             </div>
-            <select id="pwr-led-mode" onchange="quickSetLedMode(this.value)" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white">
+            <select id="pwr-led-mode" data-change="quickSetLedMode" data-pass="value" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white">
               <option value="on">💡 常亮状态指示</option>
               <option value="breath">⏱️ 亮 60 秒后自动熄灭</option>
               <option value="off">🌙 静默全黑关灯 (零光污染)</option>
@@ -2789,7 +2789,7 @@
               <div class="font-semibold text-white">🔋 纯电池模式 Wi-Fi 空闲休眠</div>
               <div class="text-[11px] text-slate-400 mt-0.5">拔电外出无人连 Wi-Fi 超时后自动关热点省电</div>
             </div>
-            <select id="sel-bat-wifi-idle" onchange="saveWifiIdlePolicy()" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-amber-300 font-mono">
+            <select id="sel-bat-wifi-idle" data-change="saveWifiIdlePolicy" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-amber-300 font-mono">
               <option value="0">0 分钟 (永不休眠)</option>
               <option value="5">5 分钟无连接自动休眠</option>
               <option value="10">10 分钟无连接休眠 (推荐)</option>
@@ -2803,7 +2803,7 @@
               <div class="font-semibold text-white">⚡ 插电模式 Wi-Fi 空闲休眠</div>
               <div class="text-[11px] text-slate-400 mt-0.5">纯远程服务器场景可设自动关 Wi-Fi 降温</div>
             </div>
-            <select id="sel-plug-wifi-idle" onchange="saveWifiIdlePolicy()" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-cyan-300 font-mono">
+            <select id="sel-plug-wifi-idle" data-change="saveWifiIdlePolicy" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-cyan-300 font-mono">
               <option value="0">0 分钟 (插电常开热点 - 默认)</option>
               <option value="15">15 分钟无连接休眠热点</option>
               <option value="30">30 分钟无连接休眠热点</option>
@@ -2834,7 +2834,7 @@
           </div>
           <div class="flex items-center justify-between gap-3 pt-1">
             <div class="text-xs text-slate-400">状态: <span id="bt-detail-txt" class="text-slate-300 font-mono">bluetooth.service 已禁用</span></div>
-            <button type="button" onclick="toggleBluetoothService()" id="btn-bt-toggle" class="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white rounded-xl text-xs font-semibold border border-slate-700 transition">
+            <button type="button" data-action="toggleBluetoothService" id="btn-bt-toggle" class="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white rounded-xl text-xs font-semibold border border-slate-700 transition">
               开启蓝牙服务
             </button>
           </div>
@@ -2870,8 +2870,8 @@
             <p class="text-xs text-slate-400 mt-0.5">针对 3.9GB 闪存优化：保留面板所需的最近日志与 31 天流量统计，自动截断超限日志防止撑爆磁盘</p>
           </div>
           <div class="flex items-center gap-2">
-            <button type="button" onclick="loadLogStatus()" class="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs transition">刷新状态</button>
-            <button type="button" onclick="cleanLogsNow('all')" class="px-3.5 py-1.5 bg-emerald-500 hover:bg-emerald-400 text-black font-bold rounded-xl text-xs transition">立即清理日志与缓存</button>
+            <button type="button" data-action="loadLogStatus" class="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs transition">刷新状态</button>
+            <button type="button" data-action="cleanLogsNow" data-arg="all" class="px-3.5 py-1.5 bg-emerald-500 hover:bg-emerald-400 text-black font-bold rounded-xl text-xs transition">立即清理日志与缓存</button>
           </div>
         </div>
 
@@ -2931,7 +2931,7 @@
               <input type="checkbox" id="pol-auto-clean" checked class="rounded border-slate-700 text-cyan-500">
               <span class="text-slate-300">每15分自动巡检</span>
             </label>
-            <button type="button" onclick="saveLogPolicy()" class="px-4 py-1.5 bg-cyan-600 hover:bg-cyan-500 text-black font-bold rounded-xl transition shrink-0">保存策略</button>
+            <button type="button" data-action="saveLogPolicy" class="px-4 py-1.5 bg-cyan-600 hover:bg-cyan-500 text-black font-bold rounded-xl transition shrink-0">保存策略</button>
           </div>
         </div>
       </div>
@@ -2961,14 +2961,14 @@
                 <option value="off">静默全黑关灯 (夜晚不刺眼)</option>
               </select>
             </div>
-            <button type="button" onclick="saveSysBasic()" class="w-full py-2 bg-cyan-600 hover:bg-cyan-500 text-black font-bold text-xs rounded-xl transition">保存基础设定</button>
+            <button type="button" data-action="saveSysBasic" class="w-full py-2 bg-cyan-600 hover:bg-cyan-500 text-black font-bold text-xs rounded-xl transition">保存基础设定</button>
           </div>
         </div>
 
         <div class="glass-card rounded-2xl p-5 space-y-4">
           <div class="flex items-center justify-between pb-3 border-b border-slate-800">
             <h3 class="font-semibold text-white">系统实时日志</h3>
-            <button type="button" onclick="fetchSysLogs()" class="text-xs text-cyan-400">拉取最新</button>
+            <button type="button" data-action="fetchSysLogs" class="text-xs text-cyan-400">拉取最新</button>
           </div>
           <div id="sys-log-box" class="h-64 bg-black/90 rounded-xl p-3 text-[11px] font-mono text-slate-300 overflow-y-auto scrollbar-thin">
             正在读取系统 journalctl / dmesg 日志...
@@ -2987,7 +2987,7 @@
           <div class="bg-slate-900/60 p-4 rounded-xl border border-slate-800 space-y-2">
             <div class="text-slate-400">当前安装固件版本</div>
             <div class="text-base font-bold text-white font-mono" id="upd-cur-ver">v2026.10.26.1</div>
-            <button type="button" id="btn-check-update" onclick="checkUpdate()" class="mt-2 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg font-medium transition">检查新版更新</button>
+            <button type="button" id="btn-check-update" data-action="checkUpdate" class="mt-2 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg font-medium transition">检查新版更新</button>
           </div>
           <div class="bg-slate-900/60 p-4 rounded-xl border border-slate-800 space-y-2">
             <div class="text-slate-400">Linux 内核分支选择</div>
@@ -3009,14 +3009,14 @@
           <div class="p-4 bg-slate-900/60 border border-slate-800 rounded-xl space-y-3">
             <div class="text-sm font-semibold text-white">导出备份配置</div>
             <p class="text-xs text-slate-500">将当前设置打包为 JSON 下载到本机保存</p>
-            <button type="button" onclick="exportBackup()" class="px-4 py-2 bg-cyan-600 hover:bg-cyan-500 text-black font-bold text-xs rounded-xl transition">下载备份包</button>
+            <button type="button" data-action="exportBackup" class="px-4 py-2 bg-cyan-600 hover:bg-cyan-500 text-black font-bold text-xs rounded-xl transition">下载备份包</button>
           </div>
           <div class="p-4 bg-slate-900/60 border border-slate-800 rounded-xl space-y-3">
             <div class="text-sm font-semibold text-white">还原备份配置</div>
             <p class="text-xs text-slate-500">上传之前导出的 JSON 备份文件以快速恢复</p>
             <div class="flex flex-wrap items-center gap-2">
               <input type="file" id="backup-file-input" accept=".json,.enc" class="text-xs text-slate-400">
-              <button type="button" onclick="importBackupFile()" class="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs rounded-xl transition">上传并恢复</button>
+              <button type="button" data-action="importBackupFile" class="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs rounded-xl transition">上传并恢复</button>
             </div>
           </div>
         </div>
@@ -3033,7 +3033,7 @@
           <h3 class="text-sm font-bold text-white" id="sim-prof-modal-title">编辑 SIM 卡片档案与独立限额</h3>
           <p class="text-[11px] text-cyan-400 font-mono mt-0.5" id="sim-prof-modal-iccid">ICCID: --</p>
         </div>
-        <button type="button" onclick="closeSimProfileModal()" class="text-slate-400 hover:text-white text-base px-2">✕</button>
+        <button type="button" data-action="closeSimProfileModal" class="text-slate-400 hover:text-white text-base px-2">✕</button>
       </div>
       <input type="hidden" id="sim-prof-slot" value="1">
       <input type="hidden" id="sim-prof-raw-iccid" value="">
@@ -3080,8 +3080,8 @@
         <input type="text" id="sim-prof-notes" placeholder="如: 每 180 天发短信保号 / 已写 Giffgaff + ClubSIM" class="w-full mt-1 bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-white">
       </div>
       <div class="flex justify-end gap-2 pt-2 border-t border-slate-800">
-        <button type="button" onclick="closeSimProfileModal()" class="px-4 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300">取消</button>
-        <button type="button" onclick="submitSimProfile()" class="px-5 py-1.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-black font-bold">保存卡片档案</button>
+        <button type="button" data-action="closeSimProfileModal" class="px-4 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300">取消</button>
+        <button type="button" data-action="submitSimProfile" class="px-5 py-1.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-black font-bold">保存卡片档案</button>
       </div>
     </div>
   </div>
@@ -3091,7 +3091,7 @@
     <div class="glass-card rounded-2xl border border-amber-500/40 w-full max-w-md p-5 space-y-4 text-xs shadow-2xl">
       <div class="flex items-center justify-between pb-2.5 border-b border-slate-800">
         <h3 class="text-sm font-bold text-amber-300 flex items-center gap-1.5">⏱️ 启动闪切接码防失联模式</h3>
-        <button type="button" onclick="closeFlashSwitchModal()" class="text-slate-400 hover:text-white text-base px-2">✕</button>
+        <button type="button" data-action="closeFlashSwitchModal" class="text-slate-400 hover:text-white text-base px-2">✕</button>
       </div>
       <input type="hidden" id="sim-flash-target-slot" value="2">
       <div class="p-3 rounded-xl bg-amber-950/30 border border-amber-500/30 text-slate-300 leading-relaxed">
@@ -3117,8 +3117,8 @@
         </label>
       </div>
       <div class="flex justify-end gap-2 pt-2 border-t border-slate-800">
-        <button type="button" onclick="closeFlashSwitchModal()" class="px-4 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300">取消</button>
-        <button type="button" onclick="submitFlashSwitch()" class="px-5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-black font-bold">开始闪切接码</button>
+        <button type="button" data-action="closeFlashSwitchModal" class="px-4 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300">取消</button>
+        <button type="button" data-action="submitFlashSwitch" class="px-5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-black font-bold">开始闪切接码</button>
       </div>
     </div>
   </div>
@@ -3128,7 +3128,7 @@
     <div class="glass-card rounded-2xl border border-cyan-500/30 w-full max-w-md p-5 space-y-4 text-xs shadow-2xl">
       <div class="flex items-center justify-between pb-2.5 border-b border-slate-800">
         <h3 class="text-sm font-bold text-white flex items-center gap-1.5">🔐 修改面板与 SSH 系统密码</h3>
-        <button type="button" onclick="closePasswordModal()" class="text-slate-400 hover:text-white text-base px-2">✕</button>
+        <button type="button" data-action="closePasswordModal" class="text-slate-400 hover:text-white text-base px-2">✕</button>
       </div>
       <div class="p-3 rounded-xl bg-cyan-950/30 border border-cyan-500/25 text-slate-300 leading-relaxed space-y-1">
         <div>当前系统账号：<strong id="pwd-modal-user" class="text-cyan-400 font-mono">ubuntu</strong></div>
@@ -3146,30 +3146,30 @@
         </div>
         <div>
           <label class="text-slate-300 font-medium">确认新密码</label>
-          <input type="password" id="pwd-confirm" autocomplete="new-password" placeholder="再次输入新密码核对" onkeydown="if(event.key==='Enter')submitPasswordChange()" class="w-full mt-1 bg-slate-900 border border-slate-800 rounded-xl px-3.5 py-2 text-white focus:outline-none focus:border-cyan-400 transition">
+          <input type="password" id="pwd-confirm" autocomplete="new-password" placeholder="再次输入新密码核对" data-enter-action="submitPasswordChange" class="w-full mt-1 bg-slate-900 border border-slate-800 rounded-xl px-3.5 py-2 text-white focus:outline-none focus:border-cyan-400 transition">
         </div>
         <label class="flex items-center gap-2 cursor-pointer text-slate-400 pt-0.5">
-          <input type="checkbox" id="pwd-show-plain" onchange="togglePwdModalVisibility(this.checked)" class="rounded border-slate-700 text-cyan-500 focus:ring-0">
+          <input type="checkbox" id="pwd-show-plain" data-change="togglePwdModalVisibility" data-pass="checked" class="rounded border-slate-700 text-cyan-500 focus:ring-0">
           <span>显示输入的密码明文（防止误输导致 SSH 锁死）</span>
         </label>
         <div id="pwd-error-msg" class="text-rose-400 text-xs py-1 hidden"></div>
       </div>
       <div class="flex justify-end gap-2 pt-2 border-t border-slate-800">
-        <button type="button" onclick="closePasswordModal()" class="px-4 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300">取消</button>
-        <button type="button" onclick="submitPasswordChange()" id="btn-pwd-submit" class="px-5 py-1.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold">确认修改密码</button>
+        <button type="button" data-action="closePasswordModal" class="px-4 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300">取消</button>
+        <button type="button" data-action="submitPasswordChange" id="btn-pwd-submit" class="px-5 py-1.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold">确认修改密码</button>
       </div>
     </div>
   </div>
 
   <!-- 保号周期提醒设置弹窗 -->
-  <div id="keepalive-modal" onclick="if(event.target===this)closeKeepaliveModal()" class="fixed inset-0 z-50 hidden bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+  <div id="keepalive-modal" data-action="closeKeepaliveModal" data-self-only="1" class="fixed inset-0 z-50 hidden bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
     <div class="glass-card rounded-2xl border border-emerald-500/35 w-full max-w-md p-5 space-y-4 text-xs shadow-2xl">
       <div class="flex items-center justify-between pb-2.5 border-b border-slate-800">
         <div>
           <h3 id="keepalive-modal-title" class="text-sm font-bold text-white flex items-center gap-1.5">📅 设置 eSIM 保号周期提醒</h3>
           <div id="keepalive-modal-subtitle" class="text-[11px] text-slate-400 font-mono mt-0.5">--</div>
         </div>
-        <button type="button" onclick="closeKeepaliveModal()" class="text-slate-400 hover:text-white text-base px-2">✕</button>
+        <button type="button" data-action="closeKeepaliveModal" class="text-slate-400 hover:text-white text-base px-2">✕</button>
       </div>
 
       <div class="space-y-3">
@@ -3182,9 +3182,9 @@
           <div class="flex items-center justify-between mb-1">
             <label class="text-slate-400">保号周期（天，7 ~ 730）</label>
             <div class="flex items-center gap-1">
-              <button type="button" onclick="setKeepaliveQuickDays(90)" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-[10px]">90天</button>
-              <button type="button" onclick="setKeepaliveQuickDays(180)" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-[10px]">180天</button>
-              <button type="button" onclick="setKeepaliveQuickDays(365)" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-[10px]">365天</button>
+              <button type="button" data-action="setKeepaliveQuickDays" data-args="[90]" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-[10px]">90天</button>
+              <button type="button" data-action="setKeepaliveQuickDays" data-args="[180]" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-[10px]">180天</button>
+              <button type="button" data-action="setKeepaliveQuickDays" data-args="[365]" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-[10px]">365天</button>
             </div>
           </div>
           <input type="number" id="keepalive-modal-days" min="7" max="730" value="180" class="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-white font-mono focus:outline-none focus:border-emerald-500">
@@ -3202,8 +3202,8 @@
       </div>
 
       <div class="flex justify-end gap-2 pt-2 border-t border-slate-800">
-        <button type="button" onclick="closeKeepaliveModal()" class="px-4 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300">取消</button>
-        <button type="button" onclick="saveKeepaliveModal()" class="px-5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-bold">保存提醒</button>
+        <button type="button" data-action="closeKeepaliveModal" class="px-4 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300">取消</button>
+        <button type="button" data-action="saveKeepaliveModal" class="px-5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-bold">保存提醒</button>
       </div>
     </div>
   </div>
@@ -3215,6 +3215,6 @@
   </div>
 
   <!-- 核心逻辑脚本 (模块化外置强缓存) -->
-  <script src="/app.js?v=0265502f" defer></script>
+  <script src="/app.js?v=d743df5a" defer></script>
 </body>
 </html>

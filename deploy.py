@@ -97,6 +97,7 @@ def upload_tree(sftp: paramiko.SFTPClient, local_dir: Path, remote_dir: str):
 def deploy(target_host: str = None, check_only: bool = False, with_runtime: bool = False):
     for py_file in (
         LOCAL_DIR / "server.py",
+        *(LOCAL_DIR / "modules").glob("*.py"),
         LOCAL_DIR / "bin" / "mu300-mihomo",
         RUNTIME_BASE / "opt-mu300/bin/mu300-vowifi",
         *(RUNTIME_BASE / "opt-mu300/lib/vowifi").glob("*.py"),
