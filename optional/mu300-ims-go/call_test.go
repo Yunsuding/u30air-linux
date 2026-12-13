@@ -19,6 +19,7 @@ type testDialog struct {
 	direction                        voice.CallDirection
 	state                            voice.CallState
 	hangups, answers, rejects, tones int
+	hangupDone                       <-chan struct{}
 	fail                             bool
 	offer                            voice.MediaOffer
 }
@@ -51,10 +52,11 @@ func (d *testDialog) Reject(context.Context, int, string) error {
 	d.state = voice.CallStateEnded
 	return nil
 }
-func (d *testDialog) Hangup(context.Context) error {
+func (d *testDialog) Hangup(ctx context.Context) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.hangups++
+	d.hangupDone = ctx.Done()
 	if d.fail {
 		return errors.New("hangup failed")
 	}
@@ -71,15 +73,23 @@ func (d *testDialog) SendDTMF(context.Context, voice.DTMFRequest) error {
 func waitForRelease(t *testing.T, m *DaemonManager, d *testDialog) {
 	t.Helper()
 	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); {
-		var st StatusPayload
-		raw, err := os.ReadFile(m.opts.StatusPath)
-		if err == nil && json.Unmarshal(raw, &st) == nil && st.ActiveCall == nil && m.statusSnapshot().ActiveCall == nil {
-			d.mu.Lock()
-			defer d.mu.Unlock()
-			if d.hangups != 1 {
-				t.Fatalf("got %d hangups, want one", d.hangups)
+		// Another action can already have published an idle snapshot. The
+		// hangup action defers cancel until its own status write has finished.
+		d.mu.Lock()
+		done, count := d.hangupDone, d.hangups
+		d.mu.Unlock()
+		select {
+		case <-done:
+			if count != 1 {
+				t.Fatalf("got %d hangups, want one", count)
+			}
+			var st StatusPayload
+			raw, err := os.ReadFile(m.opts.StatusPath)
+			if err != nil || json.Unmarshal(raw, &st) != nil || st.ActiveCall != nil || m.statusSnapshot().ActiveCall != nil {
+				t.Fatal("released call did not publish idle status")
 			}
 			return
+		default:
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
