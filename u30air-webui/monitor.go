@@ -278,7 +278,7 @@ func panelOverview(slot int) M {
 	home.mu.Lock()
 	age := time.Since(home.at)
 	base := home.value
-	valid := slot > 0 && home.slot == slot && age >= overviewTTL && age < 30*time.Second
+	valid := slot > 0 && home.slot == slot && age < 30*time.Second
 	home.mu.Unlock()
 	if !valid || base == nil || filePresent("/run/mu300/sim-switching") {
 		return nil
@@ -289,6 +289,14 @@ func panelOverview(slot int) M {
 	if uptime < 0 || total <= 0 || avail < 0 || avail > total {
 		return nil
 	}
+	memory := M{"total_kb": total, "avail_kb": avail}
+	if age < overviewTTL {
+		// A second client can refresh the full snapshot just before this
+		// poll. Never let that reset the displayed uptime to an older sample.
+		v := maps.Clone(base)
+		v["uptime"], v["memory"] = uptime, memory
+		return v
+	}
 	raw := simLiveTraffic(false)
 	tr := obj(raw["traffic"])
 	if !truth(raw["ok"]) || len(obj(tr["today"])) == 0 || len(obj(tr["cycle"])) == 0 || len(obj(tr["cap"])) == 0 {
@@ -297,7 +305,7 @@ func panelOverview(slot int) M {
 	if activeSlot() != slot || filePresent("/run/mu300/sim-switching") {
 		return nil
 	}
-	v := M{"ok": 1, "uptime": uptime, "memory": M{"total_kb": total, "avail_kb": avail},
+	v := M{"ok": 1, "uptime": uptime, "memory": memory,
 		"traffic": M{"today": tr["today"], "cycle": tr["cycle"], "cap": tr["cap"]}}
 	for _, key := range []string{"device", "hostname", "kernel", "storage", "release", "lan_ip", "mgmt_ip", "tailscale_ip"} {
 		if val, ok := base[key]; ok {

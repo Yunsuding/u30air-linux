@@ -37,7 +37,7 @@ func TestOverviewPanelPoll(t *testing.T) {
 				t.Fatalf("private flag leaked: %s", body)
 			}
 			full++
-			return `{"ok":1,"device":"test","storage":{"root":{"size":2048}},"signal":{"rsrp":-123},"data":{"address":"old"},"traffic":{"today":{"rx":1}}}`, nil
+			return `{"ok":1,"device":"test","uptime":2230,"memory":{"avail_kb":100},"storage":{"root":{"size":2048}},"signal":{"rsrp":-123},"data":{"address":"old"},"traffic":{"today":{"rx":1}}}`, nil
 		case "traffic.get":
 			traffic++
 			if fail {
@@ -57,7 +57,13 @@ func TestOverviewPanelPoll(t *testing.T) {
 	}
 	panel := M{"panel": true}
 	overview(panel)
-	overview(panel)
+	age(4)
+	if r := overview(panel); r["uptime"] != 2234 || obj(r["memory"])["avail_kb"] != 12345 {
+		t.Fatal("a second client must still get current uptime and memory")
+	}
+	if r := overview(nil); r["uptime"] != float64(2230) || obj(r["memory"])["avail_kb"] != float64(100) {
+		t.Fatal("panel refresh modified the shared snapshot")
+	}
 	if full != 1 || traffic != 0 {
 		t.Fatal("cold and immediate requests must share a full sample")
 	}
