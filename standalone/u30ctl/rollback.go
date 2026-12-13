@@ -91,6 +91,22 @@ func rollbackRelease(root, name string) (release, error) {
 		delete(allowed, imsBin)
 		delete(allowed, imsUnit)
 	}
+	present, legacy := 0, 0
+	for path, hash := range priorStandby {
+		if data, ok := files[path]; ok {
+			present++
+			if digest(data) == hash {
+				legacy++
+			}
+		}
+	}
+	if present == 0 { // Pre-standby archives did not replace these scripts.
+		for path := range priorStandby {
+			delete(allowed, path)
+		}
+	} else if present != len(priorStandby) || (legacy != 0 && legacy != present) {
+		return nil, errors.New("双待运行时原件缺失或混用版本")
+	}
 	if !hasPaths || !hasMissing || len(missing) != 0 || string(paths) != updatePaths(allowed) || len(files) != len(allowed) {
 		return nil, errors.New("升级前缺少文件或部署清单不符，拒绝不完整回退")
 	}
@@ -103,7 +119,10 @@ func rollbackRelease(root, name string) (release, error) {
 				return nil, fmt.Errorf("部署原件中的 Go 程序不匹配 %s", p)
 			}
 		default:
-			if p == imsUnit && digest(allowed[p]) == readyUplinkUnit && digest(b) == oldUplinkUnit {
+			if _, ok := priorStandby[p]; ok && legacy == len(priorStandby) {
+				continue
+			}
+			if p == imsUnit && digest(allowed[p]) == readyUplinkUnit && (digest(b) == oldUplinkUnit || digest(b) == priorUplinkUnit) {
 				continue
 			}
 			if !bytes.Equal(allowed[p], b) {

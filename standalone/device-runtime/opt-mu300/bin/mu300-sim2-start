@@ -29,24 +29,141 @@ LOG=/run/mu300/sim2-cold-start.log
 REASON=/run/mu300/sim2-cold-start.reason
 mkdir -p /run/mu300
 say() { printf '%s %s\n' "$(cut -d' ' -f1 /proc/uptime 2>/dev/null || date +%s)" "$*" >> "$LOG"; }
+STANDBY=0
+dual=0
+STATE=/run/mu300/sim2-standby-state
+standby_state() {
+    local tmp
+    tmp=$(mktemp "$STATE.XXXXXX") || return 1
+    printf '%s\n' "$1" > "$tmp" && mv -f "$tmp" "$STATE" || return 1
+    say "SIM2 standby: $1"
+}
+skip_standby() { dual=0; standby_state "$1"; }
+# Abandon a slow secondary operation while there is still time for the
+# primary radio and route checks. The parent enforces a hard deadline.
+time_left() { (( SECONDS + $1 < ${MU300_COLD_BUDGET:-135} )); }
+cold_owner() {
+    [[ $SLOT == 0 && $(cat /run/mu300/sim-slot 2>/dev/null || true) == 0 &&
+       -e /run/mu300-radio-freeze && -e /run/mu300/sim-managed && ! -e /run/mu300/sim-radio-ready &&
+       ! -e /run/mu300/sim-switching && ! -e /run/mu300/sim-sequence && ! -e /run/mu300/sim-active-unknown ]]
+}
+if [[ $(cat /run/mu300/sim2-standby-mode 2>/dev/null || true) == 1 ]]; then
+    STANDBY=1
+    [[ ! -e /run/mu300/sim2-cold-start.attempted ]] || exit 2
+    if ! cold_owner || [[ -e /run/mu300-ril-handshake ]]; then
+        standby_state not_cold
+        exit 2
+    fi
+    dual=1
+    if [[ ${MU300_COLD_DEFERRED:-0} != 0 ]]; then skip_standby primary_only; fi
+fi
 # stop REASON TEXT [RC]: the word for the page, the line for the log
-stop() { printf '%s\n' "$1" > "$REASON"; say "$2"; exit "${3:-1}"; }
+stop() {
+    if [[ $STANDBY == 1 ]]; then
+        if [[ $1 == not-cold ]]; then standby_state not_cold; else standby_state primary_failed; fi
+    fi
+    printf '%s\n' "$1" > "$REASON"; say "$2"; exit "${3:-1}"
+}
 trap 'result=$?; say "EXIT rc=$result; no further radio commands will be sent"' EXIT
+pid_alive() {
+    local pid
+    pid=$(cat "$1" 2>/dev/null) && [[ "$pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$pid" 2>/dev/null
+}
+urc_ready() {
+    pid_alive /run/mu300-at/urc/stty_nr0.ready && pid_alive /run/mu300-at4/urc/stty_nr3.ready
+}
 at() {
     local slot=$1 command=$2 seconds=${3:-6} directory
     case "$slot" in main0) directory=/run/mu300-at ;; main1) directory=/run/mu300-at4 ;; data0) directory=/run/mu300-at2 ;; data1) directory=/run/mu300-at5 ;; *) return 2 ;; esac
     # mu300-at has a direct-device fallback: never allow this probe to take it.
     [[ -p "$directory/cmd" && -s "$directory/owner/pid" ]] || return 2
-    local owner
-    owner=$(cat "$directory/owner/pid")
-    [[ "$owner" =~ ^[0-9]+$ ]] && kill -0 "$owner" 2>/dev/null || return 2
+    pid_alive "$directory/owner/pid" || return 2
     say "TX $slot $command"
+    if [[ $STANDBY == 1 ]]; then
+        export MU300_AT_BUDGET=$((seconds + 5)) MU300_AT_LOCK_WAIT=2
+    fi
     MU300_AT_DIR="$directory" /opt/mu300/bin/mu300-at -t "$seconds" "$command"
 }
 expect_ok() {
     local output
+    command_error=timeout
     output=$(at "$@") || { say "FAILED $1 $2 (no completed response)"; return 1; }
+    command_error=radio_rejected
     [[ $(printf '%s\n' "$output" | tr -d '\r' | tail -n 1) == OK ]] || { say "FAILED $1 $2 (modem rejected command)"; return 1; }
+}
+
+# Keep every standby write on the intended nr1/nr4 owner. A separate
+# SPACTCARD command would select nothing for the command that follows it.
+directed() { expect_ok "main$1" "AT+SPACTCARD=$1;+$2" "${3:-6}"; }
+rf_level() {
+    local output
+    output=$(at "main$1" 'AT+CFUN?' 4 | tr -d '\r') || return 1
+    [[ "${output##*$'\n'}" == OK ]] || return 1
+    sed -n 's/^+CFUN: *\([0-9]\)$/\1/p' <<< "$output"
+}
+route_read() {
+    local output
+    output=$(at "main$SLOT" 'AT+SPSWDATA?' 4 | tr -d '\r') || return 1
+    [[ "${output##*$'\n'}" == OK ]] || return 1
+    sed -n 's/^+SPSWDATA: *\([01]\) *$/\1/p' <<< "$output"
+}
+prepare_secondary() {
+    local pin attempt reason=not_ready
+    # CPIN can report "absent" when SIM power is off. This leaves the
+    # protocol stack off and never selects a data bearer.
+    urc_ready || { skip_standby urc_missing; return; }
+    time_left 54 || { skip_standby timeout; return; }
+    directed 1 SFUN=2 8 || { skip_standby "$command_error"; return; }
+    for ((attempt=0; attempt<8; attempt++)); do
+        time_left 50 || { skip_standby timeout; return; }
+        pin=$(at main1 'AT+CPIN?' 4 | tr -d '\r') || { skip_standby timeout; return; }
+        case "$pin" in
+            *'+CPIN: SIM PIN'*|*'+CPIN: SIM PUK'*) skip_standby locked; return ;;
+            *$'+CPIN: READY\nOK') return 0 ;;
+            *'+CME ERROR: 10'|*'+CME ERROR: SIM not inserted') reason=missing_sim ;;
+            *) reason=not_ready ;;
+        esac
+        nap 0.3
+    done
+    skip_standby "$reason"
+}
+
+# nr4 owns the secondary SMS settings. Never fall back to the shared ME
+# store, discard a message, or acknowledge a direct delivery on either SIM.
+sms_query() {
+    local output
+    time_left 45 || return 1
+    output=$(at main1 "AT+$1?" 4 | tr -d '\r') || return 1
+    [[ "${output##*$'\n'}" == OK ]] || return 1
+    report=$(sed -n "s/^+$1: *//p" <<< "$output" | sed 's/ *, */,/g; s/ *$//')
+}
+sms_stores() {
+    local field='"([A-Z]{2})",([0-9]{1,6}),([0-9]{1,6})' i
+    sms_query CPMS || return 1
+    [[ $report =~ ^$field,$field,$field$ ]] || return 1
+    stores="${BASH_REMATCH[1]},${BASH_REMATCH[4]},${BASH_REMATCH[7]}"
+    for i in 2 5 8; do
+        (( 10#${BASH_REMATCH[i]} <= 10#${BASH_REMATCH[i+1]} )) || return 1
+    done
+    # The third store is for new messages. A full card needs user action.
+    [[ $stores != SM,SM,SM ]] || (( 10#${BASH_REMATCH[8]} < 10#${BASH_REMATCH[9]} ))
+}
+prepare_sms() {
+    local report stores wanted
+    sms_stores || return 1
+    if [[ $stores != SM,SM,SM ]]; then
+        time_left 45 && expect_ok main1 'AT+CPMS="SM","SM","SM"' 5 || return 1
+        sms_stores && [[ $stores == SM,SM,SM ]] || return 1
+    fi
+    sms_query CNMI || return 1
+    [[ $report =~ ^([0-3]),([0-3]),([0-3],[0-2],[01])$ ]] || return 1
+    # mt=0 stores without notification (the inbox is polled); mt=1 is
+    # already store-and-notify. Preserve mode, bm, ds and bfr exactly.
+    if (( BASH_REMATCH[2] >= 2 )); then
+        wanted="${BASH_REMATCH[1]},1,${BASH_REMATCH[3]}"
+        time_left 45 && expect_ok main1 "AT+CNMI=$wanted" 5 || return 1
+        sms_query CNMI && [[ $report == "$wanted" ]] || return 1
+    fi
 }
 
 # The card's radio is switched off in its settings (mu300-sim-radio, FINDINGS 185): nothing is sent, and the cold start
@@ -60,6 +177,10 @@ fi
 : > /run/mu300/sim2-cold-start.attempted
 rm -f "$REASON"
 for directory in /run/mu300-at /run/mu300-at2 /run/mu300-at4 /run/mu300-at5; do
+    if [[ $STANDBY == 1 && $directory == /run/mu300-at[45] ]]; then
+        if [[ ! -p "$directory/cmd" ]] || ! pid_alive "$directory/owner/pid"; then skip_standby broker_missing; fi
+        continue
+    fi
     [[ -p "$directory/cmd" ]] || stop modem-silent "Missing broker $directory" 2
 done
 say "brokers there; waiting for CP output on nr0"
@@ -67,14 +188,33 @@ say "brokers there; waiting for CP output on nr0"
 # start is on the dial's critical path).
 for ((attempt=0; attempt<300; attempt++)); do
     [[ -s /run/mu300-at/urc/stty_nr0.log ]] && break
+    if [[ $STANDBY == 1 && $attempt -ge 25 ]] && ! pid_alive /run/mu300-at/urc/stty_nr0.ready; then
+        # No reader can ever populate the log. Prove that the existing
+        # primary command owner can reach the CP before proceeding alone.
+        skip_standby urc_missing
+        expect_ok main0 AT 4 || stop modem-silent 'No reply from the primary broker'
+        break
+    fi
     nap 0.2
 done
-[[ -s /run/mu300-at/urc/stty_nr0.log ]] || stop modem-silent 'No CP unsolicited output; refusing to send bring-up commands'
+(( attempt < 300 )) || stop modem-silent 'No CP unsolicited output; refusing to send bring-up commands'
 say "CP output seen"
 # Verified Android SIM2-primary handshake: nr1, SMMSWAP=0. SMMSWAP=1 is not a slot selector.
 expect_ok main0 'AT+SMMSWAP=0' || stop modem-refused 'The RIL handshake was not taken'
 : > /run/mu300-ril-handshake
 for slot in main0 main1; do
+    if [[ $STANDBY == 1 && $slot == main1 ]]; then
+        [[ $dual == 1 ]] || continue
+        if [[ ! -x $SIM_RADIO ]] || ! "$SIM_RADIO" allowed 1 2>/dev/null; then skip_standby radio_disabled; continue; fi
+        if ! urc_ready; then skip_standby urc_missing; continue; fi
+        response=$(rf_level 1) || { skip_standby timeout; continue; }
+        [[ "$response" == 0 ]] || skip_standby not_cold
+        continue
+    fi
+    if [[ $STANDBY == 1 ]]; then
+        [[ $(rf_level 0) == 0 ]] || stop not-cold 'SIM1 is not at a verified cold baseline' 2
+        continue
+    fi
     response=$(at "$slot" 'AT+CFUN?') || stop modem-silent "$slot does not answer"
     [[ "$response" == *'+CFUN: 0'* ]] || stop not-cold "$slot was already active; this is not the required cold baseline" 2
 done
@@ -125,14 +265,26 @@ response=$(at main$SLOT 'AT+CCID') || give_up modem-silent "SIM$((SLOT+1)): no a
 identity=$(printf '%s\n' "$response" | sed -n 's/^+CCID: *//p' | tr -d '\r" ')
 [[ -n "$identity" && ( -z ${MU300_EXPECT_CCID:-} || "$identity" == "$MU300_EXPECT_CCID" ) ]] ||
     give_up wrong-card "SIM$((SLOT+1)) identity did not match the recorded card"
+if [[ $dual == 1 ]]; then prepare_secondary; fi
+if [[ $dual == 1 ]]; then
+    if ! time_left 50; then skip_standby timeout
+    elif ! prepare_sms; then skip_standby sms_unavailable
+    fi
+fi
 # The work modes (network mode per card) are the modem's own, kept: read, and written back as they are, so a mode
 # the user locked on the Locks page is not replaced by this start (as kanoqwq's mu300-dual-radio does). Only when
 # the modem does not say is it the pair this firmware's RIL sends, 134,134 (s_modemConfig=7: buildWorkModeCmd
 # does NOT append the primary SIM argument used by mode 6).
 modes=134,134
 response=$(at main0 'AT+SPTESTMODE?' | tr -d '\r') || response=
-pair=$(sed -n 's/^+SPTESTMODE: *\([0-9][0-9]*\), *\([0-9][0-9]*\).*/\1,\2/p' <<< "$response" | sed -n 1p)
+if [[ $STANDBY == 1 ]]; then
+    pair=$(sed -n 's/^+SPTESTMODE: *\([0-9][0-9]*\), *\([0-9][0-9]*\)\(, *[0-9][0-9]*\)* *$/\1,\2/p' <<< "$response")
+    [[ "${response##*$'\n'}" == OK ]] || pair=
+else
+    pair=$(sed -n 's/^+SPTESTMODE: *\([0-9][0-9]*\), *\([0-9][0-9]*\).*/\1,\2/p' <<< "$response" | sed -n 1p)
+fi
 if [[ "$pair" =~ ^[0-9]{1,3},[0-9]{1,3}$ ]]; then modes=$pair; say "work modes kept ($modes)"
+elif [[ $STANDBY == 1 ]]; then modes=; skip_standby modes_unknown
 else say "work modes not readable; using $modes"; fi
 # Native-RIL-derived sequence validated by cold-start registration and data traffic on this device.
 # From here on the radio has been told something: a failure past this marker is not undone within this boot
@@ -140,31 +292,92 @@ else say "work modes not readable; using $modes"; fi
 : > /run/mu300/sim2-cold-start.sent
 # the data route goes to the second card: the mark that makes a later SIM1 dial put it back (sim-config.sh)
 [[ "$SLOT" != 1 ]] || sim_route_mark_set || stop modem-refused 'Cannot record the data route; not giving it to SIM2'
-expect_ok data$SLOT "AT+SPTESTMODEM=$modes" || stop modem-refused 'The work modes were refused'
-expect_ok data$SLOT 'AT+SPSWDATA' || stop modem-refused 'The data route was refused'
+if [[ $dual == 1 ]]; then
+    # Both SIMs have answered with the radio off in THIS invocation. Arm
+    # both stacks together, before any SFUN=4 or any data dial.
+    if ! urc_ready; then skip_standby urc_missing
+    elif ! directed 1 "SPTESTMODEM=$modes"; then skip_standby "$command_error"
+    elif ! directed 0 "SPTESTMODEM=$modes"; then skip_standby "$command_error"
+    fi
+fi
+if [[ $dual == 1 ]]; then
+    directed 0 SPSWDATA || stop data-route 'SIM1 data route was refused'
+else
+    # No standby attempt after falling back to the native single-SIM path.
+    [[ -z "$modes" ]] || expect_ok data$SLOT "AT+SPTESTMODEM=$modes" || stop modem-refused 'The work modes were refused'
+    expect_ok data$SLOT 'AT+SPSWDATA' || stop modem-refused 'The data route was refused'
+fi
 # Read back which card has the data route (after kanoqwq's mu300-dual-radio). Another card than the one asked for
 # is a failure; a firmware that does not answer the question is not.
-response=$(at main$SLOT 'AT+SPSWDATA?' | tr -d '\r') || response=
-route=$(sed -n 's/^+SPSWDATA: *\([01]\) *$/\1/p' <<< "$response" | sed -n 1p)
+route=$(route_read) || route=
 case "$route" in
     "$SLOT") say "data route read back: SIM$((SLOT+1))" ;;
     0|1) stop data-route "the data route is on SIM$((route+1)), not on SIM$((SLOT+1))" ;;
-    *) say 'data route read-back not available on this firmware' ;;
+    *) say 'data route read-back not available on this firmware'
+       if [[ $dual == 1 ]]; then skip_standby route_unknown; fi ;;
 esac
 [[ "$SLOT:$route" != 0:0 ]] || rm -f "$sim_route_mark"
-expect_ok data$SLOT 'AT+SFUN=4' 20 || stop no-radio "SIM$((SLOT+1)): the radio-on command was refused"
+wait_radio() {
+    local attempt level
+    for ((attempt=0; attempt<15; attempt++)); do
+        if [[ $STANDBY == 1 && $1 == 1 ]] && ! time_left 33; then return 1; fi
+        level=$(rf_level "$1") || return 1
+        [[ "$level" == 1 ]] && return 0
+        nap 0.3
+    done
+    return 1
+}
+if [[ $dual == 1 ]]; then
+    directed 0 SFUN=4 20 || stop no-radio 'SIM1 radio start unconfirmed'
+else
+    expect_ok data$SLOT 'AT+SFUN=4' 20 || stop no-radio "SIM$((SLOT+1)): the radio-on command was refused"
+fi
+wait_radio "$SLOT" || stop no-radio "SIM$((SLOT+1)) did not reach CFUN=1"
 
-for ((attempt=0; attempt<15; attempt++)); do
-    response=$(at main$SLOT 'AT+CFUN?') || stop no-radio "SIM$((SLOT+1)) stopped answering"
-    if [[ "$response" == *'+CFUN: 1'* ]]; then break; fi
-    nap 0.3
-done
-[[ "$response" == *'+CFUN: 1'* ]] || stop no-radio "SIM$((SLOT+1)) did not reach CFUN=1"
+# After an unsuccessful dual start, only retire the secondary stack we
+# started, and only if it answers. Never cycle primary SIM power, redial,
+# re-open a channel or reboot to recover from a standby failure.
+primary_verified() { [[ $(rf_level 0) == 1 && $(route_read) == 0 ]]; }
+recover_primary() {
+    local level
+    skip_standby primary_only
+    level=$(rf_level 1) || return 1
+    if [[ $level == 1 ]]; then
+        directed 1 SFUN=5 10 || return 1
+        level=$(rf_level 1) || return 1
+    fi
+    [[ $level == 0 || $level == 2 ]] || return 1
+    directed 0 SPSWDATA || return 1
+    level=$(rf_level 0) || return 1
+    if [[ $level == 0 || $level == 2 ]]; then
+        directed 0 SFUN=4 20 && wait_radio 0 || return 1
+    fi
+    primary_verified
+}
+if [[ $dual == 1 ]]; then
+    attempted_rf=0
+    if ! urc_ready; then skip_standby urc_missing
+    elif ! cold_owner; then stop not-cold 'Boot ownership changed before secondary radio start'
+    elif [[ $(rf_level 1) != 0 ]]; then skip_standby not_cold
+    elif ! "$SIM_RADIO" allowed 1 2>/dev/null; then skip_standby radio_disabled
+    elif ! time_left 54; then skip_standby timeout
+    else
+        attempted_rf=1
+        if ! directed 1 SFUN=4 15; then skip_standby "$command_error"
+        elif ! wait_radio 1; then skip_standby timeout
+        fi
+    fi
+    if ! primary_verified; then
+        [[ $attempted_rf == 1 ]] && cold_owner && recover_primary ||
+            stop no-radio 'SIM1 radio or data route not confirmed after standby'
+    fi
+fi
 # CFUN=1 is the radio ready, for either card, exactly as the SIM1 path marks it: no service on a card does not
 # invalidate its RF bring-up, and registration is netifd's to wait for and retry (a slow registration used to
 # fail this gate and leave the whole boot without WAN).
 : > /run/mu300/sim-radio-ready
 if [[ "$SLOT" == 0 ]]; then
+    if [[ $dual == 1 ]]; then standby_state ready; fi
     say 'SIM1 native RF ready; data registration belongs to netifd'
     exit 0
 fi

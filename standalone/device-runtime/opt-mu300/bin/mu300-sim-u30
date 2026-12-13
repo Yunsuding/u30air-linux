@@ -443,7 +443,8 @@ case ${1:-status} in
         [[ ${2:-} =~ ^[01]$ ]] && [ -e "$R/sim-switching" ] &&
             [ "$(readlink /run/mu300-radio-on.owner 2>/dev/null)" = "$PPID" ] || exit 2
         sequence "$2"; exit $?;;
-    default|hot|switch) ;;
+    default|hot|switch)
+        if [ -e /run/mu300/sim2-standby-mode ] || [ "$(cat /etc/mu300/sim2-standby 2>/dev/null || true)" = 1 ]; then fail 'SIM 2 standby: switching disabled'; exit 1; fi ;;
     *) fail 'Usage: mu300-sim status | default 1|2 | hot 0|1 | switch 1|2'; exit 2;;
 esac
 [ "$#" = 2 ] || { fail 'Exactly one value is required'; exit 2; }

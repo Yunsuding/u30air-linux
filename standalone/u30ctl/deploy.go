@@ -27,10 +27,26 @@ const vpnTimer = sysdir + "mu300-vpn-subscriptions.service.d/u30air-merge.conf"
 const panelUnit = sysdir + "u30air-webui.service"
 const imsUnit = sysdir + "mu300-vowifi.service"
 
-// Only these two reviewed units differ solely in boot ordering. Treat any
+// These audited units differ only in boot ordering and cold-boot conditions. Treat any
 // other unit change, or a different binary, as requiring an IMS restart.
 const oldUplinkUnit = "c631e7994e72d193cc1e8e74ba6f38c548b4a68262402348bec990e8e97aed68"
-const readyUplinkUnit = "b6597c8718fa87c855489b9fe7753fc9c678b59f121c9325e3320203641ef838"
+const readyUplinkUnit = "95bfcea3c701224f1ab12a4706fd9638760f45d30f50a9520e50160806a7aca2"
+const priorUplinkUnit = "b6597c8718fa87c855489b9fe7753fc9c678b59f121c9325e3320203641ef838"
+
+// A normal update carries the complete cold-boot set. Accept only the
+// previous audited set or the current one for unattended rollback.
+var priorStandby = map[string]string{
+	"/opt/mu300/bin/mobile-data":         "0f2c00c7bb6d00e145bd8b34a4eeb5d0fc7fbd2d45e81e8a06f99cf834328149",
+	"/opt/mu300/bin/mu300-atd":           "eb167661ba291e4894cc25c0f8f199a6fa0772e14b4e936915491e2fcb1733b8",
+	"/opt/mu300/bin/mu300-sim":           "cfe911f829d7523b57fc356091d62ac2d07f9eba8b43215f9e87740e806dbfe5",
+	"/opt/mu300/bin/mu300-sim-boot-prep": "50845553c90ad440ca1cb129ea67c91f6fd876540ba5e0c772772d0261d3b79c",
+	"/opt/mu300/bin/mu300-sim-radio":     "c2ad95c4b70924cf907564a2c9e2cc50ecd5bdf27a1586f829e825dc5bacb74a",
+	"/opt/mu300/bin/mu300-sim-u30":       "5c94f0a8171e22b6ec2453bcda3628d8a030e65beab4e7375c1b351234e16ab6",
+	"/opt/mu300/bin/mu300-sim2-start":    "47ed02b6501df924bf534a9a26684a860344727f4600d8585cf13b0929918b4a",
+	"/opt/mu300/bin/mu300-sim2-warmup":   "539e65c3c280c36fdfd51bd96ead3d0ad830cb010693bb82e92c3009e83a2f59",
+	"/opt/mu300/bin/mu300-ussd":          "05b63df29c44f8d1c44dc218fce6ea42fa4001c1f9803f7c533490793e18d8e3",
+	"/opt/mu300/bin/sms":                 "97b0f32c5373645b27cabec4273e72bd6e123ff6e88049c8ab88b12ea1f8ffac",
+}
 
 type release map[string][]byte
 
@@ -55,6 +71,11 @@ func loadRelease(root string, full, needVPN, needPower bool, personal string) (r
 	for target, src := range map[string]string{panelBin: "go-runtime/u30air-panel", panelUnit: "go-runtime/u30air-webui.service", vpnTimer: "go-runtime/u30air-merge.conf", imsBin: "device-runtime/opt-mu300/bin/mu300-ims-go", imsUnit: "device-runtime/systemd/mu300-vowifi.service"} {
 		if e := add(target, src); e != nil {
 			return nil, e
+		}
+	}
+	for k := range priorStandby {
+		if err := add(k, "device-runtime/opt-mu300/bin/"+filepath.Base(k)); err != nil {
+			return nil, err
 		}
 	}
 	if !arm64(files[panelBin]) || !arm64(files[imsBin]) || !strings.Contains(string(files[panelUnit]), "ExecStart="+panelBin+"\n") || !strings.Contains(string(files[imsUnit]), "ExecStart="+imsBin+" run\n") {
@@ -97,7 +118,7 @@ func loadRelease(root string, full, needVPN, needPower bool, personal string) (r
 				return nil, e
 			}
 		}
-		for _, name := range strings.Fields("mu300-nfc mu300-power mu300-api lan-start wifi-client mu300-toolkit mu300-traffic mu300-backup modem-log-drain mu300-modem-coldboot hotspot-start mu300-update mu300-extra mu300-at mu300-sim mu300-sim-u30 mu300-sim2-start mu300-sim2-warmup mu300-sim-boot-prep mobile-data sms mu300-sms-forward mu300-ussd thermal-guard lpac") {
+		for _, name := range strings.Fields("mu300-nfc mu300-power mu300-api lan-start wifi-client mu300-toolkit mu300-traffic mu300-backup modem-log-drain mu300-modem-coldboot hotspot-start mu300-update mu300-extra mu300-at mu300-sms-forward thermal-guard lpac") {
 			if e := add("/opt/mu300/bin/"+name, "device-runtime/opt-mu300/bin/"+name); e != nil {
 				return nil, e
 			}
@@ -123,6 +144,11 @@ func loadRelease(root string, full, needVPN, needPower bool, personal string) (r
 	var sums map[string]string
 	if json.Unmarshal(lock, &sums) != nil {
 		return nil, errors.New("校验清单损坏")
+	}
+	for k := range priorStandby {
+		if digest(files[k]) != sums[k] {
+			return nil, fmt.Errorf("双待运行时校验不符 %s", k)
+		}
 	}
 	for _, k := range []string{panelBin, panelUnit, vpnTimer, imsBin, imsUnit} {
 		if digest(files[k]) != sums[k] {
@@ -353,6 +379,12 @@ cd "$1"
 # Keep the installer lock through verification and the entire rollback trap.
 exec 9>>/run/u30air-deploy.lock
 flock -n 9 || { touch esim-busy; exit 4; }
+# Do not roll an active/armed standby installation back to a panel
+# that can silently hand data to the secondary SIM.
+if test "$2" = restore && { test -e /run/mu300/sim2-standby-mode || test "$(cat /etc/mu300/sim2-standby 2>/dev/null || true)" = 1; }; then
+ echo 'Disable standby and complete a normal single-SIM boot before restoring' >&2
+ exit 3
+fi
 # Recheck skipped files under the lock after a potentially long upload.
 if test -n "${3:-}"; then
  bin=/opt/mu300/bin/mu300-ims-go
@@ -400,7 +432,7 @@ for p in opt/mu300/bin/mu300-ims-go etc/systemd/system/mu300-vowifi.service; do
   old=$(sha256sum "/$p")
   next=$(sha256sum "new/$p")
   case "${old%% *}:${next%% *}" in
-   ` + oldUplinkUnit + ":" + readyUplinkUnit + `|` + readyUplinkUnit + ":" + oldUplinkUnit + `) continue ;;
+   ` + priorUplinkUnit + ":" + readyUplinkUnit + "|" + readyUplinkUnit + ":" + priorUplinkUnit + "|" + oldUplinkUnit + ":" + readyUplinkUnit + `|` + readyUplinkUnit + ":" + oldUplinkUnit + `) continue ;;
   esac
  fi
  ims=1
@@ -604,6 +636,11 @@ func (d *device) deploy(root string, files release, full, restoring, keepIMS boo
 	if e != nil {
 		return e
 	}
+	if !full && !restoring {
+		if _, err := rollbackRelease(root, local); err != nil {
+			return fmt.Errorf("升级前运行时原件无法安全回滚，未部署: %w", err)
+		}
+	}
 	fmt.Println("已校验本地回滚包", local)
 	mode := "update"
 	if full {
@@ -622,7 +659,7 @@ func (d *device) deploy(root string, files release, full, restoring, keepIMS boo
 		if err != nil {
 			return err
 		}
-		if bytes.Equal(current[panelBin], files[panelBin]) || digest(files[panelBin]) == "acd777e028220270362122544c09ddaf9346433399392d31123dfb54261a38aa" {
+		if bytes.Equal(current[panelBin], files[panelBin]) || digest(files[panelBin]) == "e3429781316fcf3c76ef5f4bda532f86eef04d222399f4422060764e298f5a94" || digest(files[panelBin]) == "acd777e028220270362122544c09ddaf9346433399392d31123dfb54261a38aa" {
 			launch = "export known_lock=1\n" + launch
 		}
 	}

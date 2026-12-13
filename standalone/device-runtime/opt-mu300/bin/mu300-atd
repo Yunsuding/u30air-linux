@@ -187,6 +187,19 @@ chmod 700 "$URCDIR"
 # either way, and the spooler takes nothing but hexadecimal. A reply never carries the frame either (a client parsing
 # a listing would take the PDU line for one of its own). Never an argument: argv is public.
 CMT_SPOOL=${MU300_CMT_SPOOL_BIN:-/opt/mu300/bin/mu300-cmt-spool}
+# Ubuntu normally uses SM storage. If a modem still pushes a direct PDU,
+# quarantine it under the actual receiving channel. Never acknowledge it
+# from the primary SMS pool, even before the standby reader has started.
+spool_from_channel() {
+    case "$1" in
+        */stty_nr[345].log)
+            if [ -e /run/mu300/sim2-standby-mode ]; then
+                MU300_SMS_POOL=/etc/mu300/sms-pool.slot1 "$CMT_SPOOL"
+                return
+            fi ;;
+    esac
+    "$CMT_SPOOL"
+}
 SIM_STATE=${MU300_SIM_STATE_BIN:-/opt/mu300/bin/mu300-sim-state}
 cmt_frame() {  # cmt_frame HEADER FD LOG: the line after a +CMT header, from FD, with the header to the spooler
     _pdu=
@@ -196,7 +209,7 @@ cmt_frame() {  # cmt_frame HEADER FD LOG: the line after a +CMT header, from FD,
         _pdu=${_pdu%"$CR"}
         [ -n "$_pdu" ] && break
     done
-    if [ -x "$CMT_SPOOL" ] && printf '%s\n%s\n' "$1" "$_pdu" | "$CMT_SPOOL"; then
+    if [ -x "$CMT_SPOOL" ] && printf '%s\n%s\n' "$1" "$_pdu" | spool_from_channel "$3"; then
         printf '%s\n' "+CMT (PDU spooled)" >> "$3" 2>/dev/null
     else
         echo "mu300-atd: a message delivered directly (+CMT) could not be spooled; it stays unacknowledged" >&2
@@ -213,6 +226,11 @@ for n in ${MU300_AT_URC_CHANNELS-$((SIM_SLOT * 3))}; do
         exec 3<&-   # the command channel belongs to the parent, not to a drainer
         log=$URCDIR/$(basename "$other").log
         : > "$log"
+        # Only advertise a reader AFTER it has successfully opened its own
+        # event channel. In a /bin/sh subshell $$ still names the parent.
+        exec 0< "$other" || exit 1
+        IFS=' ' read -r reader rest < /proc/self/stat || exit 1
+        printf '%s\n' "$reader" > "${log%.log}.ready"
         while IFS= read -r urc; do
             urc=${urc%"$CR"}
             case $urc in '+CMT:'*) cmt_frame "$urc" 0 "$log"; continue ;; esac
@@ -225,7 +243,8 @@ for n in ${MU300_AT_URC_CHANNELS-$((SIM_SLOT * 3))}; do
             esac
             # cheap cap: start over rather than grow without end, /run is RAM
             [ "$(wc -c < "$log" 2>/dev/null || echo 0)" -gt "$URCMAX" ] && : > "$log"
-        done < "$other"
+        done
+        rm -f "${log%.log}.ready"
     ) &
     drainers="$drainers $!"
 done

@@ -246,6 +246,10 @@ func muAPI(method string, q M) M {
 	}
 	group, _, _ := strings.Cut(method, ".")
 	if group == "sms" || group == "ussd" || group == "at" {
+		if (group == "sms" || group == "ussd") && q["slot"] == nil && simStandbyProtected() {
+			q = maps.Clone(q)
+			q["slot"] = simActive()
+		}
 		if slot, ok := q["slot"]; ok {
 			q = maps.Clone(q)
 			delete(q, "slot")
@@ -254,13 +258,28 @@ func muAPI(method string, q M) M {
 			}
 			dir := "/run/mu300-at"
 			if str(slot) == "2" {
-				_, e := os.Stat(pathFor(dir + "4/cmd"))
-				_, f := os.Stat(pathFor("/run/mu300-radio-freeze"))
-				if e == nil || f == nil {
+				if group == "sms" || group == "ussd" {
+					if deny := commStandbyGuard(method, 2); deny != nil {
+						return deny
+					}
+					if method == "sms.read" && simStandbyProtected() {
+						return failure("SIM 2 双待时请通过短信列表读取")
+					}
+					if commBusy(2) {
+						return failure("SIM 2 独立通道未就绪")
+					}
+					dir = cellBrokerDir(2)
+				} else if commFile(dir+"4/cmd") || commFile("/run/mu300-radio-freeze") {
 					dir += "4"
 				}
 			}
 			env = []string{"MU300_SIM_SLOT=" + strconv.Itoa(num(slot, 1)-1), "MU300_AT_DIR=" + dir}
+			if method == "sms.list" && str(slot) == "2" && simStandbyProtected() {
+				if !commStandbyReady() {
+					return failure("SIM 2 双待通道未就绪")
+				}
+				env = append(env, "MU300_SMS_STANDBY=1")
+			}
 		}
 	}
 	timeout := 25 * time.Second

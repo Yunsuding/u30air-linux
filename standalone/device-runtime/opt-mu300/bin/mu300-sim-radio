@@ -90,6 +90,10 @@ case ${1:-status} in
         case $s in 0|1) ;; *) echo "usage: $0 allowed [0|1]" >&2; exit 2 ;; esac
         [ "$(bit "$s")" = 1 ] ;;
     set)
+        if [ "${2:-}" != 0 ] && { [ -e /run/mu300/sim2-standby-mode ] || [ "$(cat /etc/mu300/sim2-standby 2>/dev/null || true)" = 1 ]; }; then
+            echo 'SIM 2 standby: radio policy locked' >&2
+            exit 1
+        fi
         case ${2:-}:${3:-} in 0:on|0:off|1:on|1:off|all:on|all:off) ;;
             *) echo "usage: $0 set 0|1|all on|off" >&2; exit 2 ;; esac
         v=0; [ "$3" = on ] && v=1

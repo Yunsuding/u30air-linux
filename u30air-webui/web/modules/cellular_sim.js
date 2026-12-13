@@ -60,6 +60,7 @@ async function fastRedialCellular() {
 }
 
 async function toggleAirplaneMode() {
+  if (blockStandbyAction()) return;
   const isOff = simOverviewCache && simOverviewCache.airplane_mode;
   const nextState = isOff ? 'on' : 'off';
   if (!isOff && !confirm('开启飞行模式将关闭双卡射频并断开蜂窝数据（仅保留 Wi-Fi 局域网管理），确认继续？')) return;
@@ -75,21 +76,120 @@ async function toggleAirplaneMode() {
   }, '', 'radio.airplane');
 }
 
+const standbyStates = {
+  starting: '正在启动副卡',
+  ready: '副卡通道就绪',
+  missing_sim: '未检测到副卡',
+  sms_unavailable: '副卡短信存储不可用，已保留主卡',
+  locked: '副卡已锁定',
+  radio_disabled: '副卡射频许可已关闭',
+  not_ready: '副卡尚未就绪',
+  not_cold: '本次不是正常开机，未启动双待',
+  broker_missing: '副卡通信通道不可用',
+  urc_missing: '短信事件通道未就绪，已保留主卡',
+  modes_unknown: '无法核实基带模式',
+  route_unknown: '无法核实数据路由',
+  radio_rejected: '基带未接受副卡射频设置',
+  timeout: '等待副卡超时',
+  primary_failed: '主卡启动失败',
+  primary_only: '当前仅启用主卡',
+  off: '双待已关闭',
+  pending: '设置等待下次正常开机生效',
+};
+
+function blockStandbyAction(slot = 2) {
+  if (!sim2Standby.protected || Number(slot) === 1) return false;
+  showToast('双待保护期间暂停切卡、飞行模式及副卡网络设置', false);
+  return true;
+}
+
+function renderApnProtection(slot) {
+  const locked = sim2Standby.protected && Number(slot) === 2;
+  for (const id of ['btn-save-apn', 'apn-name', 'apn-pdp', 'apn-auth', 'apn-user', 'apn-pass', 'apn-roaming']) {
+    const el = document.getElementById(id);
+    if (el) {
+      el.disabled = locked;
+      el.classList.toggle('opacity-50', locked);
+    }
+  }
+}
+
+function renderSimStandby() {
+  const { enabled, active, supported, radio, registration, registered, state } = sim2Standby.info;
+  const available = (supported === true || enabled === true) && typeof enabled === 'boolean' && typeof active === 'boolean';
+  const mode = value => value === true ? '双卡双待' : value === false ? '普通模式' : '未知';
+  const label = (id, text) => {
+    const el = document.getElementById('sim-standby-' + id);
+    if (el) el.textContent = text;
+  };
+  label('current', mode(active));
+  label('next', mode(enabled));
+  label('radio', radio === 'on' ? '已开启' : radio === 'off' ? '已关闭' : '未知');
+  label('registration', registration || (registered === true ? '已注册' : '未知'));
+  const details = [standbyStates[state] || '双待状态未知'];
+  if (available && enabled !== active && state !== 'pending') details.push(standbyStates.pending);
+  if (sim2Standby.protected) details.push('已暂停切卡、闪切、触点检测与副卡网络设置');
+  label('state', details.join(' · '));
+  const button = document.getElementById('btn-sim-standby');
+  if (button) {
+    button.disabled = !available || sim2Standby.saving;
+    button.textContent = sim2Standby.saving ? '正在保存…' : !available
+      ? (supported === false ? '此设备不支持双待' : '双待设置不可用')
+      : enabled ? '下次开机关闭双待' : '下次开机启用双待';
+  }
+  for (const id of ['btn-enable-sim-hot', 'btn-airplane-mode']) {
+    const el = document.getElementById(id);
+    if (el) {
+      el.disabled = sim2Standby.protected;
+      el.classList.toggle('opacity-50', el.disabled);
+    }
+  }
+  for (const option of document.querySelectorAll('option[value="switch_sim"]')) option.disabled = sim2Standby.protected;
+  renderApnProtection(document.getElementById('apn-target-slot')?.value);
+  if (simOverviewCache) renderSimSlotCards(simOverviewCache);
+}
+
+async function toggleSimStandby() {
+  const status = sim2Standby.info;
+  if (sim2Standby.saving || (!status.enabled && status.supported !== true) || typeof status.enabled !== 'boolean' ||
+      typeof status.active !== 'boolean') return;
+  const enabled = !status.enabled;
+  if (enabled && !confirm('下次正常开机启用双卡双待？将固定 SIM 1 上网，SIM 2 只驻网，不拨号。副卡可能接入漫游网络，请提前选好号码。Wi-Fi 通话将暂缓启动，需手动确认号码已激活。')) return;
+  sim2Standby.saving = true;
+  ++sim2Standby.revision;
+  renderSimStandby();
+  let result;
+  try {
+    result = await apiCall('sim.standby_set', { enabled });
+  } finally {
+    sim2Standby.saving = false;
+    ++sim2Standby.revision;
+    sim2Standby.update(result?.sim2_standby, sim2Standby.revision);
+    renderSimStandby();
+  }
+  if (!result?.ok || result.sim2_standby?.enabled !== enabled) {
+    return showToast(result?.error || '未确认双待设置，请刷新核对', false);
+  }
+  showToast('已保存下次开机设置，当前网络保持不变');
+}
+
 async function loadSimOverview(refreshActive = false) {
+  const revision = sim2Standby.revision;
   const res = await apiCall('sim.overview', { refresh: !!refreshActive });
   if (!res || !res.ok) return;
   simOverviewCache = res;
+  sim2Standby.update(res.sim2_standby, revision);
 
   const hotBadge = document.getElementById('sim-hot-badge');
   const btnHot = document.getElementById('btn-enable-sim-hot');
   const allBrokersUp = Array.isArray(res.slots) && res.slots.every(s => s.broker_up);
   if (hotBadge) {
     if (res.available && allBrokersUp) {
-      hotBadge.innerText = `⚡ 双卡在线秒切已就绪 · 当前 SIM ${res.active_slot}`;
+      hotBadge.innerText = `双卡通信通道可用 · 上网卡 SIM ${res.active_slot}`;
       hotBadge.className = 'px-2.5 py-0.5 rounded-full text-[11px] font-mono bg-emerald-500/15 text-emerald-300 border border-emerald-500/30';
       if (btnHot) btnHot.classList.add('hidden');
     } else {
-      hotBadge.innerText = '⚠️ 副卡 Broker 未激活 (点击右侧一键激活)';
+      hotBadge.innerText = '⚠️ 副卡通信通道未就绪';
       hotBadge.className = 'px-2.5 py-0.5 rounded-full text-[11px] font-mono bg-amber-500/15 text-amber-300 border border-amber-500/30';
       if (btnHot) btnHot.classList.remove('hidden');
     }
@@ -110,7 +210,7 @@ async function loadSimOverview(refreshActive = false) {
   }
 
   renderSimSwitchBanner(res.switch, res.flash);
-  renderSimSlotCards(res);
+  renderSimStandby();
   if ((res.switch && res.switch.running) || (res.flash && res.flash.running)) {
     startSimSwitchPolling();
   }
@@ -129,7 +229,7 @@ function renderSimSwitchBanner(sw, fl) {
     banner.classList.remove('hidden');
     banner.className = 'p-3.5 rounded-xl bg-amber-950/50 border border-amber-500/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs';
     if (spinEl) spinEl.className = 'w-2.5 h-2.5 rounded-full bg-amber-400 animate-ping shrink-0';
-    if (titleEl) titleEl.innerText = `⏱️ 闪切接码运行中 (${fl.phase === 'listening' ? '正在副卡驻网监听短信' : '正在自动切回主卡'})`;
+    if (titleEl) titleEl.innerText = `⏱️ 闪切接码运行中 (${fl.phase === 'listening' ? '正在副卡驻网监听短信' : '正在尝试切回主卡'})`;
     if (descEl) descEl.innerText = fl.msg || '';
     if (cdEl) { cdEl.classList.remove('hidden'); cdEl.innerText = `${fl.remaining_s || 0}s`; }
     if (cancelBtn) cancelBtn.classList.remove('hidden');
@@ -138,7 +238,7 @@ function renderSimSwitchBanner(sw, fl) {
     banner.className = 'p-3.5 rounded-xl bg-cyan-950/50 border border-cyan-500/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs';
     if (spinEl) spinEl.className = 'w-2.5 h-2.5 rounded-full bg-cyan-400 animate-ping shrink-0';
     if (titleEl) titleEl.innerText = `⚡ 正在热切换蜂窝主卡: SIM ${sw.from_slot} → SIM ${sw.target_slot} (已用时 ${sw.elapsed_s || 0}s)`;
-    if (descEl) descEl.innerText = sw.msg || '目标卡若超时无法建立数据连接将自动安全回滚至原卡...';
+    if (descEl) descEl.innerText = sw.msg || '目标卡联网超时后，设备会尝试切回原来已联网的卡。';
     if (cdEl) cdEl.classList.add('hidden');
     if (cancelBtn) cancelBtn.classList.add('hidden');
   } else {
@@ -152,6 +252,8 @@ function renderSimSlotCards(ov) {
 
   grid.innerHTML = ov.slots.map(s => {
     const isAct = !!s.active;
+    const switchGuard = sim2Standby.protected ? 'disabled title="双待保护期间不可操作"' : '';
+    const slotGuard = Number(s.slot) === 2 ? switchGuard : '';
     const prof = s.profile || {};
     const tr = s.traffic || {};
     const cardBorder = isAct
@@ -160,7 +262,7 @@ function renderSimSlotCards(ov) {
 
     const statusBadge = isAct
       ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500 text-black">🟢 当前上网主卡</span>'
-      : '<span class="px-2 py-0.5 rounded-full text-[10px] font-medium bg-slate-800 text-slate-300 border border-slate-700">⚪ 待机副卡</span>';
+      : '<span class="px-2 py-0.5 rounded-full text-[10px] font-medium bg-slate-800 text-slate-300 border border-slate-700">⚪ 副卡</span>';
     const bootBadge = s.boot_default
       ? '<span class="px-2 py-0.5 rounded text-[10px] font-mono bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">开机默认</span>'
       : '';
@@ -179,7 +281,7 @@ function renderSimSlotCards(ov) {
     const usedPct = capBytes > 0 ? Math.min(100, Number(tr.used_pct || 0)) : 0;
     const overAct = prof.over_limit_action || 'none';
     const overTag = overAct === 'switch_sim'
-      ? '<span class="text-[10px] text-amber-300 font-mono">⚡超额自动切副卡</span>'
+      ? '<span class="text-[10px] text-amber-300 font-mono">' + (sim2Standby.protected ? '超额切卡已暂停' : '⚡超额自动切副卡') + '</span>'
       : (overAct === 'cut_data' ? '<span class="text-[10px] text-rose-300 font-mono">🛑超额断网</span>' : '');
 
     const probeHtml = slotProbeOutputs[s.slot] || '';
@@ -234,13 +336,13 @@ function renderSimSlotCards(ov) {
 
           <!-- 射频 / VoLTE / VoNR 独立快捷开关 -->
           <div class="flex flex-wrap items-center gap-2 text-[11px]">
-            <button data-action="toggleSlotRadio" ${dataArgs(s.slot, !s.radio_enabled)} class="px-2.5 py-1 rounded-lg border font-mono transition ${s.radio_enabled ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300' : 'bg-slate-800 border-slate-700 text-slate-400'}">
-              射频: ${s.radio_enabled ? '开启' : '关闭'}
+            <button data-action="toggleSlotRadio" ${slotGuard} ${dataArgs(s.slot, !s.radio_enabled)} class="disabled:opacity-50 px-2.5 py-1 rounded-lg border font-mono transition ${s.radio_enabled ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300' : 'bg-slate-800 border-slate-700 text-slate-400'}">
+              射频许可: ${s.radio_enabled ? '开启' : '关闭'}
             </button>
-            <button data-action="toggleSlotVoice" ${dataArgs(s.slot, 'volte', !s.volte)} class="px-2.5 py-1 rounded-lg border font-mono transition ${s.volte ? 'bg-cyan-500/15 border-cyan-500/35 text-cyan-300' : 'bg-slate-800 border-slate-700 text-slate-400'}">
+            <button data-action="toggleSlotVoice" ${slotGuard} ${dataArgs(s.slot, 'volte', !s.volte)} class="disabled:opacity-50 px-2.5 py-1 rounded-lg border font-mono transition ${s.volte ? 'bg-cyan-500/15 border-cyan-500/35 text-cyan-300' : 'bg-slate-800 border-slate-700 text-slate-400'}">
               VoLTE: ${s.volte ? '开' : '关'}
             </button>
-            <button data-action="toggleSlotVoice" ${dataArgs(s.slot, 'vonr', !s.vonr)} class="px-2.5 py-1 rounded-lg border font-mono transition ${s.vonr ? 'bg-indigo-500/20 border-indigo-500/40 text-indigo-300' : 'bg-slate-800 border-slate-700 text-slate-400'}">
+            <button data-action="toggleSlotVoice" ${slotGuard} ${dataArgs(s.slot, 'vonr', !s.vonr)} class="disabled:opacity-50 px-2.5 py-1 rounded-lg border font-mono transition ${s.vonr ? 'bg-indigo-500/20 border-indigo-500/40 text-indigo-300' : 'bg-slate-800 border-slate-700 text-slate-400'}">
               5G VoNR: ${s.vonr ? '开' : '关'}
             </button>
             <span class="text-slate-500 font-mono ml-auto">APN: ${escapeHtml((s.apn_conf && s.apn_conf.apn) || '自动默认')}</span>
@@ -253,19 +355,19 @@ function renderSimSlotCards(ov) {
 
         <!-- 底部核心操作按钮组 -->
         <div class="flex flex-wrap items-center gap-2 pt-2.5 border-t border-slate-800/80">
-          <button data-action="probeSimSlot" ${dataArgs(s.slot)} id="btn-probe-slot-${s.slot}" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 font-semibold transition">
+          <button data-action="probeSimSlot" ${switchGuard} ${dataArgs(s.slot)} id="btn-probe-slot-${s.slot}" class="disabled:opacity-50 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 font-semibold transition">
             🔍 检测卡槽触点 (不断网)
           </button>
           ${s.is_euicc ? `
             <button data-action="jumpToEsimTab" ${dataArgs(s.slot)} class="px-3 py-1.5 rounded-xl bg-purple-500/20 hover:bg-purple-500/30 text-purple-200 border border-purple-500/40 font-bold transition">
-              ✨ eSIM 写卡/切号
+              ✨ ${s.slot === 2 && sim2Standby.active ? '查看 eSIM' : 'eSIM 写卡/切号'}
             </button>
           ` : ''}
           ${!isAct ? `
-            <button data-action="switchActiveSim" ${dataArgs(s.slot)} class="px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-bold transition">
+            <button data-action="switchActiveSim" ${switchGuard} ${dataArgs(s.slot)} class="disabled:opacity-50 px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-bold transition">
               ⚡ 切换至此卡上网
             </button>
-            <button data-action="openFlashSwitchModal" ${dataArgs(s.slot)} class="px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 font-semibold transition" title="临时切往此卡收验证码，超时或收到短信自动切回主卡">
+            <button data-action="openFlashSwitchModal" ${switchGuard} ${dataArgs(s.slot)} class="disabled:opacity-50 px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 font-semibold transition">
               ⏱️ 闪切接码
             </button>
           ` : `
@@ -274,7 +376,7 @@ function renderSimSlotCards(ov) {
             </span>
           `}
           ${!s.boot_default ? `
-            <button data-action="setDefaultSimSlot" ${dataArgs(s.slot)} class="px-2.5 py-1.5 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-300 border border-slate-700 transition ml-auto">
+            <button data-action="setDefaultSimSlot" ${switchGuard} ${dataArgs(s.slot)} class="disabled:opacity-50 px-2.5 py-1.5 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-300 border border-slate-700 transition ml-auto">
               设为开机默认
             </button>
           ` : ''}
@@ -285,6 +387,7 @@ function renderSimSlotCards(ov) {
 }
 
 async function enableDualSimHot() {
+  if (blockStandbyAction()) return;
   showToast('正在启动 SIM 2 独立 AT Broker (nr4/nr5) 并开启热切就绪态...');
   const res = await apiCall('sim.enable_live');
   if (res && res.ok) {
@@ -296,6 +399,7 @@ async function enableDualSimHot() {
 }
 
 async function probeSimSlot(slotNum) {
+  if (blockStandbyAction()) return;
   const btn = document.getElementById(`btn-probe-slot-${slotNum}`);
   if (btn) { btn.disabled = true; btn.innerText = '🔍 正在读取触点...'; }
   showToast(`正在无损探测 SIM ${slotNum} 物理触点、ICCID 与 eUICC ISD-R 通道（主卡不断网）...`);
@@ -324,11 +428,12 @@ async function probeSimSlot(slotNum) {
       showToast('探测失败: ' + ((res && res.error) || ''), false);
     }
   } finally {
-    if (btn) { btn.disabled = false; btn.innerText = '🔍 检测卡槽触点 (不断网)'; }
+    if (btn) { btn.disabled = sim2Standby.protected; btn.innerText = '🔍 检测卡槽触点 (不断网)'; }
   }
 }
 
 async function switchActiveSim(targetSlot) {
+  if (blockStandbyAction()) return;
   const msg = `确定立即将蜂窝上网主卡热切换至【SIM ${targetSlot} (${targetSlot === 2 ? 'sipa_eth8' : 'sipa_eth0'})】吗？\n\n` +
     `• 若改装后您在卡 2 插入了流量卡，切换后全机 Wi-Fi 与 Tailscale 将立即改走卡 ${targetSlot} 流量；\n` +
     `• 安全防失联保护：原卡已联网时，目标卡拨号超时会尝试回退。两卡均无网时保留目标卡。开机默认卡不变。`;
@@ -373,6 +478,7 @@ function startSimSwitchPolling() {
 }
 
 function openFlashSwitchModal(targetSlot) {
+  if (blockStandbyAction()) return;
   document.getElementById('sim-flash-target-slot').value = String(targetSlot);
   document.getElementById('sim-flash-modal').classList.remove('hidden');
 }
@@ -382,13 +488,14 @@ function closeFlashSwitchModal() {
 }
 
 async function submitFlashSwitch() {
+  if (blockStandbyAction()) return;
   const targetSlot = parseInt(document.getElementById('sim-flash-target-slot').value, 10) || 2;
   const durationSec = parseInt(document.getElementById('sim-flash-duration').value, 10) || 120;
   const returnOnSms = document.getElementById('sim-flash-early-return').checked;
   const radioOnly = document.getElementById('sim-flash-radio-only').checked;
   return withBusy(null, async () => {
     closeFlashSwitchModal();
-    showToast(`正在启动 SIM ${targetSlot} 闪切接码模式（最长 ${durationSec}s 后自动切回）...`);
+    showToast(`正在启动 SIM ${targetSlot} 闪切接码模式（最长 ${durationSec}s 后尝试切回）...`);
     const res = await apiCall('sim.flash_switch', {
       slot: targetSlot,
       duration_sec: durationSec,
@@ -409,6 +516,7 @@ async function cancelFlashSwitch() {
 }
 
 async function setDefaultSimSlot(slotNum) {
+  if (blockStandbyAction()) return;
   const res = await apiCall('sim.select', { slot: slotNum });
   if (res && res.ok) {
     showToast(`已将 SIM ${slotNum} 设为开机默认主卡`);
@@ -419,6 +527,7 @@ async function setDefaultSimSlot(slotNum) {
 }
 
 async function toggleSlotRadio(slotNum, turnOn) {
+  if (blockStandbyAction(slotNum)) return;
   if (!turnOn && simOverviewCache && simOverviewCache.active_slot === slotNum) {
     if (!confirm(`SIM ${slotNum} 是当前上网主卡，关闭其射频会暂停蜂窝网络，确定继续？`)) return;
   }
@@ -433,6 +542,7 @@ async function toggleSlotRadio(slotNum, turnOn) {
 }
 
 async function toggleSlotVoice(slotNum, kind, turnOn) {
+  if (blockStandbyAction(slotNum)) return;
   const label = kind === 'vonr' ? '5G VoNR' : 'VoLTE';
   showToast(`正在设置 SIM ${slotNum} ${label}: ${turnOn ? '开启' : '关闭'}...`);
   const res = await apiCall('voice.set', { slot: slotNum, kind, state: turnOn ? 'on' : 'off' });
@@ -506,7 +616,10 @@ async function submitSimProfile() {
 // =========================================================================
 async function loadSlotApnForm(slotVal) {
   const sl = parseInt(slotVal, 10) || 1;
+  renderApnProtection(sl);
   const res = await apiCall('data.get', { slot: sl });
+  const selected = document.getElementById('apn-target-slot')?.value;
+  if (selected && Number(selected) !== sl) return;
   if (!res || !res.ok) return;
   if (document.getElementById('apn-name')) document.getElementById('apn-name').value = res.apn || '';
   if (document.getElementById('apn-pdp') && res.pdp) document.getElementById('apn-pdp').value = res.pdp;
@@ -718,6 +831,7 @@ async function applyNetMode(mode) {
 
 async function saveApnConfig() {
   const slot = parseInt((document.getElementById('apn-target-slot') && document.getElementById('apn-target-slot').value) || '1', 10) || 1;
+  if (blockStandbyAction(slot)) return;
   const apn = document.getElementById('apn-name').value.trim();
   const pdp = document.getElementById('apn-pdp').value;
   const auth = document.getElementById('apn-auth').value;
@@ -748,6 +862,7 @@ let trafficCard = null;
 let trafficLoadSeq = 0;
 
 async function loadTrafficStats() {
+  const revision = sim2Standby.revision;
   const seq = ++trafficLoadSeq;
   trafficCard = null;
   const tbody = document.getElementById('traffic-history-tbody');
@@ -760,6 +875,8 @@ async function loadTrafficStats() {
   let activeSlotObj = null;
   if (simOv && simOv.ok && Array.isArray(simOv.slots)) {
     simOverviewCache = simOv;
+    sim2Standby.update(simOv.sim2_standby, revision);
+    renderSimStandby();
     activeSlotObj = simOv.slots.find(x => x.active && x.slot === simOv.active_slot) || null;
     if (activeSlotObj?.iccid && activeSlotObj.iface && res?.ok && res.traffic?.device === activeSlotObj.iface) {
       trafficCard = { slot: activeSlotObj.slot, iccid: activeSlotObj.iccid };
@@ -977,6 +1094,7 @@ window.registerActions({
   fastRedialCellular,
   toggleAirplaneMode,
   loadSimOverview,
+  toggleSimStandby,
   renderSimSwitchBanner,
   renderSimSlotCards,
   enableDualSimHot,

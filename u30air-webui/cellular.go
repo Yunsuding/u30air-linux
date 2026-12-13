@@ -16,9 +16,19 @@ func init() {
 
 func simAPI(method string, q M) M {
 	if strings.HasPrefix(method, "euicc.") {
-		return euAPI(method, q)
+		res := euAPI(method, q)
+		if method == "euicc.overview" && res != nil {
+			res["sim2_standby"] = simStandbyStatus()
+		}
+		return res
 	}
 	switch method {
+	case "sim.standby_set":
+		return simStandbySet(q)
+	case "radio.set", "voice.set", "data.set", "at.send":
+		if simStandbyProtected() && (method == "at.send" || simSlot(q, 1) != 1 || (method == "data.set" && simActive() != 1)) {
+			return failure(standbyBlocked)
+		}
 	case "_at_read":
 		slot := simSlot(q, 0)
 		if slot == 0 || slot != simActive() {
@@ -36,6 +46,9 @@ func simAPI(method string, q M) M {
 			return failure("正在切卡或操作 eSIM，请稍后重试")
 		}
 		defer simChangeLock.Unlock()
+		if simStandbyProtected() {
+			return failure(standbyBlocked)
+		}
 		if method == "sim.set" || method == "sim.select" {
 			if simVoiceBusy() {
 				return failure("通话或自动接听窗口内不能更改卡槽")
@@ -92,6 +105,7 @@ func simOverview(refresh bool) M {
 	}
 	phones := simCardPhones()
 	cards := obj(simCardDB()["cards"])
+	standby := simStandbyStatus()
 	slots := []M{}
 	for i := 0; i < 2; i++ {
 		idx, slot := strconv.Itoa(i), i+1
@@ -112,6 +126,15 @@ func simOverview(refresh bool) M {
 			fun = 1
 		} else {
 			usage = simArchiveSummary(cid, time.Now())
+		}
+		if slot == 2 && truth(standby["active"]) {
+			fun = -1
+			switch standby["radio"] {
+			case "on":
+				fun = 1
+			case "off":
+				fun = 0
+			}
 		}
 		v := M{}
 		if len(voice) > i {
@@ -135,7 +158,7 @@ func simOverview(refresh bool) M {
 	}
 	state := simStatus()
 	return M{"ok": 1, "supported": simOpt(info, "supported", true), "available": truth(info["available"]), "hot": truth(info["hot"]), "active_slot": active,
-		"boot_slot": boot, "airplane_mode": truth(radio["all_off"]), "wan_user_down": euExists(pathFor("/run/mu300/wan-user-down")), "slots": slots,
+		"sim2_standby": standby, "boot_slot": boot, "airplane_mode": truth(radio["all_off"]), "wan_user_down": euExists(pathFor("/run/mu300/wan-user-down")), "slots": slots,
 		"switch": state["switch"], "flash": state["flash"]}
 }
 
@@ -207,7 +230,7 @@ func (q *simQuota) check(now time.Time) {
 	}
 	current := simReadID(slot)
 	unlock()
-	if current != cid || !simSyncLedger(cid, slot) || profile["over_limit_action"] != "switch_sim" {
+	if current != cid || !simSyncLedger(cid, slot) || simStandbyProtected() || profile["over_limit_action"] != "switch_sim" {
 		return
 	}
 	usage := simActiveSummary(true)
@@ -259,6 +282,7 @@ func simStart(ctx context.Context) {
 		return
 	}
 	euRecoverDownload()
+	go standbyWatch(ctx)
 	simState.Lock()
 	simState.ctx = ctx
 	simState.Unlock()

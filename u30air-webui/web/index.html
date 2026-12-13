@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>U30Air Linux · 智能控制台</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='1' x2='1' y2='0'%3E%3Cstop offset='0' stop-color='%2306b6d4'/%3E%3Cstop offset='1' stop-color='%234f46e5'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Ctext x='32' y='41' text-anchor='middle' fill='%23fff' font-family='system-ui,sans-serif' font-weight='900' font-size='26'%3E5G%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/app.css?v=e65bafbc">
+  <link rel="stylesheet" href="/app.css?v=31a3f204">
 </head>
 <body class="bg-[#0b0f19] text-slate-200 font-sans antialiased min-h-screen flex flex-col scrollbar-thin selection:bg-cyan-500 selection:text-white relative">
 
@@ -523,14 +523,14 @@
           <div>
             <div class="flex flex-wrap items-center gap-2">
               <h3 class="font-semibold text-white text-base flex items-center gap-2">
-                <span class="text-emerald-400">💳</span> 双卡双槽热切与改装触点检测中心
+                <span class="text-emerald-400">💳</span> 双卡管理
               </h3>
               <span id="sim-hot-badge" class="px-2.5 py-0.5 rounded-full text-[11px] font-mono bg-slate-800 text-slate-400 border border-slate-700">
                 检测双路通道中...
               </span>
             </div>
             <p class="text-xs text-slate-400 mt-1">
-              支持改装 SIM 2 小卡槽后<strong class="text-cyan-300">不断网无损检测 8 触点与 9eSIM/ESTK eUICC 芯片</strong>、一键切换至卡 2 提供蜂窝流量（超时不通自动回退卡 1 防失联），以及每张 ICCID 独立流量账本。
+              查看卡槽、蜂窝连接与每张卡的独立流量账本。
             </p>
           </div>
           <div class="flex flex-wrap items-center gap-2 shrink-0">
@@ -542,6 +542,22 @@
             </button>
           </div>
         </div>
+
+        <section aria-labelledby="sim-standby-title" class="p-4 rounded-xl border border-slate-800 bg-slate-900/75 space-y-3 text-xs">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <h4 id="sim-standby-title" class="font-semibold text-white text-sm">双卡双待</h4>
+            <button type="button" id="btn-sim-standby" data-action="toggleSimStandby" disabled
+                    aria-describedby="sim-standby-note" class="px-3 py-1.5 rounded-xl bg-cyan-600/20 hover:bg-cyan-600/30 text-cyan-300 border border-cyan-500/30 font-semibold transition disabled:opacity-50">正在读取设置…</button>
+          </div>
+          <dl class="grid grid-cols-2 lg:grid-cols-4 gap-3 text-slate-400">
+            <div class="space-y-1"><dt>本次开机</dt><dd id="sim-standby-current" class="text-white">—</dd></div>
+            <div class="space-y-1"><dt>下次开机</dt><dd id="sim-standby-next" class="text-white">—</dd></div>
+            <div class="space-y-1"><dt>SIM 2 射频</dt><dd id="sim-standby-radio" class="text-white">—</dd></div>
+            <div class="space-y-1"><dt>SIM 2 蜂窝注册</dt><dd id="sim-standby-registration" class="text-white">—</dd></div>
+          </dl>
+          <p id="sim-standby-state" class="text-amber-300" role="status"></p>
+          <p id="sim-standby-note" class="text-slate-400 leading-relaxed">双待时固定用 SIM 1 上网，SIM 2 只驻网，不拨号。请提前选好副卡号码。设置在下次正常开机生效，保存时不会切卡或重启。</p>
+        </section>
 
         <!-- 切卡 / 闪切接码实时进度横幅 -->
         <div id="sim-switch-banner" class="hidden p-3.5 rounded-xl bg-cyan-950/50 border border-cyan-500/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
@@ -804,14 +820,14 @@
             <div class="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-800">
               <div>
                 <h3 class="font-semibold text-white text-sm">分卡槽独立 APN 接入点与漫游配置</h3>
-                <p class="text-[11px] text-slate-400">可提前为 SIM 2 (海外卡 / 9eSIM 流量包) 预设专属 APN 与漫游开关，切卡前无需断网</p>
+                <p class="text-[11px] text-slate-400">切卡前可预设各卡的 APN 与漫游开关。双待保护期间，SIM 2 设置只读。</p>
               </div>
               <div class="flex items-center gap-2">
                 <select id="apn-target-slot" data-change="loadSlotApnForm" data-pass="value" class="bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1 text-cyan-300 font-mono text-xs focus:outline-none focus:border-cyan-500">
                   <option value="1">目标: SIM 1 (外置卡槽)</option>
                   <option value="2">目标: SIM 2 (内置/改装槽)</option>
                 </select>
-                <button type="button" data-action="saveApnConfig" class="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs rounded-xl transition shrink-0">保存 APN</button>
+                <button type="button" id="btn-save-apn" data-action="saveApnConfig" class="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs rounded-xl transition shrink-0">保存 APN</button>
               </div>
             </div>
             <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
@@ -849,7 +865,7 @@
               <div class="flex items-end pb-1">
                 <label class="flex items-center gap-2 cursor-pointer p-2 rounded-xl bg-slate-900/70 border border-slate-800 w-full">
                   <input type="checkbox" id="apn-roaming" checked class="rounded border-slate-700 text-emerald-500 focus:ring-0">
-                  <span class="text-slate-200 font-medium">允许该卡数据漫游 (海外卡必开)</span>
+                  <span class="text-slate-200 font-medium">允许该卡数据漫游（可能产生费用）</span>
                 </label>
               </div>
             </div>
@@ -894,6 +910,7 @@
           <button type="button" id="esim-subtab-btn-install" data-action="switchEsimSubtab" data-arg="install" aria-controls="esim-subpanel-install" aria-pressed="false" class="eu-tab"><svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3h5v5H5z M15 3h5v5h-5z M5 15h5v5H5z M15 15v5h5 M15 11v1h5v3 M5 11h5 M12 3v2"/></svg><span>写卡</span><span id="esim-tab-notif-badge" class="hidden px-1.5 py-0.5 rounded-full text-[10px] font-mono bg-amber-500/20 text-amber-300 border border-amber-500/40 font-bold">0</span></button>
         </nav>
       </div>
+      <p id="esim-standby-hint" class="hidden text-xs leading-relaxed text-amber-300" role="status"></p>
       <div id="esim-dl-banner" class="hidden p-4 rounded-2xl bg-purple-950/40 border border-purple-500/40 space-y-2.5 text-xs">
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div class="flex items-center gap-2.5">
@@ -954,7 +971,7 @@
                 <div id="esim-svn-text" class="text-[10px] text-slate-400 font-mono">SGP.22 -- · FW --</div>
               </div>
             </div>
-            <div class="eu-row"><p class="eu-note">仅在待机卡槽无响应时尝试复位。</p><button type="button" data-action="resetStandbyEsimSlot" id="btn-esim-sim-reset" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-amber-950/60 text-amber-300 border border-slate-700 text-xs font-semibold transition" title="当待机副卡 AT/芯片偶发无响应时单次软复位卡槽（不影响主流量卡）">
+            <div class="eu-row"><p class="eu-note">仅在待机卡槽无响应时尝试复位。</p><button type="button" data-sim2-write data-action="resetStandbyEsimSlot" id="btn-esim-sim-reset" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-amber-950/60 text-amber-300 border border-slate-700 text-xs font-semibold transition" title="当待机副卡 AT/芯片偶发无响应时单次软复位卡槽（不影响主流量卡）">
                 复位待机副卡
               </button></div>
           </div>
@@ -1081,6 +1098,7 @@
             <div class="eu-line"><span>已保存的来电策略</span><strong id="eu-live-policy">读取中</strong></div>
             <div class="eu-line"><span>最近注册成功</span><span id="vowifi-registered-at">—</span></div>
             <div class="eu-line"><span>本次服务运行</span><span id="vowifi-registration-stats">—</span></div>
+            <p id="vowifi-standby-hint" class="hidden text-xs leading-relaxed text-amber-300" role="status"></p>
             <div class="eu-inline eu-service-buttons">
               <button type="button" data-action="controlVowifiService" data-arg="start" disabled id="btn-vowifi-start" class="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition">
                 启动服务
@@ -1130,7 +1148,7 @@
           <div class="eu-body space-y-3">
             <div class="eu-row"><label class="flex items-center gap-1.5 text-xs text-slate-300 bg-slate-900/90 border border-slate-700/80 rounded-xl px-3 py-1.5 cursor-pointer">
                 <input type="checkbox" id="vowifi-autostart-chk" class="rounded border-slate-600 bg-slate-800 text-cyan-500">
-                <span>开机自启</span>
+                <span>开机自启（双待时暂缓）</span>
               </label><span class="eu-note">保存配置后，重启通信服务以应用来电策略。</span></div>
             <div class="space-y-3">
               <div>
@@ -1301,7 +1319,7 @@
               </details>
               <label class="flex items-center gap-2 text-[11px] text-slate-300 pt-1 cursor-pointer">
                 <input id="vowifi-auto-start-on-switch" type="checkbox" class="rounded border-slate-600 bg-slate-800 text-cyan-500">
-                <span>切到此 eSIM 号码后自动拉起 VoWiFi（按卡专属策略生效）</span>
+                <span>切到此 eSIM 号码后自动启动 Wi-Fi 通话（双待保护期间暂停）</span>
               </label>
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <button disabled type="button" data-action="saveVowifiConfig" class="w-full py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-semibold text-xs transition shadow-lg shadow-cyan-950/40">
@@ -1757,10 +1775,10 @@
                   <span id="esim-notif-badge" class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-slate-800 text-slate-400 border border-slate-700">0 条待处理</span>
                 </div>
                 <div class="flex items-center gap-2">
-                  <button type="button" data-action="processEsimNotifications" data-arg="all" class="px-2.5 py-1 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 text-cyan-300 border border-cyan-500/30 font-semibold transition">
+                  <button type="button" data-sim2-write data-action="processEsimNotifications" data-arg="all" class="px-2.5 py-1 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 text-cyan-300 border border-cyan-500/30 font-semibold transition">
                     一键上报并清理全部
                   </button>
-                  <button type="button" data-action="removeEsimNotifications" data-arg="all" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-rose-950/60 text-slate-400 hover:text-rose-300 border border-slate-700 transition">
+                  <button type="button" data-sim2-write data-action="removeEsimNotifications" data-arg="all" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-rose-950/60 text-slate-400 hover:text-rose-300 border border-slate-700 transition">
                     仅本地清空
                   </button>
                 </div>
@@ -1777,7 +1795,7 @@
               <div class="eu-body space-y-3">
                 <div class="flex flex-col sm:flex-row gap-2">
                   <input type="text" id="esim-default-smdp-input" aria-label="默认 SM-DP+ 服务器" placeholder="例如 rsp.truphone.com" class="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono focus:outline-none focus:border-cyan-500">
-                  <button type="button" data-action="saveEsimDefaultSmdp" class="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-black font-bold transition shrink-0">
+                  <button type="button" data-sim2-write data-action="saveEsimDefaultSmdp" class="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-black font-bold transition shrink-0">
                     保存默认 SM-DP+
                   </button>
                 </div>
@@ -3071,12 +3089,12 @@
   <div id="sim-flash-modal" class="fixed inset-0 z-50 hidden bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
     <div class="glass-card rounded-2xl border border-amber-500/40 w-full max-w-md p-5 space-y-4 text-xs shadow-2xl">
       <div class="flex items-center justify-between pb-2.5 border-b border-slate-800">
-        <h3 class="text-sm font-bold text-amber-300 flex items-center gap-1.5">⏱️ 启动闪切接码防失联模式</h3>
+        <h3 class="text-sm font-bold text-amber-300 flex items-center gap-1.5">⏱️ 启动闪切接码</h3>
         <button type="button" data-action="closeFlashSwitchModal" class="text-slate-400 hover:text-white text-base px-2">✕</button>
       </div>
       <input type="hidden" id="sim-flash-target-slot" value="2">
       <div class="p-3 rounded-xl bg-amber-950/30 border border-amber-500/30 text-slate-300 leading-relaxed">
-        由于单基带同一时刻仅单卡驻网，启动后设备将<strong class="text-amber-300">临时切往目标副卡驻网监听短信验证码</strong>，并在收到新短信或倒计时结束后<strong class="text-emerald-300">100% 自动强制切回当前主流量卡</strong>恢复网络与 Tailscale，同时将捕获到的验证码推送至 Bark / Telegram / Webhook。
+        闪切会临时换卡接收短信，<strong class="text-amber-300">可能中断上网与远程连接</strong>。监听结束后，设备会尝试切回原卡。请核对实际联网状态，远程操作前确保可以在本地恢复。
       </div>
       <div class="space-y-2.5">
         <div>
@@ -3090,7 +3108,7 @@
         </div>
         <label class="flex items-center gap-2 cursor-pointer pt-1">
           <input type="checkbox" id="sim-flash-early-return" checked class="rounded border-slate-700 text-emerald-500">
-          <span class="text-slate-200">一旦捕获到新短信立即提前切回主卡 (更快恢复网络)</span>
+          <span class="text-slate-200">收到新短信后提前结束监听，尝试切回主卡</span>
         </label>
         <label class="flex items-center gap-2 cursor-pointer">
           <input type="checkbox" id="sim-flash-radio-only" checked class="rounded border-slate-700 text-cyan-500">
@@ -3196,6 +3214,6 @@
   </div>
 
   <!-- 核心逻辑脚本 (模块化外置强缓存) -->
-  <script src="/app.js?v=45aded87" defer></script>
+  <script src="/app.js?v=1b1e779b" defer></script>
 </body>
 </html>

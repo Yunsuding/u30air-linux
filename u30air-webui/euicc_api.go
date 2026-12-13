@@ -230,6 +230,10 @@ func simCallsBusy(slot int) bool {
 	return !truth(st["ok"]) || len(arr(st["calls"])) > 0
 }
 func euResume(slot int, version uint64, cid string, res M) {
+	if slot == 2 && simStandbyProtected() {
+		res["vowifi_restore_skipped"] = "已预约或启用双待，待确认号码激活后再启动 Wi-Fi Calling"
+		return
+	}
 	key, errKey := "vowifi_restored", "vowifi_restore_error"
 	if cid != "" {
 		key = "vowifi_auto_started"
@@ -370,6 +374,9 @@ func euRejectDownload(msg string) M {
 }
 
 func euStartDownload(slot int, q M, async bool) M {
+	if slot == 2 && simStandbyActive() {
+		return euRejectDownload(standbyBlocked)
+	}
 	id, valid := euDownloadID(q)
 	if !valid {
 		return euRejectDownload("无效的写卡操作编号")
@@ -545,6 +552,13 @@ func euAPI(method string, q M) M {
 		return invalid("无效的芯片 EID，请刷新卡槽")
 	}
 	verb := strings.TrimPrefix(method, "euicc.")
+	if slot == 2 && simStandbyActive() {
+		switch verb {
+		case "parse_lpa", "download_status", "download_ack", "overview", "set_phone":
+		default:
+			return invalid(standbyBlocked)
+		}
+	}
 	switch verb {
 	case "download_ack":
 		return euAcknowledge(str(q["operation_id"]), slot)
@@ -568,7 +582,7 @@ func euAPI(method string, q M) M {
 		return euStartDownload(slot, q, true)
 	case "overview":
 		force := truth(q["force"])
-		quiet := q["no_reset"] == true || slot == 2 && (voPending() || len(arr(voLive()["lines"])) > 0)
+		quiet := q["no_reset"] == true || slot == 2 && (simStandbyActive() || voPending() || len(arr(voLive()["lines"])) > 0)
 		var view M
 		if quiet {
 			view = voQuietOverview(slot)

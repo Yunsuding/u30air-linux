@@ -1,7 +1,21 @@
 // U30 Air WebUI — Core Shell, Global Event Delegation & Lazy ES Module Loader
 // Strict CSP compatible (script-src 'self', zero inline event attributes, zero personal strings)
 
-const MODULE_VERSIONS = {"cellular_sim.js": "c04b19ba", "esim_vowifi.js": "947c5dbf", "lan_wifi.js": "c3438f5e", "power_system.js": "0eff5e80", "sms_comm.js": "56201a60", "voice_pcm.js": "340a7634", "vpn.js": "7ea90b4c"};
+const MODULE_VERSIONS = {"cellular_sim.js": "132268d9", "esim_vowifi.js": "8002ec20", "lan_wifi.js": "c3438f5e", "power_system.js": "0eff5e80", "sms_comm.js": "56201a60", "voice_pcm.js": "340a7634", "vpn.js": "7ea90b4c"};
+
+// Network, eSIM and IMS are loaded independently. A save invalidates reads
+// that started before it, so changing tabs cannot undo the standby lock.
+const sim2Standby = {
+  info: {},
+  revision: 0,
+  saving: false,
+  get active() { return this.info.active === true; },
+  get protected() { return this.saving || this.active || this.info.protected === true || this.info.enabled === true; },
+  update(status, revision) {
+    if (!status || this.saving || revision !== this.revision) return;
+    this.info = status;
+  },
+};
 
 const TAB_MODULES = {
   overview: [],
@@ -24,6 +38,7 @@ const ACTION_MODULE_MAP = {
   fastRedialCellular: 'cellular_sim.js',
   toggleAirplaneMode: 'cellular_sim.js',
   loadSimOverview: 'cellular_sim.js',
+  toggleSimStandby: 'cellular_sim.js',
   enableDualSimHot: 'cellular_sim.js',
   probeSimSlot: 'cellular_sim.js',
   switchActiveSim: 'cellular_sim.js',

@@ -34,6 +34,27 @@ func TestRollbackReleaseAndPairing(t *testing.T) {
 			t.Fatalf("missing embedded file %s", path)
 		}
 	}
+	sample := "/opt/mu300/bin/mobile-data"
+	files[sample] = append([]byte("# changed\n"), files[sample]...)
+	makeArchive()
+	if _, err = rollbackRelease(root, name); err == nil {
+		t.Fatal("modified modem script accepted")
+	}
+	delete(files, sample)
+	makeArchive()
+	if _, err = rollbackRelease(root, name); err == nil {
+		t.Fatal("incomplete standby set accepted")
+	}
+	for key := range priorStandby {
+		delete(files, key)
+	}
+	makeArchive()
+	if _, err = rollbackRelease(root, name); err != nil {
+		t.Fatalf("legacy rollback rejected: %v", err)
+	}
+	for key := range priorStandby {
+		files[key] = got[key]
+	}
 	delete(files, imsUnit)
 	makeArchive()
 	if _, err = rollbackRelease(root, name); err == nil {

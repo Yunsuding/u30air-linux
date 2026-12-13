@@ -34,6 +34,10 @@ if [ -z "${MU300_AT_DIR:-}" ] && [ "$SIM_SLOT" = 1 ] && [ -p /run/mu300-at4/cmd 
 else
     DIR=${MU300_AT_DIR:-/run/mu300-at}
 fi
+if { [ "$SIM_SLOT" != 0 ] || [ "$DIR" != /run/mu300-at ]; } && { [ -e /run/mu300/sim2-standby-mode ] || [ "$(cat /etc/mu300/sim2-standby 2>/dev/null || true)" = 1 ]; }; then
+    echo 'SIM 2 standby: USSD disabled on the standby SIM' >&2
+    exit 1
+fi
 export MU300_AT_DIR="$DIR"
 URCDIR=$DIR/urc
 AWK=${MU300_SMS_AWK:-/opt/mu300/lib/sms-pdu.awk}

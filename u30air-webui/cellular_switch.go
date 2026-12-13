@@ -102,6 +102,9 @@ func (s simObservation) finish(phase, msg, reason string) M {
 	return M{"running": false, "finished_at": time.Now().Unix(), "ok": ok, "phase": phase, "actual_slot": slot, "result": s.result, "wan_up": s.wan, "msg": msg, "error": reason}
 }
 func simSwitch(slot, wait int, persist, radio bool) error {
+	if simStandbyProtected() {
+		return errors.New(standbyBlocked)
+	}
 	flag := func(v bool) string {
 		if v {
 			return "1"
@@ -320,6 +323,9 @@ func simBegin(q M, flash bool, reason string) M {
 			simChangeLock.Unlock()
 		}
 	}()
+	if simStandbyProtected() {
+		return failure(standbyBlocked)
+	}
 	initial := simObserve()
 	if initial.result == "runtime_upgrade_required" {
 		return failure("请先更新双卡运行时，当前版本不支持临时切卡")

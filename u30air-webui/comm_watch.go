@@ -286,6 +286,9 @@ type commWatcher struct {
 	offsets                         map[string]int64
 	rings                           map[string]time.Time
 	lastSMS, lastKeep, lastRecovery time.Time
+	lastStandby                     time.Time
+	standbyPoll                     chan bool
+	standbyDirty                    bool
 }
 
 func (w *commWatcher) ring(slot int, caller string, cfg M) {
@@ -302,7 +305,7 @@ func (w *commWatcher) ring(slot int, caller string, cfg M) {
 	w.rings[prefix+caller], w.rings[prefix+"*"] = now, now
 	caller = cmp.Or(caller, "未知来电号码")
 	action, hung := "正在振铃", false
-	if truth(cfg["auto_hangup_calls"]) && simChangeLock.TryLock() {
+	if truth(cfg["auto_hangup_calls"]) && !(slot == 2 && simStandbyProtected()) && simChangeLock.TryLock() {
 		// Only hang up a currently ringing call, never a new outgoing call
 		// that has replaced a stale URC during the polling interval.
 		state := commCalls(slot)
@@ -392,7 +395,11 @@ func commSMSJob(slot int, msg M, category, key string) pushJob {
 		title = fmt.Sprintf("[SIM %d 闪切接码] %s", slot, label)
 	}
 	body := fmt.Sprintf("发件人: %s\n时间: %s\n内容: %s", sender, str(msg["time"]), str(msg["text"]))
-	return pushJob{Title: title, Body: body, Category: category, OTP: otp, Meta: M{"slot": slot, "sender": sender}, smsKey: key}
+	meta := M{"slot": slot, "sender": sender}
+	if id := str(msg["line_id"]); slot == 2 && voLinePattern.MatchString(id) {
+		meta["line_id"], meta["iccid_masked"] = id, str(msg["iccid_masked"])
+	}
+	return pushJob{Title: title, Body: body, Category: category, OTP: otp, Meta: meta, smsKey: key}
 }
 
 func smsReference(job pushJob, targets []pushRecipient, created int) M {
@@ -508,6 +515,9 @@ func commTrackSMS(slot int, card string, rows []M, category string) {
 		cfg := commConfig()
 		for i := len(rows) - 1; i >= 0; i-- {
 			msg := rows[i]
+			if msg["line_id"] != nil && msg["have"] != nil && num(msg["parts"], 1) > num(msg["have"], 1) {
+				continue // One notification when all parts are present.
+			}
 			key := commSMSKey(card, msg)
 			if ref := obj(waiting[key]); len(ref) > 0 {
 				jobs = append(jobs, commSMSJob(slot, msg, str(ref["category"]), key))
@@ -555,11 +565,23 @@ func commTrackSMS(slot int, card string, rows []M, category string) {
 	}
 }
 
-func (w *commWatcher) pollSMS(slot int, send bool) {
-	card := commSMSCard(slot)
+func (w *commWatcher) pollSMS(slot int, send bool) bool {
+	standby := slot == 2 && simStandbyActive()
+	card := ""
+	if !standby {
+		card = commSMSCard(slot)
+	}
 	r := voCellWatchList(slot)
-	if !truth(r["ok"]) || commSMSCard(slot) != card {
-		return
+	if !truth(r["ok"]) {
+		return false
+	}
+	if standby {
+		card = str(r["standby_card"])
+		if !voLinePattern.MatchString(card) || !commStandbyReady() {
+			return false
+		}
+	} else if r["standby_card"] != nil || commSMSCard(slot) != card {
+		return false
 	}
 	rows := commListOf(r["messages"])
 	category := ""
@@ -567,6 +589,33 @@ func (w *commWatcher) pollSMS(slot int, send bool) {
 		category = "sms"
 	}
 	commTrackSMS(slot, card, rows, category)
+	return true
+}
+
+// A slow nr4 read cannot delay the IMS spool or SIM 1. Coalesce CMTI bursts
+// during a read into one follow-up and retry an unconfirmed snapshot promptly.
+func (w *commWatcher) pollStandby(event, enabled bool) {
+	w.standbyDirty = w.standbyDirty || event
+	if w.standbyPoll != nil {
+		select {
+		case ok := <-w.standbyPoll:
+			w.standbyPoll = nil
+			w.standbyDirty = w.standbyDirty || !ok
+		default:
+			return
+		}
+	}
+	if !commStandbyReady() {
+		w.lastStandby = time.Time{}
+		voCellInvalidate(2)
+		return
+	}
+	if !w.standbyDirty && !w.lastStandby.IsZero() && (!enabled || time.Since(w.lastStandby) < 35*time.Second) {
+		return
+	}
+	done := make(chan bool, 1)
+	w.standbyDirty, w.lastStandby, w.standbyPoll = false, time.Now(), done
+	go func() { done <- w.pollSMS(2, enabled) }()
 }
 func (w *commWatcher) round() {
 	start := time.Now()
@@ -602,7 +651,12 @@ func (w *commWatcher) round() {
 	}
 	for i, path := range []string{"/run/mu300-at/urc/stty_nr0.log", "/run/mu300-at4/urc/stty_nr3.log"} {
 		target := i + 1
-		if w.scan(target, path, cfg) || enabled && (prime || recoverSlot[target] || target == slot && time.Since(w.lastSMS) >= 35*time.Second) {
+		event := w.scan(target, path, cfg)
+		if target == 2 && simStandbyActive() {
+			w.pollStandby(event || recoverSlot[target], enabled)
+			continue
+		}
+		if event || enabled && (prime || recoverSlot[target] || target == slot && time.Since(w.lastSMS) >= 35*time.Second) {
 			w.pollSMS(target, enabled)
 			if target == slot {
 				w.lastSMS = time.Now()

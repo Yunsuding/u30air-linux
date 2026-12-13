@@ -34,6 +34,28 @@ cmd_boot() {
     mkdir -p /run/mu300 /etc/mu300
     slot=$(read_slot)
     hot=$(read_hot)
+    # Sample exactly once on a cold Ubuntu boot. Restarting the service or
+    # upgrading an already running installation is never permission to retune.
+    if [ ! -e /run/mu300/sim2-standby-sampled ]; then
+        : >/run/mu300/sim2-standby-sampled
+        if [ ! -e /run/mu300/sim-slot ] && [ ! -e /run/mu300-ril-handshake ] &&
+           [ ! -e /run/mu300/sim-radio-ready ] && [ ! -e /run/mu300/sim2-cold-start.attempted ] &&
+           grep -Eq '^ID="?ubuntu"?$' /etc/os-release &&
+           [ "$(cat /etc/mu300/sim2-standby 2>/dev/null || true)" = 1 ]; then
+            printf '1\n' >/run/mu300/sim2-standby-mode
+            printf 'starting\n' >/run/mu300/sim2-standby-state
+        fi
+    fi
+    if [ -f /run/mu300/sim2-standby-mode ]; then
+        slot=0
+        hot=1
+        # No host IP traffic, including IPv6 router solicitation, on SIM 2.
+        if [ -e /sys/class/net/sipa_eth8 ]; then
+            # If the driver is not ready yet, the mandatory pre-dial check
+            # below mobile-data will retry. Never lose the primary slot pin.
+            ip link set dev sipa_eth8 down || echo "SIM2 standby: interface isolation pending" >&2
+        fi
+    fi
     printf '%s\n' "$slot" >/run/mu300/sim-slot
     if [ "$slot" = 1 ] || [ "$hot" = 1 ]; then
         : >/run/mu300-radio-freeze
@@ -57,6 +79,10 @@ cmd_wait_sbuf() {
 }
 
 cmd_enable_live() {
+    if [ -e /run/mu300/sim2-standby-mode ] || [ "$(cat /etc/mu300/sim2-standby 2>/dev/null || true)" = 1 ]; then
+        echo "SIM 2 standby: live switching disabled" >&2
+        exit 1
+    fi
     is_u30air || { echo "mu300-sim-boot-prep: dual-SIM live switch is only supported on U30 Air" >&2; exit 1; }
     mkdir -p /run/mu300 /etc/mu300
     if [ "${1:-}" != "--no-save" ]; then

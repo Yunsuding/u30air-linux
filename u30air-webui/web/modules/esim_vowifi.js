@@ -17,6 +17,39 @@ function getSelectedEsimSlot() {
   return normalizeEsimSlot(sel && sel.value) || 2;
 }
 
+function esimStandbyLocked(slot) {
+  return normalizeEsimSlot(slot) === 2 && sim2Standby.active;
+}
+
+function blockEsimWrite(slot) {
+  if (!esimStandbyLocked(slot)) return false;
+  showToast('双待运行时 SIM 2 只读。请关闭双待，等下次正常开机后再管理号码。', false);
+  return true;
+}
+
+function renderEsimStandbyProtection() {
+  const locked = esimStandbyLocked(getSelectedEsimSlot());
+  const hint = document.getElementById('esim-standby-hint');
+  if (hint) {
+    hint.classList.toggle('hidden', !isEsimCardSubtab() || !sim2Standby.protected);
+    hint.textContent = locked ? '双待运行中，SIM 2 暂停写卡、切号与复位。要管理号码，请先关闭双待，等下次正常开机后再操作。'
+      : sim2Standby.active ? '双待保护期间暂停闪切接码。' : '双待已安排在下次开机启用，暂时不能闪切接码。可提前选好 SIM 2 号码，切号后不会自动启动 Wi-Fi 通话。';
+  }
+  // Preserve independent data-slot locks and pending download checks.
+  for (const button of document.querySelectorAll('#panel-esim [data-action="openFlashSwitchModal"], #panel-esim [data-sim2-write]')) {
+    const blocked = button.dataset.action === 'openFlashSwitchModal' ? sim2Standby.protected : locked;
+    if (blocked && !button.disabled) {
+      button.dataset.standbyLock = '1';
+      button.disabled = true;
+    } else if (!blocked && button.dataset.standbyLock) {
+      delete button.dataset.standbyLock;
+      button.disabled = false;
+    }
+  }
+  const download = document.getElementById('btn-esim-download');
+  if (download && !esimDownloadTask && !download.dataset?.keepBusy) download.disabled = locked;
+}
+
 async function jumpToEsimTab(slotNum = 2) {
   const sel = document.getElementById('esim-slot-select');
   if (sel) sel.value = String(normalizeEsimSlot(slotNum) || 2);
@@ -316,6 +349,7 @@ async function promptSimKeepalive(iccid, title, iccidMasked) {
 
 async function saveEsimDefaultSmdp() {
   const slot = getSelectedEsimSlot();
+  if (blockEsimWrite(slot)) return;
   if (normalizeEsimSlot(esimOverviewCache?.slot) !== slot) return;
   const inp = document.getElementById('esim-default-smdp-input');
   const smdp = (inp ? inp.value : '').trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
@@ -345,6 +379,7 @@ async function touchSimKeepalive(iccidMasked, title) {
 
 async function resetStandbyEsimSlot() {
   const slot = getSelectedEsimSlot();
+  if (blockEsimWrite(slot)) return;
   const reqSeq = esimOverviewReqSeq;
   if (!confirm(`确认软复位待机卡槽 SIM ${slot}（AT+CFUN=0 -> AT+SFUN=2）？仅用于唤醒偶发无响应的副卡，不会影响主卡上网。`)) return;
   return withBusy('btn-esim-sim-reset', async () => {
@@ -360,6 +395,8 @@ async function resetStandbyEsimSlot() {
 }
 
 async function loadEsimOverview(force = false, afterDownload = false) {
+  const revision = sim2Standby.revision;
+  renderEsimStandbyProtection();
   gateEsimForwardConfig();
   const slot = getSelectedEsimSlot();
   if (esimOverviewPendingSlot !== slot && normalizeEsimSlot(esimOverviewCache?.slot) !== slot) {
@@ -392,15 +429,17 @@ async function loadEsimOverview(force = false, afterDownload = false) {
     if (force) loadVowifiStatus(false, true);
     const query = { slot, force: !!force };
     // A failed post-write read must never reset the SIM carrying a live IMS session.
-    if (slot === 2 && (afterDownload || esimInstallOnly())) query.no_reset = true;
+    if (slot === 2 && (afterDownload || esimInstallOnly() || sim2Standby.active)) query.no_reset = true;
     const res = await apiCall('euicc.overview', query);
     if (reqSeq !== esimOverviewReqSeq || slot !== getSelectedEsimSlot()) return;
     if ((res?.ok || res?.slot != null) && normalizeEsimSlot(res.slot) !== slot) return;
     if (res && res.ok) {
-      renderEsimOverview(res);
+      renderEsimOverview(res, revision);
       if (force) showToast(res.partial ? `SIM ${slot} 部分列表读取失败，请稍后刷新` : `SIM ${slot} eUICC 芯片与号码列表已刷新`, !res.partial);
     } else {
       esimOverviewCache = null;
+      sim2Standby.update(res?.sim2_standby, revision);
+      renderEsimStandbyProtection();
       renderEsimErrorState(slot, (res && res.error) || '当前卡槽未检测到 eUICC 白卡芯片');
       if (force) showToast((res && res.error) || '未检测到 eUICC 芯片', false);
     }
@@ -468,9 +507,10 @@ function renderEsimErrorState(slot, errMsg) {
   }
 }
 
-function renderEsimOverview(res) {
+function renderEsimOverview(res, revision = sim2Standby.revision) {
   const slot = normalizeEsimSlot(res?.slot);
   if (!res?.ok || slot !== getSelectedEsimSlot()) return;
+  if (res !== esimOverviewCache) sim2Standby.update(res.sim2_standby, revision);
   const activeSlot = normalizeEsimSlot(res.active_data_slot);
   const dataSlot = slot === activeSlot;
   esimOverviewCache = res;
@@ -606,7 +646,7 @@ function renderEsimOverview(res) {
                 ${isEn ? (activeSlot && !dataSlot ? `
                   <button data-action="openFlashSwitchModal" ${dataArgs(slot)} class="eu-action">闪切收码</button>
                 ` : '') : `
-                  <button data-action="toggleEsimProfile" ${dataArgs(p.iccid, p.isdp_aid || '', 'enable', slot, chip.eid || '')} ${dataSlot ? 'disabled' : ''} class="eu-action">启用此号</button>
+                  <button data-sim2-write data-action="toggleEsimProfile" ${dataArgs(p.iccid, p.isdp_aid || '', 'enable', slot, chip.eid || '')} ${dataSlot ? 'disabled' : ''} class="eu-action">启用此号</button>
                 `}
               </div>
             </div>
@@ -614,12 +654,12 @@ function renderEsimOverview(res) {
             <details class="eu-more">
               <summary>管理号码</summary>
               <div class="eu-inline">
-                <button data-action="promptEsimNickname" ${dataArgs(p.iccid, p.nickname || '', slot)} class="eu-action">修改备注</button>
+                <button data-sim2-write data-action="promptEsimNickname" ${dataArgs(p.iccid, p.nickname || '', slot)} class="eu-action">修改备注</button>
                 <button data-action="promptEsimPhone" ${dataArgs(p.iccid, p.phone || '', title, slot)} class="eu-action">修改号码</button>
                 <button data-action="openKeepaliveModal" ${dataArgs(p.iccid, title, p.iccid_masked, p.phone || '')} class="eu-action">保号设置</button>
                 ${ka ? `<button data-action="touchSimKeepalive" ${dataArgs(p.iccid_masked, title)} class="eu-action">保号打卡</button>` : ''}
-                ${isEn ? `<button data-action="toggleEsimProfile" ${dataArgs(p.iccid, p.isdp_aid || '', 'disable', slot, chip.eid || '')} ${dataSlot ? 'disabled' : ''} class="eu-action">停用</button>` : ''}
-                <button data-action="confirmDeleteEsimProfile" ${dataArgs(p.iccid, p.isdp_aid || '', title, isEn, slot, chip.eid || '')} ${dataSlot && isEn ? 'disabled' : ''} class="eu-action eu-danger">删除</button>
+                ${isEn ? `<button data-sim2-write data-action="toggleEsimProfile" ${dataArgs(p.iccid, p.isdp_aid || '', 'disable', slot, chip.eid || '')} ${dataSlot ? 'disabled' : ''} class="eu-action">停用</button>` : ''}
+                <button data-sim2-write data-action="confirmDeleteEsimProfile" ${dataArgs(p.iccid, p.isdp_aid || '', title, isEn, slot, chip.eid || '')} ${dataSlot && isEn ? 'disabled' : ''} class="eu-action eu-danger">删除</button>
               </div>
             </details>
           </div>
@@ -665,14 +705,15 @@ function renderEsimOverview(res) {
             <span class="text-slate-500 ml-1">→ ${escapeHtml(n.address || '')}</span>
           </div>
           <div class="flex items-center gap-1.5 self-end sm:self-auto">
-            <button type="button" data-action="processEsimNotifications" ${dataArgs(seqNum, slot, chip.eid || '')} class="px-2 py-1 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 text-cyan-300 border border-cyan-500/30 text-[11px]">上报</button>
-            <button type="button" data-action="removeEsimNotifications" ${dataArgs(seqNum, slot, chip.eid || '')} class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-rose-950 text-slate-400 hover:text-rose-300 border border-slate-700 text-[11px]">移除</button>
+            <button type="button" data-sim2-write data-action="processEsimNotifications" ${dataArgs(seqNum, slot, chip.eid || '')} class="px-2 py-1 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 text-cyan-300 border border-cyan-500/30 text-[11px]">上报</button>
+            <button type="button" data-sim2-write data-action="removeEsimNotifications" ${dataArgs(seqNum, slot, chip.eid || '')} class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-rose-950 text-slate-400 hover:text-rose-300 border border-slate-700 text-[11px]">移除</button>
           </div>
         </div>
       `;
       }).join('');
     }
   }
+  renderEsimStandbyProtection();
 }
 
 function renderEsimDownloadBanner(dl) {
@@ -764,7 +805,7 @@ function _releaseEsimDownloadBtn() {
   const btn = document.getElementById('btn-esim-download');
   if (btn) {
     delete btn.dataset.keepBusy;
-    btn.disabled = false;
+    btn.disabled = !esimDownloadTask && esimStandbyLocked(getSelectedEsimSlot());
     btn.classList.remove('opacity-60', 'cursor-not-allowed');
     btn.innerText = esimDownloadTask?.uncertain ? `核对 SIM ${esimDownloadTask.slot} 写卡结果` : esimDownloadLabel;
   }
@@ -947,6 +988,7 @@ async function submitEsimDownload() {
     return;
   }
   const slot = getSelectedEsimSlot();
+  if (blockEsimWrite(slot)) return;
   const current = normalizeEsimSlot(esimOverviewCache?.slot) === slot ? esimOverviewCache : null;
   if (current?.profiles_ok === false) return showToast('号码列表不可用，请先刷新再写卡', false);
   const form = esimDownloadForm();
@@ -996,7 +1038,10 @@ async function submitEsimDownload() {
 }
 
 async function toggleEsimProfile(iccid, isdp_aid, action, slot, eid = '') {
+  if (blockEsimWrite(slot)) return;
   if (!normalizeEsimSlot(slot)) return;
+  if (normalizeEsimSlot(slot) === 2 && sim2Standby.protected &&
+      !confirm('切换或停用号码可能中断当前 Wi-Fi 通话服务。已预约双待，切号后不会自动启动服务，确认继续？')) return;
   const reqSeq = esimOverviewReqSeq;
   return withBusy(null, async () => {
     const auto_notify = document.getElementById('esim-auto-notify') ? document.getElementById('esim-auto-notify').checked : true;
@@ -1009,7 +1054,7 @@ async function toggleEsimProfile(iccid, isdp_aid, action, slot, eid = '') {
       auto_notify
     }, { timeout: 90000 });
     if (res && res.ok) {
-      const baseMsg = res.msg || '号码状态切换成功';
+      const baseMsg = [res.msg || '号码状态切换成功', res.vowifi_restore_skipped].filter(Boolean).join(' · ');
       showToast(res.vowifi_auto_started ? `${baseMsg}（已按卡策略自动拉起 VoWiFi）` : baseMsg, !res.warning && !res.refresh_error);
       if (res.vowifi_auto_started) loadVowifiStatus(false, true);
       refreshEsimAfterWrite(slot, res.overview, reqSeq);
@@ -1022,6 +1067,7 @@ async function toggleEsimProfile(iccid, isdp_aid, action, slot, eid = '') {
 }
 
 async function promptEsimNickname(iccid, curNick, slot) {
+  if (blockEsimWrite(slot)) return;
   if (!normalizeEsimSlot(slot)) return;
   const reqSeq = esimOverviewReqSeq;
   const next = prompt('请输入该 eSIM 号码的备注名称（支持中文与国旗 Emoji，留空则清除备注）：', curNick || '');
@@ -1059,6 +1105,7 @@ async function promptEsimPhone(iccid, curPhone, title, slot) {
 }
 
 async function confirmDeleteEsimProfile(iccid, isdp_aid, title, isEnabled, slot, eid = '') {
+  if (blockEsimWrite(slot)) return;
   if (!normalizeEsimSlot(slot)) return;
   const reqSeq = esimOverviewReqSeq;
   const warn = `⚠️ 危险操作确认：\n\n确定要从白卡芯片永久删除【${title}】(${iccid}) 吗？\n` +
@@ -1080,6 +1127,7 @@ async function confirmDeleteEsimProfile(iccid, isdp_aid, title, isEnabled, slot,
 }
 
 async function processEsimNotifications(seq = 'all', slot = normalizeEsimSlot(esimOverviewCache?.slot), eid = esimOverviewCache?.chip?.eid || '') {
+  if (blockEsimWrite(slot)) return;
   if (!normalizeEsimSlot(slot)) return;
   if (esimOverviewCache?.notifications_ok === false) return showToast('请先刷新回执列表', false);
   showToast('正在向运营商服务器同步并清理通知回执...');
@@ -1094,6 +1142,7 @@ async function processEsimNotifications(seq = 'all', slot = normalizeEsimSlot(es
 }
 
 async function removeEsimNotifications(seq = 'all', slot = normalizeEsimSlot(esimOverviewCache?.slot), eid = esimOverviewCache?.chip?.eid || '') {
+  if (blockEsimWrite(slot)) return;
   if (!normalizeEsimSlot(slot)) return;
   if (esimOverviewCache?.notifications_ok === false) return showToast('请先刷新回执列表', false);
   if (seq === 'all' && !confirm('确定直接清空芯片内所有未上报的通知记录吗？（仅移除本地记录，不会通知运营商）')) return;
@@ -1119,6 +1168,7 @@ let vowifiSearchTimer = null;
 let vowifiLastStatusObj = {};
 let vowifiLastConfigObj = {};
 let vowifiStatusRequest = null;
+let vowifiStandbyRevision = 0;
 let esimForwardConfigGate = null;
 window.vowifiLastConfigObj = vowifiLastConfigObj;
 
@@ -1155,6 +1205,7 @@ function switchEsimSubtab(sub) {
     }
   });
 
+  renderEsimStandbyProtection();
   const cardPage = isEsimCardSubtab();
   if (vowifiCurrentSubtab === 'install') onEsimDownloadOptions();
   for (const id of ['eu-card-account', 'esim-slot-select', 'eu-chip-label']) {
@@ -1229,7 +1280,7 @@ function selectedVowifiLine(source, requireOnline = true) {
 
 function onVowifiMultiChange(checked, input) {
   const enabled = document.getElementById('vowifi-multi-enabled')?.checked;
-  document.getElementById('vowifi-multi-options')?.classList.toggle('hidden', !enabled);
+  document.getElementById('vowifi-multi-options')?.classList.toggle('hidden', !enabled || sim2Standby.protected);
   if (input && isVowifiLineID(input.value)) {
     if (checked && vowifiChosen.size >= 8) {
       input.checked = false;
@@ -1251,10 +1302,16 @@ function renderVowifiProfiles(res, fill) {
   if (!toggle || !list) return;
   const saved = Array.isArray(cfg.multi_profiles) ? cfg.multi_profiles.filter(isVowifiLineID) : [];
   const summary = document.getElementById('vowifi-multi-summary');
-  if (summary) summary.textContent = !Array.isArray(res.multi_candidates) ? '请先更新面板'
+  if (summary) summary.textContent = sim2Standby.protected
+    ? (cfg.multi_enabled ? '请取消多号码待机并保存' : '双卡双待仅支持单号')
+    : !Array.isArray(res.multi_candidates) ? '请先更新面板'
     : cfg.multi_enabled ? `已设置 ${saved.length} 个号码` : '已关闭';
+  // Allow disabling an existing multi-line configuration explicitly. Never
+  // erase a saved selection just because cellular standby became active.
+  if (fill || sim2Standby.protected || vowifiConfigLoaded) {
+    toggle.disabled = sim2Standby.protected ? !cfg.multi_enabled : !Array.isArray(res.multi_candidates);
+  }
   if (fill) {
-    toggle.disabled = !Array.isArray(res.multi_candidates);
     toggle.checked = cfg.multi_enabled === true;
     vowifiChosen = new Set(saved);
     const busy = document.getElementById('vowifi-busy-call-mode');
@@ -1279,7 +1336,7 @@ function renderVowifiProfiles(res, fill) {
 }
 
 async function readVowifiProfiles(unlock = false) {
-  if (document.getElementById('vowifi-multi-enabled')?.disabled) return;
+  if (sim2Standby.protected || document.getElementById('vowifi-multi-enabled')?.disabled) return;
   if (unlock && (!vowifiStopped || !vowifiLastStatusObj.multi_blocked)) return;
   return withBusy(null, async () => {
     const view = await apiCall('euicc.overview', { slot: 2, force: true, no_reset: true });
@@ -1322,7 +1379,7 @@ function renderVowifiLines() {
   const locked = vowifiLastStatusObj.multi_blocked === true;
   document.getElementById('vowifi-multi-lock')?.classList.toggle('hidden', !locked);
   const ack = document.getElementById('vowifi-multi-ack');
-  if (ack) ack.disabled = !locked || !vowifiStopped;
+  if (ack) ack.disabled = sim2Standby.protected || !locked || !vowifiStopped;
   if (vowifiInboxData && isVowifiInboxVisible()) renderVowifiInboxCards(vowifiInboxData);
   for (const source of ['sms', 'call']) {
     document.getElementById(`vowifi-${source}-source`)?.classList.toggle('hidden', !usingVowifiLines());
@@ -1448,11 +1505,13 @@ function syncVowifiPolling(stateStr) {
 
 async function loadVowifiStatus(forceFormSync = false, skipFormFill = false) {
   if (!vowifiStatusRequest) {
+    vowifiStandbyRevision = sim2Standby.revision;
     vowifiStatusRequest = apiCall('vowifi.status', {}).finally(() => { vowifiStatusRequest = null; });
   }
+  const revision = vowifiStandbyRevision;
   const res = await vowifiStatusRequest;
   if (!res || !res.ok) return { error: true };
-  renderVowifiStatus(res, forceFormSync || !vowifiConfigLoaded, skipFormFill);
+  renderVowifiStatus(res, forceFormSync || !vowifiConfigLoaded, skipFormFill, revision);
 }
 
 const registrationReasons = new Map([
@@ -1493,7 +1552,25 @@ function exportVowifiDiagnostics() {
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
 
-function renderVowifiStatus(res, fillForm = false, skipFormFill = false) {
+function standbyStartBlock() {
+  if (!sim2Standby.protected) return '';
+  if (!sim2Standby.active) return '双待设置待生效。暂缓启动 Wi-Fi 通话，切号后不会自动启动。';
+  if (sim2Standby.info.state !== 'ready') return '副卡未就绪，暂时不能启动 Wi-Fi 通话。请在网络页检查双待状态。';
+  return '';
+}
+
+function renderVowifiStatus(res, fillForm = false, skipFormFill = false, revision = sim2Standby.revision) {
+  const priorLock = sim2Standby.protected;
+  const priorActive = sim2Standby.active;
+  sim2Standby.update(res.sim2_standby, revision);
+  if (priorLock !== sim2Standby.protected || priorActive !== sim2Standby.active) renderEsimStandbyProtection();
+  const hint = document.getElementById('vowifi-standby-hint');
+  if (hint) {
+    hint.classList.toggle('hidden', !sim2Standby.protected);
+    hint.textContent = standbyStartBlock() || (sim2Standby.info.ims_held
+      ? '双待期间仅支持单号。已暂缓 Wi-Fi 通话自启，请确认当前号码已激活后手动启动。授权仅本次开机有效。'
+      : '双待期间仅支持单号，启动授权仅本次开机有效。');
+  }
   const st = res.status || {};
   const diag = vowifiDiagnostics(st);
   const formatTime = ts => ts ? new Date(ts * 1000).toLocaleString('zh-CN', { hour12: false }) : '—';
@@ -1778,6 +1855,8 @@ function renderVowifiStatus(res, fillForm = false, skipFormFill = false) {
       button.disabled = false;
     }
   }
+  const startButton = document.getElementById('btn-vowifi-start');
+  if (startButton) startButton.disabled = !vowifiConfigLoaded || Boolean(standbyStartBlock());
   const armBadge = document.getElementById('vowifi-voice-arm-badge');
   const armBtn = document.getElementById('btn-vowifi-voice-arm');
   const disarmBtn = document.getElementById('btn-vowifi-voice-disarm');
@@ -1950,6 +2029,10 @@ function confirmedVowifiConfig() {
     return null;
   }
   const form = collectVowifiFormPayload();
+  if (sim2Standby.protected && (form.multi_enabled ?? vowifiLastConfigObj.multi_enabled)) {
+    showToast('双待期间仅支持单号，请取消多号码待机后保存', false);
+    return null;
+  }
   if (!form.multi_enabled) return form;
   if (form.slot !== 2 || form.multi_profiles.length < 2 || form.multi_profiles.length > 8) {
     showToast('多号码待机需选择 SIM 2 上的 2 至 8 个号码', false);
@@ -2014,8 +2097,21 @@ async function saveVowifiConfig() {
 }
 
 async function controlVowifiService(action, lineID = '') {
+  const starting = action === 'start' || action === 'restart';
+  if (starting && standbyStartBlock()) return showToast(standbyStartBlock(), false);
   const payload = action === 'start' ? confirmedVowifiConfig() : null;
   if (action === 'start' && !payload) return;
+  const request = lineID ? { line_id: lineID } : {};
+  if (sim2Standby.active && starting) {
+    if (normalizeEsimSlot(payload?.slot ?? vowifiLastConfigObj.slot) !== 2) {
+      return showToast('双待期间仅支持用 SIM 2 启动 Wi-Fi 通话，请先核对通信卡槽', false);
+    }
+    if (lineID || (payload?.multi_enabled ?? vowifiLastConfigObj.multi_enabled)) {
+      return showToast('双待期间仅支持单号，请先关闭多号码待机', false);
+    }
+    if (!confirm('已确认当前号码完成运营商激活，允许启动单号 Wi-Fi 通话？本次授权仅在本轮开机内有效。')) return;
+    request.confirm_standby_activation = true;
+  }
   if (lineID && !vowifiLines().some(l => l.line_id === lineID)) return showToast('号码已变化，请刷新', false);
   if (action === 'reregister' && vowifiLines().some(l => l.active_call)) {
     return showToast('通话或录音中，请稍后再重新注册', false);
@@ -2027,7 +2123,7 @@ async function controlVowifiService(action, lineID = '') {
       const saved = await apiCall('vowifi.config_set', payload);
       if (!saved?.ok) return showToast('配置未保存，未启动 VoWiFi。' + (saved?.error || ''), false);
     }
-    const res = await apiCall(`vowifi.${action}`, lineID ? { line_id: lineID } : {});
+    const res = await apiCall(`vowifi.${action}`, request);
     if (res && res.ok) {
       showToast(res.msg || '操作成功');
       if (res.status) renderVowifiStatus(res, false, true);

@@ -73,8 +73,9 @@ func TestIMSBootOnlyChange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	legacy := strings.NewReplacer("Wants=network-online.target u30air-uplink-ready.service", "Wants=network-online.target", "u30air-uplink-ready.service", "u30air-wait-uplink.service").Replace(string(current))
-	if digest(current) != readyUplinkUnit || digest([]byte(legacy)) != oldUplinkUnit {
+	prior := strings.Replace(string(current), "After=mu300-sim-prepare.service mu300-sim-warmup.service\nConditionPathExists=|!/run/mu300/sim2-standby-mode\nConditionPathExists=|/run/mu300/sim2-standby-ims-ok\n", "", 1)
+	legacy := strings.NewReplacer("Wants=network-online.target u30air-uplink-ready.service", "Wants=network-online.target", "u30air-uplink-ready.service", "u30air-wait-uplink.service").Replace(prior)
+	if digest([]byte(prior)) != priorUplinkUnit || digest(current) != readyUplinkUnit || digest([]byte(legacy)) != oldUplinkUnit {
 		t.Fatal("unexpected changes to IMS boot-only pair")
 	}
 	for _, tc := range []struct {
@@ -82,7 +83,7 @@ func TestIMSBootOnlyChange(t *testing.T) {
 		old, next string
 		blocked   bool
 	}{
-		{"boot", legacy, string(current), false}, {"reverse", string(current), legacy, false},
+		{"prior", prior, string(current), false}, {"prior-restore", string(current), prior, false}, {"boot", legacy, string(current), false}, {"reverse", string(current), legacy, false},
 		{"changed-pid", legacy, string(current), false}, {"changed-instance", legacy, string(current), false},
 		{"legacy-restore", string(current), legacy, true},
 		{"old-process", legacy, string(current), true},

@@ -1,7 +1,17 @@
 {
-  "/opt/mu300/bin/u30air-panel": "e3429781316fcf3c76ef5f4bda532f86eef04d222399f4422060764e298f5a94",
+  "/opt/mu300/bin/u30air-panel": "9ffdbab9200f57da26b525c92d2dabfbbeff1f2a83a3903e869b2e8f6baf6fda",
   "/opt/mu300/bin/mu300-ims-go": "c1a6c6fc86b3e72abc7725e1935e8727e14e5dd2df6c2852fc5d12e2199dad47",
-  "/etc/systemd/system/mu300-vowifi.service": "b6597c8718fa87c855489b9fe7753fc9c678b59f121c9325e3320203641ef838",
+  "/etc/systemd/system/mu300-vowifi.service": "95bfcea3c701224f1ab12a4706fd9638760f45d30f50a9520e50160806a7aca2",
   "/etc/systemd/system/u30air-webui.service": "b69e415789791a4b624bf76ffaf854e48541e3b1364dbe601be4167bc0bb74ba",
-  "/etc/systemd/system/mu300-vpn-subscriptions.service.d/u30air-merge.conf": "428c5f0059114f49df9effcc3e1ca856f08a6b81b333a67f7eb6b7e50213e6e0"
+  "/etc/systemd/system/mu300-vpn-subscriptions.service.d/u30air-merge.conf": "428c5f0059114f49df9effcc3e1ca856f08a6b81b333a67f7eb6b7e50213e6e0",
+  "/opt/mu300/bin/mobile-data": "4148fd3421d44b624ed4ba0d1623886dfe393a4dda8f62be0b2d9ab492b97ede",
+  "/opt/mu300/bin/mu300-atd": "8de9c5830eedb29cc8b5e9bd180e206bfbce034013b3e8fbe01737a951e96114",
+  "/opt/mu300/bin/mu300-sim": "1a7c448ead814da1e3547cfc4b05d11adf810a2dd556744023225d1cdca7e0f7",
+  "/opt/mu300/bin/mu300-sim-boot-prep": "7713548266f8fedcf469cab0681917c41230486f17ebeea8a21834b99c2a7826",
+  "/opt/mu300/bin/mu300-sim-radio": "ed6ac003d6c099538838e086fd56e6ef0d64f87a3016ad71d98c251af6377d62",
+  "/opt/mu300/bin/mu300-sim-u30": "816a1f6827a22db600de2290d66b979cc26d557ffc0c6eec89a866d6bd37bcf8",
+  "/opt/mu300/bin/mu300-sim2-start": "19319390e1c8d19f5f37b6bd15ad279bc0a87e7382ce7bd214f7831062619e58",
+  "/opt/mu300/bin/mu300-sim2-warmup": "7f85ad120a63f313ea60717561f0b7fb29bd18bfb1951c9c53e1c555df092125",
+  "/opt/mu300/bin/mu300-ussd": "a11842989581c1474fdf938cf73d44b06c83365e972983bd94da2e137f33c5af",
+  "/opt/mu300/bin/sms": "248545eb773f97c5b02ce44d155af90a570e2f1f1fbdd3dd2579490bda641213"
 }

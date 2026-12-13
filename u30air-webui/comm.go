@@ -22,6 +22,21 @@ func init() {
 	registerCLI("mu300-vowifi", voCLI)
 }
 
+// Standby is a receive-only cellular path. A cached operation lookup and the
+// independently routed IMS commands never submit anything to this broker.
+func commStandbyGuard(method string, slot int) M {
+	if slot != 2 {
+		return nil
+	}
+	switch method {
+	case "sms.send", "sms.delete", "ussd.send", "ussd.cancel", "call.dial", "call.dtmf":
+		if simStandbyProtected() {
+			return failure(standbyBlocked)
+		}
+	}
+	return nil
+}
+
 func commAPI(method string, q M) M {
 	if strings.HasPrefix(method, "vowifi.") {
 		return voAPI(strings.TrimPrefix(method, "vowifi."), q)
@@ -68,6 +83,9 @@ func commAPI(method string, q M) M {
 		defer simChangeLock.Unlock()
 		if commBusy(slot) || q["slot"] == nil && simActive() != slot {
 			return failure("卡槽状态已变化，请刷新重试")
+		}
+		if deny := commStandbyGuard(method, slot); deny != nil {
+			return deny
 		}
 		switch method {
 		case "sms.send":
@@ -166,18 +184,37 @@ func commBusy(slot int) bool {
 	return commFile("/run/mu300/sim-switching") || slot == 2 && !commFile("/run/mu300-at4/cmd")
 }
 
+func commStandbyReady() bool {
+	return simStandbyActive() && readText(standbyState) == "ready" &&
+		readText("/run/mu300/sim-slot") == "0" && !commFile("/run/mu300/sim-active-unknown") &&
+		!euSwitchBusy(pathFor) && !voPending() && !commBusy(2)
+}
+
+var commStandbyMask = regexp.MustCompile(`^[0-9]{6}••••••[0-9]{4}$`)
+
 func commList(slot int) M {
-	if slot < 1 || slot > 2 || commBusy(slot) {
+	standby := slot == 2 && simStandbyActive()
+	if slot < 1 || slot > 2 || commBusy(slot) || slot == 2 && simStandbyProtected() && !commStandbyReady() {
 		return M{"ok": 0, "busy": true, "error": "短信通道暂未就绪", "messages": []M{}}
 	}
 	res := muAPI("sms.list", M{"slot": slot})
 	if !truth(res["ok"]) {
 		return res
 	}
-	if commBusy(slot) {
+	if commBusy(slot) || standby && !commStandbyReady() || !standby && slot == 2 && simStandbyActive() {
 		return failure("卡槽状态已变化，请刷新重试")
 	}
+	// The standby helper validates CPIN/CCID before and after the complete SM
+	// read under the same AT4 lock. A saved slot cache can name an old profile.
+	data := obj(res["data"])
+	card, line, mask := str(data["standby_card"]), str(data["line_id"]), str(data["iccid_masked"])
 	raw := res["messages"]
+	if standby {
+		if data["store"] != "SM" || !voLinePattern.MatchString(card) || !voLinePattern.MatchString(line) || !commStandbyMask.MatchString(mask) {
+			return failure("无法确认 SIM 2 卡片和短信来源")
+		}
+		raw = data["messages"]
+	}
 	if raw == nil {
 		raw = obj(res["data"])["messages"]
 	}
@@ -194,6 +231,15 @@ func commList(slot int) M {
 		return failure("短信列表不完整，请刷新重试")
 	}
 	for _, r := range items {
+		if r["slot"] != nil && simSlot(r, 0) != slot {
+			return failure("短信来源卡槽不匹配，请刷新重试")
+		}
+		if standby {
+			if r["iccid"] != nil || r["iccid_masked"] != nil && r["iccid_masked"] != mask || r["line_id"] != nil && r["line_id"] != line {
+				return failure("短信与副卡当前身份不匹配")
+			}
+			r["iccid_masked"], r["line_id"] = mask, line
+		}
 		if r["id"] == nil {
 			r["id"] = r["index"]
 			if parts := arr(r["index"]); len(parts) > 0 {
@@ -203,7 +249,11 @@ func commList(slot int) M {
 		r["slot"], r["otp_code"] = slot, commOTP(str(r["text"]))
 	}
 	slices.SortStableFunc(items, func(a, b M) int { return strings.Compare(str(b["time"]), str(a["time"])) })
-	return M{"ok": 1, "slot": slot, "messages": items}
+	out := M{"ok": 1, "slot": slot, "messages": items}
+	if standby {
+		out["standby_card"], out["line_id"], out["iccid_masked"] = card, line, mask
+	}
+	return out
 }
 
 type commOperation struct {

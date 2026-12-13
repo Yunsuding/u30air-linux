@@ -215,6 +215,10 @@ case ${1:-status} in
         fi
         ;;
     select|default)
+        if [ -e "$root/run/mu300/sim2-standby-mode" ] || [ "$(cat "$root/etc/mu300/sim2-standby" 2>/dev/null || true)" = 1 ]; then
+            echo 'Standby pins the data SIM to slot 1' >&2
+            exit 1
+        fi
         # "|| exit 2": under set -e a failing "valid" would end the script with its own status 1
         if [ "$1" = default ]; then
             case ${2:-} in 1) next=0 ;; 2) next=1 ;; *) valid_default invalid || exit 2 ;; esac

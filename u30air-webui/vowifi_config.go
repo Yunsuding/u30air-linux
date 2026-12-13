@@ -338,6 +338,9 @@ func voPatch(cfg, q M) error {
 	if err := voPatchLines(cfg, q); err != nil {
 		return err
 	}
+	if simStandbyProtected() && truth(cfg["multi_enabled"]) {
+		return errors.New("双待期间不能启用多号码轮换")
+	}
 	if v := str(q["save_for_iccid"]); v != "" {
 		return voPolicy(cfg, v, str(q["policy_label"]), false)
 	}
@@ -384,6 +387,20 @@ func voChange(action string, q M) M {
 		if action != "start" && simVoiceBusy() {
 			return failure("请先结束通话并关闭接听窗口")
 		}
+		allowIMS := false
+		if action != "stop" && simStandbyProtected() {
+			cfg := voConfig()
+			if truth(cfg["multi_enabled"]) || voPending() || simActive() != 1 || num(cfg["slot"], 2) != 2 {
+				return failure(standbyBlocked)
+			}
+			if !simStandbyActive() {
+				return failure("已预约双待，请在重启并确认号码激活后再启动 Wi-Fi Calling")
+			}
+			if !commStandbyReady() || q["confirm_standby_activation"] != true {
+				return failure("请先确认副卡射频就绪且运营商已激活号码")
+			}
+			allowIMS = !euExists(pathFor(standbyIMS))
+		}
 		if action != "stop" && truth(voConfig()["multi_enabled"]) {
 			if voPending() {
 				return failure("上次切换结果待核实，请先核对副卡并解除锁定")
@@ -396,8 +413,14 @@ func voChange(action string, q M) M {
 		if action != "stop" && truth(obj(callBackend("sim", "euicc.download_status", M{})["download"])["running"]) {
 			return failure("正在写入 eSIM，请稍后重试")
 		}
+		if allowIMS && saveJSON(standbyIMS, 1) != nil {
+			return failure("无法保存本次开机的激活确认")
+		}
 		simVoiceVersion++
 		if err := voService(action); err != nil {
+			if allowIMS {
+				_ = simRemove(standbyIMS)
+			}
 			return failure("VoWiFi 服务操作失败，请检查服务状态")
 		}
 		if testRoot == "" {

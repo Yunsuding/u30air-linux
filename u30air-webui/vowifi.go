@@ -71,7 +71,7 @@ func voStatus() M {
 		st["message_error"] = "消息历史无法读取，请备份并检查原文件"
 	}
 	libcrypto := slices.ContainsFunc([]string{"/usr/lib/aarch64-linux-gnu/libcrypto.so.3", "/lib/aarch64-linux-gnu/libcrypto.so.3", "/usr/lib/libcrypto.so.3", "/lib/libcrypto.so.3", "/usr/lib/aarch64-linux-gnu/libcrypto.so.1.1"}, commFile)
-	return M{"ok": 1, "multi_candidates": candidates, "config": cfg, "status": st, "presets": profiles, "message_count": count, "probe": voProbeState(),
+	return M{"ok": 1, "sim2_standby": simStandbyStatus(), "multi_candidates": candidates, "config": cfg, "status": st, "presets": profiles, "message_count": count, "probe": voProbeState(),
 		"service_enabled": voService("is-enabled") == nil, "service_active": voService("is-active") == nil,
 		"env": M{"ims_go": info, "tun_available": commFile("/dev/net/tun"), "xfrm_available": commFile("/proc/net/xfrm_stat"), "ip_available": commFile("/usr/sbin/ip") || commFile("/sbin/ip"), "libcrypto": M{"ok": libcrypto, "available": libcrypto}}}
 }

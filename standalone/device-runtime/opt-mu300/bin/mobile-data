@@ -31,6 +31,13 @@ case $- in *x*) set +x; APN_XTRACE=1 ;; *) APN_XTRACE= ;; esac
 # 1 = slot1: nr3/nr4/nr5
 SIM_SLOT=${MU300_SIM_SLOT:-0}
 [ ! -x /opt/mu300/bin/mu300-sim ] || SIM_SLOT=$(/opt/mu300/bin/mu300-sim active) || exit 1
+standby_protected() {
+    [ -e /run/mu300/sim2-standby-mode ] || [ "$(cat /etc/mu300/sim2-standby 2>/dev/null || true)" = 1 ]
+}
+if [ "$SIM_SLOT" != 0 ] && standby_protected; then
+    echo 'SIM 2 standby: refusing secondary packet data' >&2
+    exit 1
+fi
 SIM_NATIVE=0
 [ ! -e /run/mu300-radio-freeze ] || SIM_NATIVE=1
 
@@ -265,7 +272,7 @@ at() {  # at CMD [timeout] -> response lines up to the final result code
     rm -rf "$ATLOCK"
 }
 
-# dotted netmask -> prefix length, in shell: the image has no python3 and a wrong prefix leaves the interface
+# Convert a dotted netmask to a prefix length in shell. A wrong prefix leaves the interface
 # with /32 and no on-link subnet
 mask2prefix() {
     local m=$1 o bits=0
@@ -1115,6 +1122,16 @@ define_context_quiet() {
 # question keeps the mark, and is asked again at the next dial.
 ROUTE_MARK=${MU300_SIM_ROUTE_MARK:-/etc/mu300/sim-data-route-2}
 data_route_card() { at 'AT+SPSWDATA?' 4 2>/dev/null | tr -d '\r' | sed -n 's/^+SPSWDATA: *\([01]\) *$/\1/p' | head -n 1; }
+standby_primary_route() {
+    local response route
+    [ "$SIM_SLOT" = 0 ] && [ "$IFACE" = sipa_eth0 ] || return 1
+    if [ -e /sys/class/net/sipa_eth8 ]; then ip link set dev sipa_eth8 down || return 1; fi
+    response=$(at 'AT+SPSWDATA?' 4 2>/dev/null | tr -d '\r') || return 1
+    [ "$(printf '%s\n' "$response" | tail -n 1)" = OK ] || return 1
+    case "$response" in *ERROR*) return 1 ;; esac
+    route=$(printf '%s\n' "$response" | sed -n 's/^+SPSWDATA: *\(.*\)/\1/p')
+    [ "$route" = 0 ]
+}
 data_route_back() {
     local card
     card=$(data_route_card) || card=
@@ -1219,6 +1236,11 @@ up_locked() {
         echo "not registered on the network" >&2
         exit 1
     fi
+    # Check the actual modem route before APN setup or PDP activation, on
+    # EVERY reconnect. Missing, duplicated or incomplete replies are unsafe.
+    if [ -e /run/mu300/sim2-standby-mode ]; then
+        standby_primary_route || { radio_say "standby: cannot confirm SIM1 data route"; return 1; }
+    fi
     mark dial-registered
     radio_say "registered"
     # Data roaming off and the card roaming: no context (FINDINGS 120). Under netifd exit 4: mu300cell reports
@@ -1316,7 +1338,7 @@ up_locked() {
     fi
     # The U30 Air's first card again, after its dual-SIM path gave the data route to the second one in an earlier
     # boot (the mark: lib/sim-config.sh). Without the mark nothing is asked and nothing is sent.
-    if [ "$SIM_SLOT" = 0 ] && [ -e "$ROUTE_MARK" ]; then data_route_back || true; fi
+    if [ "$SIM_SLOT" = 0 ] && [ ! -e /run/mu300/sim2-standby-mode ] && [ -e "$ROUTE_MARK" ]; then data_route_back || true; fi
     prefix=$(mask2prefix "$mask")
     iid=$(v6_iid)
     if [ "$V6ONLY" = 1 ]; then
@@ -2001,6 +2023,7 @@ roaming_cmd() {
             elif [ -n "${2:-}" ]; then
                 echo "usage: $0 roaming on|off [--slot 0|1]" >&2; return 2
             fi
+            if [ "$slot" != 0 ] && standby_protected; then echo 'SIM 2 standby: settings locked' >&2; return 1; fi
             roaming_write "$v" "$slot" || { echo "the data roaming setting could not be saved" >&2; return 1; }
             if via_netifd || [ "$has_slot" = 1 ]; then echo "data roaming $1 for the SIM in slot $slot"; else echo "data roaming $1"; fi
             ;;
@@ -2123,6 +2146,7 @@ voice_cmd() {
             elif [ -n "${3:-}" ]; then
                 echo "usage: $0 voice volte|vonr on|off [--slot 0|1]" >&2; return 2
             fi
+            if [ "$slot" != 0 ] && standby_protected; then echo 'SIM 2 standby: settings locked' >&2; return 1; fi
             old=$(voice_saved "$kind" "$slot")
             if [ "$slot" = "$SIM_SLOT" ] && voice_live && [ "$(at 'AT' 3 2>/dev/null | tail -n 1)" = OK ]; then
                 # what the modem has now: put back when it does not read back the new value (it may answer OK and
@@ -2202,7 +2226,8 @@ case "${1:-status}" in
         mark radio-warmup-done
         ;;
     signal) signal ;;
-    at) [ -n "${2:-}" ] || { echo "usage: $0 at \"AT+COMMAND\"" >&2; exit 2; }
+    at) if standby_protected; then echo 'Raw AT disabled in standby' >&2; exit 1; fi
+        [ -n "${2:-}" ] || { echo "usage: $0 at \"AT+COMMAND\"" >&2; exit 2; }
         tty_setup; at "$2" "${3:-6}" ;;
     # an explicit down (by hand, the service stopped: the panel, the data cap) also ends a hold for roaming, so the
     # watchdog does not bring data back that somebody turned off; under netifd it is the teardown of every failed dial
