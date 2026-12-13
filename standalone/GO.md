@@ -10,19 +10,20 @@
 $env:GOTOOLCHAIN="local"
 $env:GOPROXY="off"
 $env:GOWORK="off"
-go -C standalone/u30ctl build -mod=vendor -trimpath -buildvcs=false -o ../../dist/u30ctl.exe .
-.\dist\u30ctl.exe check
+$env:CGO_ENABLED="0"
+go -C standalone/u30ctl build -mod=vendor -trimpath -buildvcs=false -ldflags="-s -w" -o ../../dist/u30ctl.exe .
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
 ```
 
 Linux 或 macOS 示例
 
 ```sh
-export GOTOOLCHAIN=local GOPROXY=off GOWORK=off
-go -C standalone/u30ctl build -mod=vendor -trimpath -buildvcs=false -o ../../dist/u30ctl .
-./dist/u30ctl check
+export GOTOOLCHAIN=local GOPROXY=off GOWORK=off CGO_ENABLED=0
+go -C standalone/u30ctl build -mod=vendor -trimpath -buildvcs=false -ldflags="-s -w" -o ../../dist/u30ctl .
+test -f .env || cp .env.example .env
 ```
 
-后文用 `u30ctl` 代表本机程序。默认根目录是当前工作目录，可以在子命令前用 `-root` 指向仓库。电脑端应用读取仓库根目录的本地 .env 或环境变量 SSH_HOST、SSH_PORT、SSH_USER、SSH_PASSWORD，兼容 SSH_KEY_PASS。支持密码登录与 sudo。设备的面板和 SSH 使用同一系统账号。管理页面使用 HTTP，请仅限可信管理网络访问。
+后文的 `u30ctl` 在 Windows PowerShell 中写为 `.\dist\u30ctl.exe`，在 macOS / Linux 中写为 `./dist/u30ctl`。默认根目录是当前工作目录，可以在子命令前用 `-root` 指向仓库。电脑端应用读取仓库根目录的本地 .env 或环境变量 SSH_HOST、SSH_PORT、SSH_USER、SSH_PASSWORD，兼容 SSH_KEY_PASS。支持密码登录与 sudo。设备的面板和 SSH 使用同一系统账号。管理页面使用 HTTP，请仅限可信管理网络访问。
 
 已有指纹按 SSH_KNOWN_HOSTS_FILE 和 SSH_HOST_KEY_ALIAS 使用，默认是 .ssh_known_hosts 和 u30air-device。新机先在可信本地终端核对 SSH 主机公钥指纹，用 `u30ctl -pin SHA256:已核对的指纹 check` 记录。主机密钥冲突或认证失败立即停止，只有 TCP 无法连接时才回退至 USB 地址。更换设备请使用独立的指纹文件。
 
@@ -30,12 +31,12 @@ go -C standalone/u30ctl build -mod=vendor -trimpath -buildvcs=false -o ../../dis
 
 | 操作 | 实际效果 |
 |---|---|
-| `u30ctl status` | 核对设备型号、内核、系统工具、空间、进程和资源，最后的卡槽索引 0 表示 SIM1 |
+| `u30ctl check` 或 `u30ctl status` | 核对设备型号、内核、系统工具、空间、进程和资源，最后的卡槽索引 0 表示 SIM1 |
 | `u30ctl shadow` | 在设备回环地址 18081 启动有时限的临时实例。登录会话只留在内存，禁用后台任务和业务写入口。比对所有静态文件并读取首页、供电和网络状态 |
 | `u30ctl backup` | 只导出 VPN、DHCP 和终端策略到本机 device-backups/network。包含敏感网络配置，需加密保存，不要公开 |
 | `u30ctl deploy` | 已装定制底座的升级。替换 Go 面板、CLI、订阅定时任务和需要更新的 IMS 文件。保留现有用户数据及本机私有配置 |
 | `u30ctl verify` | 通过 SSH 隧道登录 8080，核对资源、只读接口和常用状态查询，最后注销测试会话 |
-| `u30ctl offline-check` | 仅在电脑上校验离线 VPN 包、ARM64 文件和服务清单，并试组装完整包 |
+| `u30ctl offline-check` | 先按[离线准备说明](README.md#新机离线文件)准备 VPN 包。在电脑上校验该包、ARM64 文件和服务清单，并试组装完整包 |
 | `u30ctl provision` | 已启动到兼容 Ubuntu 的新机，安装定制运行时及离线 VPN，现有电源配置保持不变。缺少引擎时需预备本项目固定离线包 |
 | `u30ctl -restore 备份路径 provision` | 只按白名单恢复网络配置。兼容旧的 tar.gz 和带索引的快照。不会迁移 SSH 身份、Tailscale 身份、消息或会话 |
 
@@ -43,7 +44,7 @@ go -C standalone/u30ctl build -mod=vendor -trimpath -buildvcs=false -o ../../dis
 
 ## Android 备份和安装
 
-需要 ADB、设备侧权限和本仓库的离线安装包。NV 备份包含标定与启动链，无法代替个人数据备份。另行保存个人数据，核实目标机和供电后再操作。
+请先阅读[刷机与维护手册](../docs/MANUAL_FLASH_AND_MAINTENANCE.md)，准备 ADB、设备侧权限和本仓库的离线安装包。平台安装器在 Windows 上使用 Python 的 `lz4` 模块，在 macOS 和 Linux 上使用 `python3` 与 `lz4` 命令。NV 备份包含标定与启动链，无法代替个人数据备份。另行保存个人数据，核实目标机和供电后再操作。
 
 ```text
 u30ctl nv backup --serial SERIAL --out BACKUP_DIR --include-boot-images

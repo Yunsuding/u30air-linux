@@ -70,3 +70,11 @@ The ARM64 `mu300-ims-go` binary is distributed under [GPL-3.0](optional/mu300-im
 and the [pinned module sources and notices](standalone/offline-deps/go/README.md)
 are included in this release. The Web UI communicates with the daemon over
 a local Unix socket. The Go runtime license accompanies the component.
+
+## Go management console and PC tools
+
+The console embeds the web assets from `u30air-webui/web`. The PC tool ships with
+the Go Authors’ [x/crypto](standalone/u30ctl/vendor/golang.org/x/crypto/LICENSE)
+and [x/sys](standalone/u30ctl/vendor/golang.org/x/sys/LICENSE) sources and their
+PATENTS files. See the [pinned versions](standalone/u30ctl/vendor/modules.txt).
+The Go runtime license is included [in the repository](optional/mu300-ims-go/GO-LICENSE).

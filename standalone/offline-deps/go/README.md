@@ -21,7 +21,7 @@ AMR-WB under Apache-2.0 (`ims/voice/codec/amr/LICENSE-APACHE-2.0` and
 `ims/voice/codec/amr/NOTICE.md`). Preserve these notices with redistributions.
 
 From `optional/mu300-ims-go/`, run `python build.py --test` for host tests or
-`python build.py` for the optional Linux ARM64 binary. The script selects this
+`python build.py` to rebuild the bundled Linux ARM64 binary. The script selects this
 directory as the sole Go module proxy. The Go toolchain is installed separately.
 Only the build host needs this directory.
 

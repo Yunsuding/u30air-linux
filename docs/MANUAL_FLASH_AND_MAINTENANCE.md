@@ -1,6 +1,12 @@
 # ZTE U30 Air 刷入 Ubuntu 24.04 与日常维护
 
-适用于 ZTE U30 Air，基线为 `v2026.10.27.2` 的 Ubuntu 24.04 ARM64 和展锐 5.4 内核。已运行该底座的设备可直接看第 2 步或日常维护。新机按顺序完成**本机备份 → 安装 Ubuntu → 安装面板与运行时**。Windows 的 `01` 和 `02` 分别负责备份和最后一步，中间仍需单独运行底座安装器。
+适用于 ZTE U30 Air，基线为 `v2026.10.27.2` 的 Ubuntu 24.04 ARM64，厂商内核 `5.4.254-gb50db5b6224c`。Go 面板监听 8080，Wi-Fi Calling 由随包提供的 Go 服务独立运行。电脑端使用 [u30ctl](../standalone/GO.md)。
+
+| 设备当前状态 | 从哪里开始 |
+| --- | --- |
+| 原厂 Android，已 Root | 第一至四节，依次备份本机、预检并安装 Ubuntu、安装 Go 面板与运行时 |
+| 已启动兼容 Ubuntu，尚未安装本项目定制运行时 | 第一节准备工具与 VPN 包，第四节执行 `provision` |
+| 已有本项目定制运行时，迁移或更新面板 | 按第一节构建工具，按第五节执行 `deploy`。无需重刷系统 |
 
 > [!WARNING]
 > 不要跨设备写入整盘镜像或校准分区。IMEI、射频校准与 Wi-Fi 参数属于本机。先另行备份 Android 用户数据和已有 Linux 配置，分区校准备份不包含这些数据。
@@ -9,20 +15,26 @@
 
 ## 一、在电脑上准备工具和离线包
 
-准备稳定的 USB 数据线和充足电量。电脑安装与离线依赖匹配的 Python 和 Android platform-tools，将 `adb` 加入 `PATH`。以仓库根目录为起点执行命令。macOS 和 Linux 上如只有 `python3`，请用它代替 `python`。
+在电脑上保留完整仓库，以下命令从仓库根目录执行。已有本地副本可跳过克隆。
 
 ```bash
 git clone https://github.com/Yunsuding/u30air-linux.git
 cd u30air-linux
 ```
 
-离线 Python 包按平台和解释器版本分别存放在 `standalone/offline-deps/python/<平台>/`。以下命令适用于 **64 位 Windows 和 CPython 3.12**。其他组合请按[离线依赖说明](../standalone/offline-deps/README.md)同时替换两个平台路径，并保持 `--no-index`、`--require-hashes`。安装器不会联网补齐缺失依赖。
+按 [Go 工具与部署指南](../standalone/GO.md) 使用 Go 1.26.3 或更新版本构建电脑端程序。下文 `u30ctl` 在 Windows PowerShell 中写为 `.\dist\u30ctl.exe`，在 macOS / Linux 中写为 `./dist/u30ctl`。仓库已提供设备端 ARM64 程序。日常巡检和面板升级只需电脑端工具、完整仓库和 SSH 配置。
+
+### 新机与离线文件
+
+刷入 Ubuntu 前准备稳定的 USB 数据线和充足电量，安装 Android platform-tools，将 `adb` 加入 `PATH`。下文下载与校验发行文件的脚本使用 Python。macOS / Linux 上如只有 `python3`，请用它代替 `python`。
+
+Windows 平台安装器还需 Python 的 `lz4` 模块。下例适用于 **64 位 Windows 和 CPython 3.12**。其他组合请按[离线依赖说明](../standalone/offline-deps/README.md)同时替换两个平台路径。安装器不会联网补齐缺失依赖。
 
 ```bash
 python -m pip install --no-index --require-hashes --find-links standalone/offline-deps/python/win_amd64-cp312 -r standalone/offline-deps/python/win_amd64-cp312/requirements.lock
 ```
 
-Windows 用 `python -c "import lz4.block"` 检查压缩模块。macOS / Linux 另需 `lz4` 命令。准备本项目发行文件时可在联网电脑执行以下两条命令。已经复制好文件时仅需第二条进行离线校验。
+Windows 用 `python -c "import lz4.block"` 检查压缩模块。macOS / Linux 平台安装器需要 `python3` 和 `lz4` 命令。准备本项目发行文件时可在联网电脑执行以下两条命令。已经复制好文件时仅需第二条进行离线校验。
 
 ```bash
 python standalone/fetch_offline_bundles.py --essential-only
@@ -41,135 +53,75 @@ python standalone/fetch_offline_bundles.py --essential-only --verify-only
 
 ## 二、第 0 步，在已 Root 的原厂 Android 备份
 
-只连接目标设备，打开 USB 调试并授权电脑和 Magisk 的 Shell 权限。用 `adb devices` 核对序列号，`adb shell su -c id` 应返回 `uid=0(root)`。Windows 可双击 `standalone/01_备份新机校准分区_Android状态.cmd`，也可在电脑终端运行以下命令。
-
-```bash
-python standalone/backup_nv_windows.py
-```
-
-默认核对 **28 个必需分区**（19 个校准等关键分区和 9 个引导链分区），逐项比较设备和本地镜像的 SHA256，另存 GPT。请确认脚本以 0 退出并显示以下成功行的开头。
+只连接目标设备，打开 USB 调试并授权电脑和 Magisk 的 Shell 权限。用 `adb devices` 核对序列号，`adb shell su -c id` 应返回 `uid=0(root)`。把 `SERIAL` 替换为本机实际序列号，`BACKUP_DIR` 替换为新的备份目录。每一步都要确认上一条命令成功再继续。
 
 ```text
-[SUCCESS] 已校验 28 个分区并保存 GPT
+u30ctl nv backup --serial SERIAL --out BACKUP_DIR
+u30ctl nv verify --serial SERIAL --dir BACKUP_DIR
 ```
 
-- 在 `device-backups/nv-backups/<序列号>-<时间>/` 核对 28 个非空 `.img`、`gpt-header.bin`、`gpt-layout.txt`、`by-name.txt` 和 `sha256sums.txt`。默认清单中还包含 GPT 头的本地哈希，GPT 头单独计数。将整份目录加密另存一份，勿上传公开仓库。
-- `--serial` 可指定目标序列号，`--out` 可指定新目录。`--include-boot-images` 还会尝试导出 `boot_a`、`boot_b` 等可选大镜像，成功行的分区数可能高于 28。
-- **缺少必需分区、哈希不符或 GPT 不完整时停止刷机。** 复查设备型号、Root 权限和 USB 连接，换空目录重新备份。安装器的 `-Backup` / `--backup` 仅备份部分启动数据，不能代替这一步。
+- 备份包含 **28 个必需分区**（19 个校准等关键分区和 9 个引导链分区）、GPT 及设备信息。备份时可加 `--include-boot-images` 保存存在的原厂启动镜像。省略 `--out` 时，请将后续的 `BACKUP_DIR` 换成工具打印的实际目录。
+- `nv verify` 在电脑上离线核验。保留整份目录，包括 `nv-device.json`、分区镜像、GPT、布局和 `sha256sums.txt`，另存一份加密副本，勿公开上传。
+- **必需分区缺失、哈希不符、设备身份或 GPT 异常时停止刷机。** 核对设备、Root 权限和 USB 连接，换空目录重新备份。平台安装器自身的部分启动备份不能代替这一步。
 
-## 三、第 1 步，用仓库内安装器和本地 ZIP 安装 Ubuntu
+## 三、第 1 步，预检并安装 Ubuntu
 
-本仓库维护的 `standalone/upstream-installer/` 安装器不会自行从上游更新。默认安装预构建系统时必须提供本地包。**请保留完整仓库，勿执行 ZIP 内附的旧版启动脚本，也不要直接在 Magisk 中刷入 ZIP。** 这两种方式会绕开本仓库的安装策略。
-
-1. 将校验通过的 `mu300-magisk-*.zip` 完整解压到新目录，保留 `payload/`、`mu300/manifest` 和 `mu300/SHA256SUMS`。`-Package` / `--package` 接受该解压根目录，直接传 ZIP 文件或平铺的内核和根文件系统分包会失败。
-2. 保持目标设备运行在已 Root 的原厂 Android。在**仓库根目录**按平台选用下列命令，替换示例路径后先做预检。预检会检查本地清单及设备存储条件，不能代替前面的 ZIP 哈希校验和本机备份。
+将校验通过的 `mu300-magisk-*.zip` 完整解压到新目录。以下 `EXTRACTED_PACKAGE` 为同时包含 `payload/`、`mu300/manifest` 和 `mu300/SHA256SUMS` 的解压根目录。**不要运行 ZIP 内附的旧脚本，也不要直接在 Magisk 中刷入 ZIP。**
 
 ### 预检
 
-Windows PowerShell
+保持设备运行在已 Root 的原厂 Android。两处序列号均填写刚才核对过的目标机序列号。预检会比对备份、实机校准数据、GPT 及安装文件哈希，并调用仓内平台安装器检查存储条件。可能上传临时检查脚本，尚未发起分区写入。
 
-```powershell
-powershell -NoProfile -File .\standalone\upstream-installer\install.ps1 -Package D:\u30air_flash -Check
-```
-
-macOS / Linux
-
-```bash
-sh standalone/upstream-installer/install.sh --package "$HOME/u30air_flash" --check
+```text
+u30ctl nv preflight --serial SERIAL --confirm-device SERIAL --dir BACKUP_DIR --package EXTRACTED_PACKAGE
 ```
 
 ### 正式安装
 
-Windows PowerShell
+预检通过并再次核对目标与备份后，在交互终端将上条命令中的 `preflight` 改为 `install`。工具会重做预检，要求手动输入目标序列号，直接回车可取消。确认后会再次核对设备和文件，调用 `standalone/upstream-installer/` 中的 Windows PowerShell 或 POSIX shell 安装器。保留安装器自身的确认步骤。
 
-```powershell
-powershell -NoProfile -File .\standalone\upstream-installer\install.ps1 -Package D:\u30air_flash
-```
-
-macOS / Linux
-
-```bash
-sh standalone/upstream-installer/install.sh --package "$HOME/u30air_flash"
-```
-
-1. 选择终端向导，确认显示 Ubuntu 24.04 和内核 5.4。系统与内核由包内清单固定。选定是否默认启动 Linux、是否沿用 Android 热点，并为 `ubuntu` 设置独立密码。
-2. **新机安装时，本地 VPN 模块选 `no`**，改版 VPN 和 Mihomo 留到第 2 步安装。选 `yes` 需要另行指定本地 `MU300_VPN_MODULE`。旧机若触发已有 VPN 保护检查，请停止并核对原配置。
+1. 在终端向导中确认显示 Ubuntu 24.04 和内核 5.4。系统与内核由包内清单固定。选定是否默认启动 Linux、是否沿用 Android 热点，并为 `ubuntu` 设置独立密码。
+2. **新机安装时，本地 VPN 模块选 `no`**，改版 VPN 和 Mihomo 留到第 2 步安装。旧机若触发已有 VPN 保护检查，请停止并核对原配置。
 3. 当询问是否将 Linux USB ADB 限于本机公钥时，建议选 `yes`，需要本机的 `adbkey.pub`。选 `no` 会允许任意接入电脑使用 USB ADB。
 4. 核对设备、存储目标与写入摘要。安装会写入 Linux 文件系统、另一启动槽和 `misc`，还可能同步引导链。确认无误后才输入 `INSTALL`，保持供电直到重启。
 
 > [!WARNING]
 > 遇到 `ERASE`、`wipe`、覆盖已有区域或缩小 `userdata` 时先停下。重建 SD 卡文件系统会清除卡中数据，缩小 `userdata` 会重写分区表并清除 Android 用户数据。它们都超出常规新机安装的范围。
 
-### 可选的应答模板
+## 四、第 2 步，在 Ubuntu 上安装 Go 面板与运行时
 
-可复制 `standalone/u30air-ubuntu2404-k54.answers.example` 到仓库外，在正式安装命令末尾加 `-AnswersFile D:\my.answers` 或 `--answers "$HOME/my.answers"`，路径按实际位置替换。模板中 `MU300_ANS_ADB=yes` 限定本机公钥，`MU300_ANS_PASSWORD=@stdin` 和 `MU300_ANS_CONFIRM=@stdin` 要求运行时分别输入登录密码和确认词，保留这两项即可避免在文件中保存明文密码或自动批准写入。遇到模板未覆盖的设备或存储问题时，脚本会停止并指出缺失的应答。
+### 建立可信的 SSH 连接
 
-## 四、第 2 步，在 Ubuntu 上安装面板与运行时
+设备进入 Ubuntu 后，电脑通过 USB 网卡或受信任的局域网连接。首次配置可将仓库根目录的 `.env.example` 复制为 `.env`，填写 `SSH_HOST`、`SSH_PORT`、`SSH_USER` 和 `SSH_PASSWORD`。默认 USB 地址为 `192.168.78.1`，SSH 端口 `22`，用户 `ubuntu`。需要密码登录和 sudo 权限。不要提交本机配置。
 
-设备进入 Ubuntu 后，电脑通过 USB 网卡或受信任的局域网连接。默认地址为 `192.168.78.1`，SSH 端口 `22`，用户 `ubuntu`。地址、用户名或端口不同请修改对应参数。先确认能用目标账号登录并执行 `sudo`。
+在可信本机终端核对设备的 SSH 主机公钥指纹，第一次连接用 `u30ctl -pin SHA256:已核对的指纹 check`。已固定指纹时运行 `u30ctl check`。遇到密钥冲突、认证失败或系统不匹配时先停下复核。设备须满足本手册的系统与内核版本，并提供 `mu300-api`、`perl`、`systemd-run`、`flock`，`/tmp` 可用空间需大于 96 MiB。
 
-```bash
-python standalone/provision_device.py --host 192.168.78.1 --user ubuntu --port 22 --check
-```
+### 首次安装
 
-预检会通过 SSH 读取架构、系统、内核、剩余空间与服务状态，并在电脑上检查待上传文件。请核对设备身份和可用空间。见到 `[CHECK OK]` 只说明预检通过，尚未安装。系统应为 `aarch64`、Ubuntu 24.04、`5.4.*` 内核。
+先用 `u30ctl offline-check` 在电脑上验证离线 VPN 包、ARM64 程序和服务清单。确认目标与所需备份后，在下面两种方式中选一种。安装会替换运行时文件并重启相关服务。
 
-**安装会替换运行时、重启服务、清理旧 Cockpit 面板，并调整时区和系统服务。** 已在用的设备请先备份。Windows 双击 `standalone/02_一键注入满血系统_Ubuntu启动后.cmd`，或运行 `python standalone/provision_device.py --wizard`。依次填写目标 IP、SSH 用户名、安装方式和登录密码。所选模式决定是否还需输入归档路径。
+| 需求 | 在电脑端执行 |
+| --- | --- |
+| 安装运行时和面板，不导入其他设备的配置 | `u30ctl provision` |
+| 同时导入可信的网络配置 | 先运行 `u30ctl -restore "./backup.tar.gz" offline-check`，通过后运行 `u30ctl -restore "./backup.tar.gz" provision` |
 
-| 向导选项 | 命令行参数 | 影响 |
-| --- | --- | --- |
-| `1` 干净安装（默认） | `--mode clean` | 不导入备份配置，也不会清空原设备上的全部数据 |
-| `2` 导入 VPN 与终端策略 | `--mode restore-backup --backup 路径` | 输入本地 `.tar.gz` 的路径后再输入密码，同名配置会被归档内容覆盖 |
+导入支持旧版路径归档和带 `backup.json` 的索引快照。仅恢复 VPN、DHCP 静态租约和终端策略，同名配置会被覆盖。先核对 LAN 网段和租约。不会迁移 SSH、Tailscale 身份、消息、校准分区或电源策略。安装默认保留已有 `/etc/mu300/power.conf`，缺少 Mihomo 时使用离线包。若工具提示旧 VPN 库仍为实体目录，请保留原目录并先检查兼容性。
 
-命令行也接受 `--mode clone-personal` 作为导入模式。建议始终明确传入 `--backup`。支持保留原路径的基线归档和含 `backup.json` 的索引快照。仅导入归档中的 `/etc/mu300/vpn/`、`vpn.conf`、`dhcp-hosts.conf` 和受支持路径下的 `client_policies.json`，不迁移 SSH 主机密钥、Tailscale 身份、校准分区或电源配置。请使用可信备份，在导入前核对新设备的 LAN 网段及静态租约。
-
-直接用命令行进行新机安装时运行以下命令。
-
-```bash
-python standalone/provision_device.py --host 192.168.78.1 --user ubuntu --mode clean
-```
-
-如果要从归档导入，改用以下命令。把示例路径换成实际文件。核对预检显示的导入数量后，去掉 `--check` 再执行一次。
-
-```bash
-python standalone/provision_device.py --host 192.168.78.1 --mode restore-backup --backup "./backup.tar.gz" --check
-```
-
-- 缺少 Mihomo 时，脚本会解压离线 VPN 包。可用 `--vpn-bundle` 指定包路径。已有核心时，只有显式传入 `--force-vpn-bundle` 才重新解压，可能替换已升级的版本。
-- **默认保留已有 `/etc/mu300/power.conf`。** 仅在文件缺失时自动使用 60% 停充、50% 复充和常在线模板。`--apply-power-defaults` 会覆盖整份文件，包括自定义限充与 Wi-Fi 空闲策略。
-
-成功时应出现这两行，地址以目标设备为准。
-
-```text
-WEBUI_HEALTH=200_OK
-[SUCCESS] U30 Air (192.168.78.1) 满血独立维护版注入完成！
-```
-
-这表示设备本机的 `/api/ping` 返回 HTTP 200。请在电脑上访问 `http://192.168.78.1:8080/`，使用设备账号登录，再检查电源策略、蜂窝连接、热点和 VPN 状态。需要 Tailscale 时请单独为新设备授权。首次使用请参阅[上手指南](./USER_GUIDE.md)。
+安装通过后，执行 `u30ctl verify` 复查面板。通过可信网络访问 `http://192.168.78.1:8080/`（按实际地址修改），使用设备账号登录，检查蜂窝、热点、VPN、限充和所需的 Wi-Fi Calling 注册状态。新设备的 Tailscale 需要单独授权。首次使用请参阅[上手指南](./USER_GUIDE.md)。
 
 ## 五、已安装系统的日常维护
 
-以下命令在电脑的项目根目录执行。先检查本机 `.env` 中的连接地址、用户名和密码，避免覆盖已有配置。部署前备份当前配置，并保留 USB 连接以便排障。
+在电脑的完整仓库根目录执行。连接与指纹设置见第四节。升级前保留 USB 连接，结束通话并关闭临时自动接听窗口。
 
-```bash
-python deploy.py --check
-```
+| 操作 | 用途 |
+| --- | --- |
+| `u30ctl status` | 巡检系统、服务、空间和主卡索引 |
+| `u30ctl shadow` | 在设备回环地址临时运行待升级面板，只读比对静态资源及状态 |
+| `u30ctl backup` | 按需将 VPN、DHCP 与终端策略保存到电脑的 `device-backups/network/`。含敏感数据，需加密保管 |
+| `u30ctl deploy` | 更新 Go 面板、兼容命令及订阅任务。IMS 程序与服务文件都未变化时跳过通信更新 |
+| `u30ctl verify` | 通过 SSH 隧道登录 8080，检查静态资源和只读业务查询并注销 |
 
-预检通过后，按需选择 `python deploy.py` 或 `python deploy.py --with-runtime`。后者额外下发定制运行时和 VPN 脚本。部署可能重启服务，完成后重新登录面板验证。
-
-### 公开版的安装选项
-
-首次配置可将 `.env.example` 复制为 `.env` 并在本机填入 SSH 参数。也可以在设备上进入完整仓库根目录，运行 `sudo bash install.sh` 选择是否应用推荐优化。此脚本适合已有 Ubuntu 24.04 和相应底座的设备。新机缺少 Mihomo 二进制包时，先执行第 2 步。
-
-- `sudo bash install.sh --all -y` 和电脑端公开版 `deploy.py` 都会启用推荐优化。单独传 `-y` 且不选具体优化项也会启用全部优化。
-- `--enable-battery-limit` 在 `CHARGE_TO` 为空或为 `100` 时写入 80% 停充和 75% 复充，保留其他自定义上限。`--keep-online` 只补全缺少的空闲策略项。这些规则与第 2 步的整份模板行为不同。
-- `--optimize-mihomo` 调整 CPU 绑定等设置，`--disable-cockpit` 停用 Cockpit。
-
-电脑上可用 `python manage.py status` 查看状态，用 `python manage.py exec "free -h" --sudo` 检查内存。`python manage.py webui-restart` 只重启 WebUI 服务。
-
-### 只卸载 WebUI，保留 Ubuntu
-
-在设备上的公开版仓库根目录运行 `sudo bash uninstall.sh`。它会停用并移除面板服务、程序和相关 CPU 绑定文件，保留用户策略、封禁名单及通知设置。现有封禁规则可能继续生效，需要解除时请在卸载前先从面板解封。重装前核对保留的设置。该操作不会卸载 Linux，也不会恢复所有系统改动。
+若通信程序更新，IMS 可能短暂重新注册。部署前原件保存在电脑的 `device-backups/go-deploy/`。设备会等待验收，安装失败或未按时收到确认会尝试回退。若回滚未确认，请先核对实际服务状态与原件。上述归档只覆盖相应的文件，不能代替系统、用户数据或 NV 备份。
 
 ## 六、切换启动系统或永久卸载 Linux
 
@@ -208,5 +160,13 @@ sh standalone/upstream-installer/uninstall.sh
 ## 七、维护边界
 
 - 本项目独立维护这套系统和安装器，不自动跟随上游发行版。运行时按厂商 5.4 内核适配。保留 `hostapd` 和 `kmod` 的版本锁定，避免未经验证的内核或上游整机更新覆盖定制驱动与脚本。
-- 修改运行时或面板前运行 `python scripts/check.py`。调整 VPN 合成逻辑时保留 Tailscale 直连规则，并避免让流量嗅探接管管理端口 `8080`。
+- 在 Linux 主机上运行 `sh standalone/check_go.sh` 检查 Go 面板、电脑工具与 IMS，运行 `python scripts/check.py` 检查兼容性和交付文件。调整 VPN 合成逻辑时保留 Tailscale 直连规则，并避免让流量嗅探接管管理端口 `8080`。
 - Mihomo 内核和 Geo 规则库可在面板的 VPN 页面检查更新，在线更新需要网络。完成后核对当前版本、VPN 运行状态及终端连接。
+
+## 八、旧版设备兼容说明
+
+旧版 Windows `01` 或 `python standalone/backup_nv_windows.py` 负责校准备份，`02` 或 `python standalone/provision_device.py --wizard` 只适用于 Ubuntu 启动后安装旧版运行时。两者之间仍需安装 Ubuntu。旧版面板使用 `python deploy.py --check` 预检。已启用 Go 面板时请使用第五节的命令，避免混用旧安装和恢复脚本。
+
+旧版直接调用平台安装器时使用的 `standalone/u30air-ubuntu2404-k54.answers.example` 适用于安装器本身的 `-AnswersFile` 或 `--answers` 参数。`u30ctl nv install` 需要交互式确认，不接受应答模板。
+
+公开版仓库根目录的 `install.sh` 和 `uninstall.sh` 仅供旧版面板使用。旧版 `--all -y` 会启用推荐优化，包括电源和网络设置。卸载脚本会停用面板服务，并保留部分设置与封禁规则，不能完整移除 Go 运行时。永久卸载 Linux 另见第六节。

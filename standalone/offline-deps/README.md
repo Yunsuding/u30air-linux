@@ -1,6 +1,10 @@
 # 离线依赖与更新边界
 
-本目录包含 Python wheel 和可选 Go 组件的模块代理。文件随 Git 分发，版本变更须人工复核、更新锁文件并重新验证。每个 wheel 保持 PyPI 原始内容及其内置许可证。Go 模块的来源和许可证见 [Go 离线代理](go/README.md)。
+设备管理面板和 IMS 服务随包提供 ARM64 程序。电脑端 [u30ctl](../GO.md) 使用 [vendor](../u30ctl/vendor/) 中的 SSH 依赖，在完整仓库中用 Go 构建即可。IMS 构建使用本目录的 [Go 离线代理](go/README.md)。源码、版本和许可证随仓库存储，更新时需重新核对锁文件与校验值。
+
+## 刷机和旧版工具的 Python 依赖
+
+下面的 wheel 用于 Windows 平台刷机、旧版 SSH 工具和兼容测试。日常通过 `u30ctl` 更新面板无需安装这些包。每个 wheel 保留 PyPI 原始内容及其内置许可证。
 
 | 电脑环境 | python 下的目录 | 用途 |
 | --- | --- | --- |
@@ -15,7 +19,7 @@
 python -m pip install --no-index --require-hashes --find-links standalone/offline-deps/python/win_amd64-cp312 -r standalone/offline-deps/python/win_amd64-cp312/requirements.lock
 ~~~
 
-预先安装操作系统工具和语言运行时。电脑需要 Python、pip、ADB，macOS/Linux 另需 lz4 命令。开发检查使用 Node.js 和 POSIX Shell，可选 Go 构建需本地 Go 工具链。其他平台可在准备机用 `pip download --only-binary=:all: -r requirements.txt` 另备文件，校验后带到目标电脑。
+刷机需要 ADB。Windows 平台安装器使用 Python 的 `lz4` 模块，macOS 和 Linux 使用 `python3` 与 `lz4` 命令。开发检查另需本机 Go 工具链、Node.js 和 POSIX Shell。其他平台可在准备机用 `pip download --only-binary=:all: -r requirements.txt` 另备文件，校验后带到目标电脑。
 
 ## 发行包与业务连接
 

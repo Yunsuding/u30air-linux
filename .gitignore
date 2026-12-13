@@ -5,3 +5,4 @@ __pycache__/
 device-backups/
 private/
 .ssh_known_hosts
+/dist/
