@@ -42,6 +42,7 @@ func voPhone(phones map[string]string, id string) string {
 }
 func voStatus() M {
 	st := voLive()
+	voNetworkHints(st)
 	raw := voConfig()
 	cfg := voPublic(raw)
 	candidates, _ := voCandidates(raw)
@@ -134,6 +135,7 @@ func voAPI(action string, q M) M {
 		defer simChangeLock.Unlock()
 		r := voInspect(M{"action": "sim_check", "slot": slot}, 27*time.Second)
 		delete(r, "iccid")
+		voNetworkIdentity(r)
 		return r
 	case "config_set", "policy_save", "policy_delete", "start", "stop", "restart":
 		result := voChange(action, q)
@@ -219,6 +221,9 @@ func voProbeState() M {
 func voProbe(q M, syncRun bool) M {
 	cfg := voConfig()
 	preset := str(q["preset"])
+	if preset == voLebara && str(q["host"]) == "" {
+		return failure("请先检查当前卡身份，再使用实读网关探测")
+	}
 	if preset != "" && preset != cfg["preset"] {
 		if p := voPreset(preset); p != nil && str(p["epdg_host"]) != "" {
 			maps.Copy(cfg, p)

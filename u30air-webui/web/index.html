@@ -1076,6 +1076,7 @@
                 读取中
               </span></div>
             <div class="eu-line"><span>运营商</span><span id="vowifi-carrier-badge">—</span></div>
+            <p id="vowifi-network-hint" class="eu-note hidden"></p>
             <div class="eu-line"><span>注册号码</span><div id="vowifi-msisdn" class="font-mono font-bold text-emerald-300 truncate">--</div></div>
             <div class="eu-line"><span>已保存的来电策略</span><strong id="eu-live-policy">读取中</strong></div>
             <div class="eu-line"><span>最近注册成功</span><span id="vowifi-registered-at">—</span></div>
@@ -1713,6 +1714,21 @@
                   <label for="esim-cc-input" class="text-slate-400 block mb-1">确认码 Confirmation Code</label>
                   <input type="text" id="esim-cc-input" placeholder="绝大多数运营商留空即可" class="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-white font-mono focus:outline-none focus:border-cyan-500">
                 </div>
+              </div>
+              <div class="space-y-2">
+                <label class="flex items-center gap-2 cursor-pointer text-white">
+                  <input type="checkbox" id="esim-install-only" data-change="onEsimDownloadOptions" aria-describedby="esim-install-hint" class="rounded border-slate-700 text-cyan-500 focus:ring-0">
+                  <span>Lebara UK 仅安装</span>
+                </label>
+                <p id="esim-install-hint" class="eu-note hidden">请保持 SIM 1 上网，目标选 SIM 2。仅写入，不切换号码、不附带 IMEI，避免新卡接入蜂窝漫游。请核实英国出口，节点名称仅供参考。</p>
+                <label for="esim-download-proxy" class="block text-slate-400">下载网络</label>
+                <select id="esim-download-proxy" data-change="onEsimDownloadOptions" aria-describedby="esim-proxy-hint" class="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-white">
+                  <option value="" disabled>请选择下载代理</option>
+                  <option id="esim-system-network" value="default" selected>系统默认</option>
+                  <optgroup id="esim-https-nodes" label="HTTPS 节点" hidden></optgroup>
+                  <option value="vowifi">已保存的 VoWiFi SOCKS5（需支持 TCP CONNECT）</option>
+                </select>
+                <p id="esim-proxy-hint" class="eu-note hidden">代理仅用于本次下载和自动安装回执，失败不会回退到直连。使用代理不能保证激活。</p>
               </div>
               <div class="space-y-2 pt-1">
                 <label class="flex items-center gap-2 cursor-pointer text-slate-300">
@@ -3180,6 +3196,6 @@
   </div>
 
   <!-- 核心逻辑脚本 (模块化外置强缓存) -->
-  <script src="/app.js?v=bcdc0e8e" defer></script>
+  <script src="/app.js?v=6fef8ee1" defer></script>
 </body>
 </html>

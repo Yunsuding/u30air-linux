@@ -91,13 +91,13 @@ func euDownloadResultLocked(id string, slot int) M {
 	return M{"ok": 1, "download": euJobStatusLocked()}
 }
 
-func euWith(slot int, progress euProgress, fn func(euSession) M) M {
+func euWith(slot int, progress euProgress, noReset bool, fn func(euSession) M) M {
 	unlock, err := simATGuard(slot, 20)
 	if err != nil {
 		return failure(err.Error())
 	}
 	defer unlock()
-	s, err := euOpen(slot, progress)
+	s, err := euOpen(slot, progress, noReset)
 	if err != nil {
 		return M{"ok": 0, "is_euicc": false, "slot": slot, "error": err.Error()}
 	}
@@ -138,7 +138,7 @@ func euView(slot int, force bool) M {
 			return euEnrich(cached)
 		}
 	}
-	view := euWith(slot, nil, func(s euSession) M { return euOverview(s, slot) })
+	view := euWith(slot, nil, false, func(s euSession) M { return euOverview(s, slot) })
 	euCachePut(slot, view)
 	if truth(view["ok"]) {
 		simSlotLock.Lock()
@@ -321,7 +321,7 @@ func euChange(slot int, verb string, q M, postDownload, autoReset bool) (res M) 
 	if reset {
 		res = euReset(slot, true)
 	} else {
-		res = euWith(slot, nil, func(s euSession) M {
+		res = euWith(slot, nil, false, func(s euSession) M {
 			if why := euBlocked(slot, verb, q); why != "" {
 				return failure(why)
 			}
@@ -416,6 +416,13 @@ func euStartDownload(slot int, q M, async bool) M {
 		euState.Unlock()
 		return euRejectDownload("请先停止多号码待机并核实副卡状态")
 	}
+	proxy, err := euDownloadOptions(slot, q)
+	if err != nil {
+		release()
+		euState.Unlock()
+		return euRejectDownload(err.Error())
+	}
+	installOnly := q["install_only"] == true
 	now := time.Now()
 	if rejected := euReserveJournal(id, slot, int(now.Unix())); rejected != nil {
 		release()
@@ -445,7 +452,7 @@ func euStartDownload(slot int, q M, async bool) M {
 	}
 	worker := func() M {
 		defer release()
-		if truth(q["attach_imei"]) && str(q["imei"]) == "" {
+		if !installOnly && truth(q["attach_imei"]) && str(q["imei"]) == "" {
 			for n := slot; n >= 1; n-- {
 				text, err := simAT(n, "AT+CGSN", 4, 6)
 				if id := simMatch(`(\d{15})`, text); err == nil && id != "" {
@@ -458,10 +465,13 @@ func euStartDownload(slot int, q M, async bool) M {
 		if simCallsBusy(slot) {
 			res = failure("通话期间无法写卡")
 		} else {
-			res = euWith(slot, progress, func(s euSession) M { return euDownload(s, slot, q, parsed) })
+			res = euWith(slot, progress, installOnly, func(s euSession) M {
+				s.setDownloadProxy(proxy)
+				return euDownload(s, slot, q, parsed)
+			})
 		}
 		euCachePut(slot, nil)
-		if truth(res["ok"]) && q["auto_enable"] == true && !truth(res["needs_confirmation"]) && str(res["new_iccid"]) != "" {
+		if !installOnly && truth(res["ok"]) && q["auto_enable"] == true && !truth(res["needs_confirmation"]) && str(res["new_iccid"]) != "" {
 			progress("enable", "已下载，正在确认卡槽与会话状态", num(res["apdu_count"], 0))
 			enable := euChange(slot, "enable", M{"iccid": res["new_iccid"], "isdp_aid": res["new_isdp_aid"], "eid": res["eid"], "auto_notify": simOpt(q, "auto_notify", true)}, true, false)
 			delete(enable, "overview")
@@ -553,16 +563,20 @@ func euAPI(method string, q M) M {
 	case "download":
 		return euStartDownload(slot, q, true)
 	case "overview":
-		if q["no_reset"] == true || slot == 2 && (voPending() || len(arr(voLive()["lines"])) > 0) {
-			return voQuietOverview(slot)
-		}
 		force := truth(q["force"])
-		view := euView(slot, force)
-		if force && !voPending() && !truth(voConfig()["multi_enabled"]) && !truth(view["ok"]) && truth(view["can_reset"]) && simActive() == 3-slot {
+		quiet := q["no_reset"] == true || slot == 2 && (voPending() || len(arr(voLive()["lines"])) > 0)
+		var view M
+		if quiet {
+			view = voQuietOverview(slot)
+		} else {
+			view = euView(slot, force)
+		}
+		if !quiet && force && !voPending() && !truth(voConfig()["multi_enabled"]) && !truth(view["ok"]) && truth(view["can_reset"]) && simActive() == 3-slot {
 			release, err := euBeginWrite()
 			if err != nil {
 				view["error"] = err.Error()
 				view["download"] = euJobStatus()
+				view["download_proxies"] = euHTTPSChoices()
 				return view
 			}
 			defer release()
@@ -589,6 +603,7 @@ func euAPI(method string, q M) M {
 			euCheckRecovered(slot, view)
 		}
 		view["download"] = euJobStatus()
+		view["download_proxies"] = euHTTPSChoices()
 		return view
 	case "set_phone":
 		if !euCIDRE.MatchString(strings.ToUpper(str(q["iccid"]))) {
@@ -617,7 +632,7 @@ func euAPI(method string, q M) M {
 		if simCallsBusy(slot) {
 			return failure("通话期间无法操作卡片")
 		}
-		res := euWith(slot, nil, func(s euSession) M {
+		res := euWith(slot, nil, false, func(s euSession) M {
 			if strings.HasPrefix(verb, "notif_") {
 				return euNotify(s, q, verb == "notif_process")
 			}

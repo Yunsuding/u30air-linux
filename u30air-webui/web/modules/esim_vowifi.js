@@ -359,7 +359,7 @@ async function resetStandbyEsimSlot() {
   }, '⏳ 复位中...', 'euicc.sim_reset');
 }
 
-async function loadEsimOverview(force = false) {
+async function loadEsimOverview(force = false, afterDownload = false) {
   gateEsimForwardConfig();
   const slot = getSelectedEsimSlot();
   if (esimOverviewPendingSlot !== slot && normalizeEsimSlot(esimOverviewCache?.slot) !== slot) {
@@ -390,7 +390,10 @@ async function loadEsimOverview(force = false) {
   try {
     loadSimKeepalive(true);
     if (force) loadVowifiStatus(false, true);
-    const res = await apiCall('euicc.overview', { slot, force: !!force });
+    const query = { slot, force: !!force };
+    // A failed post-write read must never reset the SIM carrying a live IMS session.
+    if (slot === 2 && (afterDownload || esimInstallOnly())) query.no_reset = true;
+    const res = await apiCall('euicc.overview', query);
     if (reqSeq !== esimOverviewReqSeq || slot !== getSelectedEsimSlot()) return;
     if ((res?.ok || res?.slot != null) && normalizeEsimSlot(res.slot) !== slot) return;
     if (res && res.ok) {
@@ -471,6 +474,7 @@ function renderEsimOverview(res) {
   const activeSlot = normalizeEsimSlot(res.active_data_slot);
   const dataSlot = slot === activeSlot;
   esimOverviewCache = res;
+  renderEsimDownloadProxies();
   const chip = res.chip || {};
   const cap = chip.capacity || {};
   const profiles = Array.isArray(res.profiles) ? res.profiles : [];
@@ -844,7 +848,7 @@ function startEsimDownloadPolling(immediate = false) {
       ++esimOverviewReqSeq;
       finishEsimOverviewRead();
     }
-    if (slot === getSelectedEsimSlot() && isEsimCardSubtab()) loadEsimOverview(true);
+    if (slot === getSelectedEsimSlot() && isEsimCardSubtab()) loadEsimOverview(true, true);
     if (typeof window.loadSimOverview === 'function') window.loadSimOverview(false);
     return { stop: true };
   }, 1500, {
@@ -855,17 +859,72 @@ function startEsimDownloadPolling(immediate = false) {
   });
 }
 
+function esimInstallOnly() {
+  return document.getElementById('esim-install-only')?.checked === true;
+}
+
+function esimHTTPSNodes(info) {
+  return Array.isArray(info?.download_proxies)
+    ? info.download_proxies.filter(p => /^vpn:[a-f0-9]+$/.test(p?.id) && typeof p.name === 'string')
+    : [];
+}
+
+function renderEsimDownloadProxies() {
+  const proxy = document.getElementById('esim-download-proxy');
+  const group = document.getElementById('esim-https-nodes');
+  if (!proxy || !group) return;
+  const previous = proxy.value;
+  const options = esimHTTPSNodes(esimOverviewCache).map(p => {
+    const option = document.createElement('option');
+    option.value = p.id;
+    option.textContent = p.name;
+    return option;
+  });
+  group.replaceChildren(...options);
+  group.hidden = !options.length;
+  // 更新节点时浏览器可能自动选回首项。原节点消失后必须由用户重新选择。
+  proxy.value = previous;
+  if (previous && !proxy.value) proxy.dataset.unavailable = '1';
+  onEsimDownloadOptions();
+}
+
+function onEsimDownloadOptions() {
+  const only = esimInstallOnly();
+  const proxy = document.getElementById('esim-download-proxy');
+  const system = document.getElementById('esim-system-network');
+  if (proxy && system) {
+    if (only && (!system.disabled || (!proxy.value && !proxy.dataset.unavailable))) {
+      const uk = esimHTTPSNodes(esimOverviewCache).filter(p => p.uk === true);
+      proxy.value = uk.length === 1 ? uk[0].id : '';
+    }
+    if (proxy.value) delete proxy.dataset.unavailable;
+    system.disabled = only;
+  }
+  for (const id of ['esim-auto-enable', 'esim-attach-imei']) {
+    const el = document.getElementById(id);
+    if (!el) continue;
+    if (only) el.checked = false;
+    el.disabled = only;
+  }
+  document.getElementById('esim-install-hint')?.classList.toggle('hidden', !only);
+  document.getElementById('esim-proxy-hint')?.classList.toggle('hidden', proxy?.value === 'default');
+}
+
 function esimDownloadForm() {
   const read = id => (document.getElementById(id)?.value || '').trim();
+  const only = esimInstallOnly();
+  const proxy = read('esim-download-proxy');
   return {
     activation_code: read('esim-lpa-input'),
     smdp: read('esim-smdp-input'),
     matching_id: read('esim-mid-input'),
     confirmation_code: read('esim-cc-input'),
     nickname: read('esim-nick-input'),
-    auto_enable: !!document.getElementById('esim-auto-enable')?.checked,
+    ...(only ? { install_only: true } : {}),
+    ...(proxy && proxy !== 'default' ? { download_proxy: proxy } : {}),
+    auto_enable: !only && !!document.getElementById('esim-auto-enable')?.checked,
     auto_notify: !!document.getElementById('esim-auto-notify')?.checked,
-    attach_imei: !!document.getElementById('esim-attach-imei')?.checked
+    attach_imei: !only && !!document.getElementById('esim-attach-imei')?.checked
   };
 }
 
@@ -891,6 +950,20 @@ async function submitEsimDownload() {
   const current = normalizeEsimSlot(esimOverviewCache?.slot) === slot ? esimOverviewCache : null;
   if (current?.profiles_ok === false) return showToast('号码列表不可用，请先刷新再写卡', false);
   const form = esimDownloadForm();
+  if (form.install_only) {
+    if (normalizeEsimSlot(document.getElementById('esim-slot-select')?.value) !== 2) {
+      return showToast('仅安装模式只允许写入 SIM 2，请核对顶部卡槽', false);
+    }
+    if (esimOverviewPendingSlot || !current?.chip?.eid || !current.profiles_ok || current.partial ||
+        normalizeEsimSlot(current.active_data_slot) !== 1) {
+      return showToast('请先确认 SIM 1 上网并刷新 SIM 2 号码列表，本次未提交', false);
+    }
+  }
+  const proxy = form.download_proxy;
+  if (document.getElementById('esim-download-proxy')?.value === '' || (form.install_only && !proxy) ||
+      (proxy && proxy !== 'vowifi' && !esimHTTPSNodes(current).some(p => p.id === proxy))) {
+    return showToast('请重新选择可用的下载代理，本次未提交', false);
+  }
   if (!form.activation_code && !form.smdp) {
     return showToast('请先上传/粘贴 eSIM 二维码图片，或输入 LPA 激活码 / SM-DP+ 地址', false);
   }
@@ -1083,6 +1156,7 @@ function switchEsimSubtab(sub) {
   });
 
   const cardPage = isEsimCardSubtab();
+  if (vowifiCurrentSubtab === 'install') onEsimDownloadOptions();
   for (const id of ['eu-card-account', 'esim-slot-select', 'eu-chip-label']) {
     document.getElementById(id)?.classList.toggle('hidden', !cardPage);
   }
@@ -1227,8 +1301,24 @@ async function readVowifiProfiles(unlock = false) {
   }, '读取中…', 'vowifi.read_profiles');
 }
 
+function networkIdentityLabel(identity) {
+  if (identity === '23487') return '英国 Lebara（23487）';
+  if (identity === '20404') return '荷兰 Vodafone（20404）';
+  return '';
+}
+
+function vowifiNetworkHint(st) {
+  const label = networkIdentityLabel(st.network_hint);
+  return label ? `网关指向${label}，可手动检测在用卡核实身份` : '';
+}
+
 function renderVowifiLines() {
   const lines = vowifiLines();
+  const hint = document.getElementById('vowifi-network-hint');
+  if (hint) {
+    hint.textContent = lines.length || vowifiStopped ? '' : vowifiNetworkHint(vowifiLastStatusObj);
+    hint.classList.toggle('hidden', !hint.textContent);
+  }
   const locked = vowifiLastStatusObj.multi_blocked === true;
   document.getElementById('vowifi-multi-lock')?.classList.toggle('hidden', !locked);
   const ack = document.getElementById('vowifi-multi-ack');
@@ -1248,6 +1338,7 @@ function renderVowifiLines() {
   box.classList.toggle('hidden', !lines.length);
   const inCall = lines.some(l => l.active_call);
   const rows = lines.map(line => {
+    const network = vowifiNetworkHint(line);
     const call = line.voice_call_active ? '录音中' : line.active_call?.state === 'ringing' ? '响铃中' : line.active_call ? '通话中' : '';
     const state = isImsRegistered(line) ? '已注册' : (line.state_label || '未注册');
     const error = line.last_error ? `<p class="text-amber-300 text-xs">${escapeHtml(line.last_error)}</p>` : '';
@@ -1256,7 +1347,8 @@ function renderVowifiLines() {
       : `<button type="button" class="eu-action" data-action="controlVowifiService" ${dataArgs('reregister', line.line_id)} ${inCall || locked ? 'disabled' : ''}>重连</button>`;
     return `<div class="eu-row border-t border-slate-800 pt-3">
       <div class="flex-1"><strong>${escapeHtml(vowifiLineLabel(line))}</strong>
-        <p class="eu-note">${escapeHtml(line.carrier || '')} <span class="${isImsRegistered(line) ? 'text-emerald-300' : 'text-amber-300'}">${escapeHtml(state)}</span> ${call}</p>${error}
+        <p class="eu-note">${escapeHtml(line.carrier || '')} <span class="${isImsRegistered(line) ? 'text-emerald-300' : 'text-amber-300'}">${escapeHtml(state)}</span> ${call}</p>
+        ${network ? `<p class="eu-note">${escapeHtml(network)}</p>` : ''}${error}
       </div>
       <button type="button" class="eu-action" data-action="openCardInbox" ${dataArgs(line.line_id, line.line_id)}>短信</button>
       ${action}
@@ -1759,8 +1851,9 @@ function onVowifiPresetChange() {
   const p = vowifiPresetsCache.find(x => x.id === pid);
   const notesEl = document.getElementById('vowifi-preset-notes');
   if (notesEl) notesEl.textContent = (p && p.notes) ? p.notes : '';
-  if (p && pid !== 'auto' && pid !== 'custom') {
+  if (p && pid !== 'custom') {
     const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v ?? ''; };
+    setVal('vowifi-smsc', '');
     setVal('vowifi-epdg-host', p.epdg_host || '');
     setVal('vowifi-ims-domain', p.ims_domain || '');
     setVal('vowifi-apn', p.apn || 'ims');
@@ -2236,6 +2329,7 @@ async function runVowifiSimCheck() {
   const readyBadge = res.ready_for_vowifi
     ? '<span class="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">就绪</span>'
     : '<span class="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">未就绪</span>';
+  const identity = networkIdentityLabel(res.network_identity);
   const goWriteBtn = res.blank_seed
     ? `<button data-action="switchEsimSubtab" ${dataArgs('install')} class="mt-2 px-3 py-1 rounded-lg bg-purple-600/30 hover:bg-purple-600/40 text-purple-200 border border-purple-500/40 font-sans font-semibold transition">前往「写卡与回执」写入号码 →</button>`
     : '';
@@ -2245,6 +2339,7 @@ async function runVowifiSimCheck() {
       ${readyBadge}
     </div>
     <div class="text-slate-300">ICCID: ${escapeHtml(res.iccid_masked || '--')} · IMSI: ${escapeHtml(res.imsi_masked || '--')} · PLMN: ${escapeHtml((res.mcc && res.mnc) ? `${res.mcc}-${res.mnc}` : '--')}</div>
+    ${identity ? `<div class="text-cyan-300">在用卡实读身份 · ${escapeHtml(identity)}。激活与注册状态需另行核实。</div>` : ''}
     <div class="text-slate-400">USIM AID: ${escapeHtml(res.usim_aid || '--')} · ISIM AID: ${escapeHtml(res.isim_aid || '无 (按 USIM 推导)')}</div>
     ${res.epdg_fqdn ? `<div class="text-cyan-300">推导 ePDG: ${escapeHtml(res.epdg_fqdn)} · IMS 域: ${escapeHtml(res.ims_domain || '--')}</div>` : ''}
     <div class="text-amber-200 font-sans pt-1">${escapeHtml(res.reason || '')}</div>
@@ -2256,6 +2351,9 @@ async function runVowifiProbe() {
   return withBusy(null, async () => {
     const epdgHost = (document.getElementById('vowifi-epdg-host') || {}).value || '';
     const preset = (document.getElementById('vowifi-preset-select') || {}).value || 'vodafone_nl';
+    if (preset === 'lebara_uk' && !epdgHost.trim()) {
+      return showToast('Lebara UK 按卡识别网关。请先核实在用卡，未保存设置或启动探活', false);
+    }
     const dhGroup = parseInt((document.getElementById('vowifi-dh-group') || {}).value || '14', 10) || 14;
     const port = parseInt((document.getElementById('vowifi-epdg-port') || {}).value || '500', 10) || 500;
     const ipFamily = (document.getElementById('vowifi-ip-family') || {}).value || 'ipv4';
@@ -2852,6 +2950,7 @@ window.registerActions({
   getSelectedEsimSlot,
   jumpToEsimTab,
   onEsimSlotChange,
+  onEsimDownloadOptions,
   copyEsimEid,
   ensureJsQrLoaded,
   decodeQrFromFile,

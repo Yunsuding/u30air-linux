@@ -29,7 +29,7 @@ const (
 	voGeminiModel = "gemini-2.5-flash"
 )
 
-// Same operator choices and descriptions as vowifi/presets.py. Overrides
+// The panel's Lebara template maps to the existing engine auto mode. Overrides
 // are resolved by the independent IMS engine, including its MVNO rules.
 const voBasePresets = `[
 {"id":"vodafone_nl","name":"荷兰 Vodafone NL","flag":"🇳🇱","mcc":"204","mnc":"04","mnc_len":2,"epdg_host":"epdg.epc.mnc004.mcc204.pub.3gppnetwork.org","ims_domain":"ims.mnc004.mcc204.3gppnetwork.org","apn":"ims","dh_group":14,"dh_fallbacks":[14,2,19,20],"epdg_port":500,"force_natt":true,"ip_family":"ipv4","ipsec_3gpp":"auto","sip_transport":"udp","dpd_interval":120,"nat_keepalive":25,"reg_expires":3600,"notes":"免实名、支持外币卡；0月租每180天需余额变动（VoWiFi 发短信约 €0.07/条，漫游约 €0.6/条）。若国内直连 UDP 500/4500 超时，请改走支持 UDP 的欧洲节点或 SOCKS5 UDP 代理。"},
@@ -39,6 +39,7 @@ const voBasePresets = `[
 {"id":"ctexcel_uk","name":"英国 CTExcel UK (EE)","flag":"🇬🇧","mcc":"234","mnc":"30","alt_mncs":["33"],"mnc_len":2,"epdg_host":"epdg.epc.mnc033.mcc234.pub.3gppnetwork.org","ims_domain":"ims.mnc030.mcc234.3gppnetwork.org","apn":"ims","dh_group":14,"dh_fallbacks":[14,2,19],"epdg_port":500,"force_natt":true,"ip_family":"ipv4","ipsec_3gpp":"auto","sip_transport":"udp","dpd_interval":120,"nat_keepalive":25,"reg_expires":3600,"notes":"英国 EE 底网；适合已激活且开通保号的 CTExcel UK eSIM。"},
 {"id":"giffgaff_uk","name":"英国 giffgaff / O2 UK","flag":"🇬🇧","mcc":"234","mnc":"10","mnc_len":2,"epdg_host":"epdg.epc.mnc010.mcc234.pub.3gppnetwork.org","ims_domain":"ims.mnc010.mcc234.3gppnetwork.org","apn":"ims","dh_group":14,"dh_fallbacks":[14,2,19],"epdg_port":500,"force_natt":true,"ip_family":"ipv4","ipsec_3gpp":"auto","sip_transport":"tcp","dpd_interval":120,"nat_keepalive":25,"reg_expires":3600,"notes":"英国 O2 底网（实体 Nano SIM 插入 SIM 2 或支持 VoWiFi 的 O2 系号码）。"},
 {"id":"ais_th","name":"泰国 AIS","flag":"🇹🇭","mcc":"520","mnc":"03","mnc_len":2,"epdg_host":"epdg.epc.mnc003.mcc520.pub.3gppnetwork.org","ims_domain":"ims.mnc003.mcc520.3gppnetwork.org","apn":"ims","dh_group":14,"dh_fallbacks":[14,2,19],"epdg_port":500,"force_natt":true,"ip_family":"ipv4","ipsec_3gpp":"auto","sip_transport":"udp","dpd_interval":120,"nat_keepalive":25,"reg_expires":3600,"notes":"泰国 AIS 网络（2025 起强制本人护照实名后方可使用漫游与 VoWiFi）。"},
+{"id":"lebara_uk","name":"英国 Lebara UK（按卡识别）","flag":"🇬🇧","mcc":"234","mnc":"87","mnc_len":2,"epdg_host":"","ims_domain":"","apn":"ims","dh_group":14,"dh_fallbacks":[14,2,19,20],"epdg_port":500,"force_natt":true,"ip_family":"ipv4","ipsec_3gpp":"auto","sip_transport":"udp","dpd_interval":120,"nat_keepalive":25,"reg_expires":3600,"notes":"按当前卡资料自动选择网关。英国 23487 和荷兰 20404 可能对应不同的注册结果。请勿沿用 VOXI 的短信中心。英国境外首次开通未经保证。"},
 {"id":"auto","name":"自动识别 (按副卡 IMSI/PLMN 推导)","flag":"🧭","mcc":"","mnc":"","mnc_len":2,"epdg_host":"","ims_domain":"","apn":"ims","dh_group":14,"dh_fallbacks":[14,2,19,20],"epdg_port":500,"force_natt":true,"ip_family":"ipv4","ipsec_3gpp":"auto","sip_transport":"udp","dpd_interval":120,"nat_keepalive":25,"reg_expires":3600,"notes":"连接前自动读取副卡 IMSI 与 EF_AD，按 3GPP TS 23.003 规范自动生成 ePDG 与 IMS 域名。"},
 {"id":"custom","name":"自定义运营商参数","flag":"⚙️","mcc":"","mnc":"","mnc_len":2,"epdg_host":"","ims_domain":"","apn":"ims","dh_group":14,"dh_fallbacks":[14,2,19,20],"epdg_port":500,"force_natt":true,"ip_family":"ipv4","ipsec_3gpp":"auto","sip_transport":"udp","dpd_interval":120,"nat_keepalive":25,"reg_expires":3600,"notes":"手动指定 ePDG 网关地址、IMS 域名、DH 组与传输参数。"}
 ]`
@@ -134,6 +135,9 @@ func voConfigFrom(raw M) M {
 			cfg[key] = value
 		}
 	}
+	if raw["preset_template"] == voLebara && raw["preset"] == "auto" {
+		cfg["preset_template"] = voLebara
+	}
 	cfg["card_policies"] = obj(cfg["card_policies"])
 	cfg["engine"] = "ims-go"
 	if _, ok := raw["call_mode"]; !ok {
@@ -167,6 +171,7 @@ func voMaskedPolicies(policies M) map[string]string {
 }
 func voPublic(cfg M) M {
 	out := maps.Clone(cfg)
+	voShowTemplate(out)
 	out["multi_profiles"] = voPublicLines(cfg)
 	for _, k := range []string{"socks5_pass", "gemini_api_key"} {
 		out[k+"_set"] = str(out[k]) != ""
@@ -184,6 +189,7 @@ func voPublic(cfg M) M {
 	dest := M{}
 	for masked, k := range voMaskedPolicies(src) {
 		p := maps.Clone(obj(src[k]))
+		voShowTemplate(p)
 		delete(p, "multi_profiles")
 		delete(p, "socks5_pass")
 		delete(p, "gemini_api_key")
@@ -210,6 +216,13 @@ func voPatch(cfg, q M) error {
 			return errors.New("运营商预设不存在")
 		}
 		cfg["preset"] = pID
+		delete(cfg, "preset_template")
+		// Never send an unknown ID to IMS 0.3.0. It would select the first
+		// built-in preset. Resolve the actual SIM identity on each authentication.
+		if pID == voLebara && !truth(p["external"]) {
+			cfg["preset"], cfg["preset_template"] = "auto", voLebara
+			cfg["smsc"] = ""
+		}
 		if pID != "auto" && pID != "custom" {
 			for _, k := range voPresetKeys {
 				if _, set := q[k]; !set && p[k] != nil {
@@ -312,6 +325,9 @@ func voPatch(cfg, q M) error {
 			cfg[k] = commCut(v, n)
 		}
 	}
+	if cfg["preset_template"] == voLebara {
+		cfg["epdg_host"], cfg["ims_domain"] = "", ""
+	}
 	if err := voPatchLines(cfg, q); err != nil {
 		return err
 	}
@@ -342,6 +358,9 @@ func voPolicy(cfg M, id, label string, remove bool) error {
 	p := M{"label": commCut(strings.TrimSpace(label), 40), "updated_at": commNow()}
 	for _, k := range voPolicyKeys {
 		p[k] = cfg[k]
+	}
+	if cfg["preset_template"] == voLebara {
+		p["preset_template"] = voLebara
 	}
 	policies[id] = p
 	return nil
@@ -427,6 +446,7 @@ func voChange(action string, q M) M {
 		if invalid != nil {
 			return invalid
 		}
+		delete(old, "preset_template")
 		maps.Copy(old, cfg)
 		delete(old, "call_mode_migrated")
 		return nil

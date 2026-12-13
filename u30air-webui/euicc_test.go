@@ -59,10 +59,12 @@ func simTestWrite(t *testing.T, p, data string) {
 }
 
 type euScript struct {
-	t        *testing.T
-	steps    []M
-	commands []string
-	closed   int
+	t             *testing.T
+	steps         []M
+	commands      []string
+	closed        int
+	downloadProxy string
+	noReset       bool
 }
 
 func (s *euScript) run(_ int, args ...string) M {
@@ -75,10 +77,14 @@ func (s *euScript) run(_ int, args ...string) M {
 	s.steps = s.steps[1:]
 	return r
 }
-func (s *euScript) close() { s.closed++ }
+func (s *euScript) close()                        { s.closed++ }
+func (s *euScript) setDownloadProxy(proxy string) { s.downloadProxy = proxy }
 func euMock(t *testing.T, steps ...M) *euScript {
 	s := &euScript{t: t, steps: steps}
-	euOpen = func(slot int, p euProgress) (euSession, error) { return s, nil }
+	euOpen = func(slot int, p euProgress, noReset bool) (euSession, error) {
+		s.noReset = noReset
+		return s, nil
+	}
 	return s
 }
 func euChip() M { return M{"ok": 1, "data": M{"eidValue": euTestEID}} }
@@ -326,7 +332,7 @@ func TestEUDownloadConcurrentRetry(t *testing.T) {
 	id := strings.Repeat("c", 32)
 	q := M{"operation_id": id, "slot": 2, "smdp": "test.invalid"}
 	hold := make(chan struct{})
-	euOpen = func(int, euProgress) (euSession, error) {
+	euOpen = func(int, euProgress, bool) (euSession, error) {
 		<-hold
 		return nil, errors.New("fixture unavailable")
 	}

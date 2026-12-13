@@ -22,6 +22,7 @@ import (
 type euProgress func(stage, detail string, count int)
 type euSession interface {
 	run(timeout int, args ...string) map[string]any
+	setDownloadProxy(string)
 	close()
 }
 
@@ -220,13 +221,15 @@ func (o *euLPAOutput) Write(p []byte) (int, error) {
 }
 
 type euNative struct {
-	bridge      *euBridge
-	lpac, slave string
-	prepare     func(*exec.Cmd)
-	release     func()
+	bridge        *euBridge
+	lpac, slave   string
+	downloadProxy string
+	prepare       func(*exec.Cmd)
+	release       func()
 }
 
-func (s *euNative) close() { s.release() }
+func (s *euNative) close()                        { s.release() }
+func (s *euNative) setDownloadProxy(proxy string) { s.downloadProxy = proxy }
 
 func (s *euNative) run(seconds int, args ...string) map[string]any {
 	b := s.bridge
@@ -245,6 +248,10 @@ func (s *euNative) run(seconds int, args ...string) map[string]any {
 		mss = "180"
 	}
 	cmd.Env = append(os.Environ(), "LPAC_APDU=at", "LPAC_APDU_AT_DEVICE="+s.slave, "LPAC_HTTP=curl", "LPAC_CUSTOM_ES10X_MSS="+mss)
+	proxied := s.downloadProxy != "" && (download || len(args) >= 2 && args[0] == "notification" && args[1] == "process")
+	if proxied {
+		cmd.Env = euProxyEnv(cmd.Env, s.downloadProxy)
+	}
 	out := &euLPAOutput{bridge: b}
 	cmd.Stdout = out
 	err := cmd.Run()
@@ -267,6 +274,11 @@ func (s *euNative) run(seconds int, args ...string) map[string]any {
 	}
 	if code == 0 {
 		return map[string]any{"ok": 1, "code": 0, "data": out.result["data"], "apdu_count": int(b.count.Load() - before)}
+	}
+	if proxied {
+		// A libcurl error may echo the proxy URL. A network error also
+		// cannot prove whether the upstream consumed the activation code.
+		return pending("通过代理提交的请求未获确认，请核对号码和回执，勿重复写卡")
 	}
 	reason, _ := out.result["message"].(string)
 	if reason == "" {

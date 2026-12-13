@@ -288,6 +288,10 @@ func euDownload(s euSession, slot int, q, parsed M) M {
 	if notify {
 		pending = euNotifications(s)
 	}
+	only := q["install_only"] == true
+	if only && !euInstallReady(slot) {
+		return failure("仅安装条件已变化，请先核对卡槽和通话状态，未提交激活码")
+	}
 	if id := str(q["operation_id"]); id != "" && !euBeforeSubmit(id, eid, before) {
 		return failure("无法保存写卡前的校验记录，未提交激活码")
 	}
@@ -307,6 +311,14 @@ func euDownload(s euSession, slot int, q, parsed M) M {
 			return euUnknown(uncertain)
 		}
 		return failure(simFirst(response["error"], "下载写入 eSIM 失败"))
+	}
+	if only && fresh.cid != "" {
+		// One profile must have been added disabled; every old profile
+		// including its enabled state must still match the preflight.
+		delete(after, fresh.cid)
+		if fresh.state != "disabled" || !maps.Equal(before, after) {
+			return euUnknown("写入后号码启用状态与预期不符，请核实卡片，勿重复写卡")
+		}
 	}
 	var sync M
 	warning, msg := "", "eSIM 写入成功！卡号: "+simMaskICCID(fresh.cid)

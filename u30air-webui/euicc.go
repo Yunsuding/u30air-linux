@@ -31,11 +31,15 @@ var (
 		return nil, errors.New("本平台不支持 eUICC 写卡锁")
 	}
 	euControlBusy = func(p string) bool { return euExists(p) }
-	euOpen        = func(slot int, progress euProgress) (euSession, error) {
+	euOpen        = func(slot int, progress euProgress, noReset bool) (euSession, error) {
 		if testRoot != "" {
 			return nil, errors.New("测试模式禁用真实 eSIM 通道")
 		}
-		return euPlatformSession(pathFor, slot, simActive, progress)
+		active := simActive
+		if noReset {
+			active = nil // No SFUN recovery on an in-use standby SIM.
+		}
+		return euPlatformSession(pathFor, slot, active, progress)
 	}
 )
 
