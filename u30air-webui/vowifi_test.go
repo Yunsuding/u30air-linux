@@ -62,6 +62,64 @@ func TestVoGoPolicyAndLegacy(t *testing.T) {
 		t.Fatal(r)
 	}
 }
+
+func TestVoCardPolicyEditsLeaveGlobalConfigUntouched(t *testing.T) {
+	simSandbox(t)
+	commandMock = func(_ time.Duration, _ []byte, bin string, _ ...string) (string, error) {
+		if bin == "systemctl" {
+			t.Error("policy edits must not change service state")
+		}
+		return `{"ok":1}`, nil
+	}
+	commFixture(t, voConf, M{
+		"preset": "voxi_uk", "slot": 2, "smsc": "777", "epdg_host": "first.invalid",
+		"route_mode": "socks5", "socks5_host": "proxy.invalid", "socks5_pass": "original",
+		"call_mode": "manual", "multi_enabled": false, "future_feature": true,
+		"card_policies": M{euTestA: M{"preset": "voxi_uk", "smsc": "777"}},
+	})
+	before := string(commJSON(readJSON(voConf)))
+	euCachePut(2, M{"ok": 1, "profiles_ok": true, "profiles": []M{
+		{"iccid": euTestA}, {"iccid": euTestB, "enabled": true, "nickname": "Second"},
+	}})
+	// Like the browser, provide a full form and let the server identify the
+	// current SIM. No field may affect another card or persist globally.
+	form := M{
+		"preset": voLebara, "auto_start_on_switch": true, "route_mode": "direct",
+		"epdg_host": "stale.invalid", "ims_domain": "stale.invalid",
+		"clear_socks5_pass": true, "gemini_api_key": "ignored", "call_mode": "auto_answer",
+		"multi_enabled": true, "busy_call_mode": "record", "save_for_iccid": euTestA,
+	}
+	if r := voChange("policy_save", M{"slot": 2, "config": form, "autostart": false}); !truth(r["ok"]) {
+		t.Fatal(r)
+	}
+	saved := readJSON(voConf)
+	policies := obj(saved["card_policies"])
+	p := obj(policies[euTestB])
+	if p["label"] != "Second" || p["preset"] != "auto" || p["preset_template"] != voLebara ||
+		p["epdg_host"] != "" || p["ims_domain"] != "" || p["smsc"] != "" ||
+		p["auto_start_on_switch"] != true || p["route_mode"] != "direct" {
+		t.Fatal("wrong card policy")
+	}
+	for _, key := range []string{"call_mode", "socks5_pass", "gemini_api_key", "multi_enabled", "busy_call_mode"} {
+		if _, exists := p[key]; exists {
+			t.Fatalf("global field %s persisted in policy", key)
+		}
+	}
+	delete(policies, euTestB)
+	if string(commJSON(saved)) != before {
+		t.Fatal("policy_save overwrote another card or global defaults")
+	}
+	if r := voChange("policy_save", M{"iccid": euTestB, "config": M{"apn": "invalid apn"}}); truth(r["ok"]) {
+		t.Fatal("invalid card settings accepted")
+	}
+	if r := voChange("policy_delete", M{"key": simMaskICCID(euTestB), "config": form, "autostart": true}); !truth(r["ok"]) {
+		t.Fatal(r)
+	}
+	if string(commJSON(readJSON(voConf))) != before {
+		t.Fatal("policy_delete modified unrelated settings")
+	}
+}
+
 func TestVoGoInspectAndArm(t *testing.T) {
 	commSandbox(t)
 	commandMock = func(_ time.Duration, data []byte, name string, args ...string) (string, error) {

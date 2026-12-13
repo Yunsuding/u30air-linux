@@ -206,7 +206,7 @@ func commURL(raw string) bool {
 func commSecret(v string) bool {
 	return v != "" && !strings.Contains(v, "••••") && !strings.HasPrefix(v, "****")
 }
-func voPatch(cfg, q M) error {
+func voPatchFields(cfg, q M) error {
 	if raw, ok := q["engine"]; ok && raw != "ims-go" && raw != "python" {
 		return errors.New("不支持的通信服务")
 	}
@@ -328,6 +328,13 @@ func voPatch(cfg, q M) error {
 	if cfg["preset_template"] == voLebara {
 		cfg["epdg_host"], cfg["ims_domain"] = "", ""
 	}
+	return nil
+}
+
+func voPatch(cfg, q M) error {
+	if err := voPatchFields(cfg, q); err != nil {
+		return err
+	}
 	if err := voPatchLines(cfg, q); err != nil {
 		return err
 	}
@@ -410,7 +417,7 @@ func voChange(action string, q M) M {
 			id = cmp.Or(str(q["key"]), id)
 			msg = "已移除卡片专属策略"
 		} else {
-			msg = "已保存当前卡专属 VoWiFi 策略"
+			msg = "已保存当前卡专属 VoWiFi 策略，全局设置和密码保持不变"
 			if id == "" {
 				if len(arr(voLive()["lines"])) > 0 {
 					return failure("多号码正在调度副卡，请停止服务后再保存当前卡策略")
@@ -439,11 +446,27 @@ func voChange(action string, q M) M {
 	var invalid error
 	if err := commEdit(voConf, func(old M) error {
 		cfg := voConfigFrom(old)
-		invalid = voPatch(cfg, patch)
-		if invalid == nil && action != "config_set" {
+		if action != "config_set" {
+			// The panel sends the whole form. Use it only as a template for
+			// this card; only config_set may change defaults or save_for_iccid.
+			if action == "policy_save" {
+				fields := M{}
+				for _, k := range voPolicyKeys {
+					if v, ok := patch[k]; ok {
+						fields[k] = v
+					}
+				}
+				if invalid = voPatchFields(cfg, fields); invalid != nil {
+					return invalid
+				}
+			}
 			invalid = voPolicy(cfg, id, label, action == "policy_delete")
+			if invalid == nil {
+				old["card_policies"] = cfg["card_policies"]
+			}
+			return invalid
 		}
-		if invalid != nil {
+		if invalid = voPatch(cfg, patch); invalid != nil {
 			return invalid
 		}
 		delete(old, "preset_template")
@@ -457,7 +480,7 @@ func voChange(action string, q M) M {
 		return failure("无法更新通信配置，请备份并检查原文件")
 	}
 	simVoiceVersion++
-	if autostart, ok := q["autostart"].(bool); ok {
+	if autostart, ok := q["autostart"].(bool); action == "config_set" && ok {
 		act := "disable"
 		if autostart {
 			act = "enable"

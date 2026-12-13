@@ -26,12 +26,29 @@ func voNetworkIdentity(r M) {
 	}
 }
 
+// TS 24.302 defines private Notify 9003 as AUTHORIZATION_REJECTED.
+// Some gateways include a child-SA SPI. Preserve the IKE parser's refusal,
+// but distinguish this precise final response from DNS or relay failures.
+func voAuthorizationHint(row M) {
+	raw := strings.ToLower(str(row["last_error"]))
+	if truth(row["registered"]) || !strings.Contains(raw, "opening final ike_auth response:") ||
+		!strings.HasSuffix(raw, "parsing notify: notify payload with spi requires existing child sa notify type, got 9003") {
+		return
+	}
+	if reg, ok := row["registration"].(M); ok {
+		reg["failure_kind"] = "authorization"
+	}
+	row["last_error"] = "运营商网关返回 9003，拒绝 Wi-Fi Calling 授权。请确认号码已开通及运营商的使用条件。"
+}
+
 func voNetworkHints(st M) {
+	voAuthorizationHint(st)
 	delete(st, "network_hint")
 	if lines := arr(st["lines"]); len(lines) > 0 {
 		// The aggregate is copied from a line. Do not attribute that line's
 		// endpoint to all registered numbers.
 		for _, row := range lines {
+			voAuthorizationHint(obj(row))
 			voGatewayHint(obj(row))
 		}
 		return

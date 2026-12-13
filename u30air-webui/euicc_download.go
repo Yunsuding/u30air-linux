@@ -84,18 +84,3 @@ func euSOCKSURL(cfg M) (string, error) {
 	}
 	return u.String(), nil
 }
-
-// Only the two HTTPS operations belonging to this download get the proxy.
-// Remove all case variants, including NO_PROXY=* inherited from a shell.
-func euProxyEnv(env []string, proxy string) []string {
-	out := make([]string, 0, len(env)+3)
-	for _, e := range env {
-		k, _, _ := strings.Cut(e, "=")
-		switch strings.ToLower(k) {
-		case "http_proxy", "https_proxy", "all_proxy", "no_proxy":
-			continue
-		}
-		out = append(out, e)
-	}
-	return append(out, "http_proxy="+proxy, "https_proxy="+proxy, "all_proxy="+proxy)
-}

@@ -1456,6 +1456,7 @@ async function loadVowifiStatus(forceFormSync = false, skipFormFill = false) {
 }
 
 const registrationReasons = new Map([
+  ['authorization','运营商拒绝 Wi-Fi Calling 授权（9003）'],
   ['dns','网关域名解析失败'], ['entitlement','运营商资格检查失败'],
   ['sip','IMS 信令拒绝'], ['sim','SIM 或设备身份读取异常'],
   ['tunnel','运营商隧道异常'], ['network','网络连接失败'],

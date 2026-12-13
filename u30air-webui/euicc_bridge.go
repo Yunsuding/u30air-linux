@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"regexp"
 	"strconv"
@@ -179,17 +178,53 @@ var euStage = map[string]string{
 // the child. Activation codes and raw stderr must never reach the event log.
 type euLPAOutput struct {
 	bridge    *euBridge
+	network   *euStdio
 	tail      []byte
 	oversized bool
 	result    map[string]any
 }
 
+func (o *euLPAOutput) line() {
+	var msg struct {
+		Type    string
+		Payload M
+	}
+	if json.Unmarshal(o.tail, &msg) == nil && msg.Payload != nil && o.result == nil {
+		switch msg.Type {
+		case "lpa":
+			o.result = msg.Payload
+			return
+		case "progress":
+			stage, _ := msg.Payload["message"].(string)
+			if text, ok := euStage[stage]; ok && o.bridge.progress != nil {
+				o.bridge.progress(stage, text, int(o.bridge.count.Load()))
+			}
+			return
+		case "http":
+			if o.network != nil {
+				o.network.respond(msg.Payload)
+				return
+			}
+		}
+	}
+	if o.network != nil {
+		o.network.abort()
+	}
+}
+
 func (o *euLPAOutput) Write(p []byte) (int, error) {
 	n := len(p)
 	for len(p) > 0 {
+		if o.network != nil && o.network.failed {
+			break // Keep draining the child without servicing more requests.
+		}
 		part, rest, done := bytes.Cut(p, []byte{'\n'})
 		if len(part)+len(o.tail) > 1<<20 {
 			o.oversized = true
+			if o.network != nil {
+				o.network.abort()
+				break
+			}
 		}
 		if !o.oversized {
 			o.tail = append(o.tail, part...)
@@ -197,22 +232,8 @@ func (o *euLPAOutput) Write(p []byte) (int, error) {
 		if !done {
 			break
 		}
-		if !o.oversized {
-			var msg struct {
-				Type    string
-				Payload map[string]any
-			}
-			if json.Unmarshal(o.tail, &msg) == nil && msg.Payload != nil {
-				switch msg.Type {
-				case "lpa":
-					o.result = msg.Payload
-				case "progress":
-					stage, _ := msg.Payload["message"].(string)
-					if text, ok := euStage[stage]; ok && o.bridge.progress != nil {
-						o.bridge.progress(stage, text, int(o.bridge.count.Load()))
-					}
-				}
-			}
+		if !o.oversized && len(o.tail) > 0 {
+			o.line()
 		}
 		o.tail = o.tail[:0]
 		o.oversized = false
@@ -225,6 +246,7 @@ type euNative struct {
 	bridge        *euBridge
 	lpac, slave   string
 	downloadProxy string
+	exchange      euExchange
 	prepare       func(*exec.Cmd)
 	release       func()
 }
@@ -249,17 +271,27 @@ func (s *euNative) run(seconds int, args ...string) map[string]any {
 	if download {
 		mss = "180"
 	}
-	cmd.Env = append(os.Environ(), "LPAC_APDU=at", "LPAC_APDU_AT_DEVICE="+s.slave, "LPAC_HTTP=curl", "LPAC_CUSTOM_ES10X_MSS="+mss)
-	proxied := s.downloadProxy != "" && (download || len(args) >= 2 && args[0] == "notification" && args[1] == "process")
-	if proxied {
-		cmd.Env = euProxyEnv(cmd.Env, s.downloadProxy)
-	}
-	out := &euLPAOutput{bridge: b}
-	cmd.Stdout = out
-	err := cmd.Run()
-	out.Write([]byte{'\n'})
 	pending := func(reason string) map[string]any {
 		return map[string]any{"ok": 0, "needs_confirmation": true, "error": reason}
+	}
+	// Do not inherit proxies, debug switches or service credentials. lpac
+	// talks to the modem via the PTY and to our HTTPS client via stdio.
+	cmd.Env = []string{"LPAC_APDU=at", "LPAC_APDU_AT_DEVICE=" + s.slave, "LPAC_HTTP=stdio", "LPAC_CUSTOM_ES10X_MSS=" + mss}
+	out := &euLPAOutput{bridge: b}
+	cmd.Stdout = out
+	if download || len(args) >= 2 && args[0] == "notification" && args[1] == "process" {
+		in, err := cmd.StdinPipe()
+		if err != nil {
+			return pending("无法建立安全回传通道，请核实卡片状态")
+		}
+		defer in.Close()
+		stop := context.AfterFunc(ctx, func() { _ = in.Close() })
+		defer stop()
+		out.network = &euStdio{ctx: ctx, in: in, args: args, proxy: s.downloadProxy, exchange: s.exchange, download: download}
+	}
+	err := cmd.Run()
+	if out.network == nil {
+		out.Write([]byte{'\n'})
 	}
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return pending(fmt.Sprintf("eSIM 操作超时 (%ds)", seconds))
@@ -268,6 +300,9 @@ func (s *euNative) run(seconds int, args ...string) map[string]any {
 	issue := b.issue
 	b.issueMu.Unlock()
 	code, valid := out.result["code"].(float64)
+	if out.network != nil && (err != nil || !valid || code != 0 || len(out.tail) != 0 || !out.network.complete()) {
+		return pending("未能确认安全传输结果，请核对号码和回执，勿重复提交")
+	}
 	if !valid || out.oversized || (code == 0 && err != nil) {
 		if issue == "" {
 			issue = "lpac 未返回有效结果，请核实卡片状态"
@@ -277,20 +312,12 @@ func (s *euNative) run(seconds int, args ...string) map[string]any {
 	if code == 0 {
 		return map[string]any{"ok": 1, "code": 0, "data": out.result["data"], "apdu_count": int(b.count.Load() - before)}
 	}
-	if proxied {
-		// A libcurl error may echo the proxy URL. A network error also
-		// cannot prove whether the upstream consumed the activation code.
-		return pending("通过代理提交的请求未获确认，请核对号码和回执，勿重复写卡")
-	}
 	reason, _ := out.result["message"].(string)
 	if reason == "" {
 		reason = "lpac 操作失败"
 	}
 	if v, ok := out.result["data"].(string); ok && v != "" {
 		reason += ": " + v
-	}
-	if download {
-		reason = "运营商或芯片拒绝下载，请核实激活码和卡片状态"
 	}
 	if issue != "" {
 		reason = issue + " (" + reason + ")"

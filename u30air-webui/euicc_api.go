@@ -636,8 +636,19 @@ func euAPI(method string, q M) M {
 		if simCallsBusy(slot) {
 			return failure("通话期间无法操作卡片")
 		}
-		res := euWith(slot, nil, false, func(s euSession) M {
+		// Only explicit per-request choices may route a pending receipt. A
+		// stale saved node must fail before opening the card, never go direct.
+		var proxy string
+		if verb == "notif_process" {
+			var err error
+			proxy, err = euDownloadOptions(slot, q)
+			if err != nil {
+				return failure(err.Error())
+			}
+		}
+		res := euWith(slot, nil, q["no_reset"] == true, func(s euSession) M {
 			if strings.HasPrefix(verb, "notif_") {
+				s.setDownloadProxy(proxy)
 				return euNotify(s, q, verb == "notif_process")
 			}
 			if _, err := euEID(s, eid); err != nil {

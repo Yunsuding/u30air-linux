@@ -62,3 +62,27 @@ func TestVoGatewayAndIdentityEvidence(t *testing.T) {
 		}
 	}
 }
+
+func TestVoPrivateAuthorizationNotify(t *testing.T) {
+	const raw = "connecting swu session: opening final ike_auth response: opening response: parsing payload chain: invalid syntax: parsing notify: notify payload with spi requires existing child sa notify type, got 9003"
+	row := func(msg string) M { return M{"last_error": msg, "registration": M{"failure_kind": "tunnel"}} }
+	for _, msg := range []string{raw + "0", "timeout 9003", "parsing notify: notify payload with spi requires existing child sa notify type, got 9003"} {
+		st := row(msg)
+		voNetworkHints(st)
+		if st["last_error"] != msg {
+			t.Fatal("unrelated failure misclassified")
+		}
+	}
+	a, b := row(raw), row(raw)
+	b["registered"] = true
+	st := M{"lines": []any{a, b}}
+	voNetworkHints(st)
+	if obj(a["registration"])["failure_kind"] != "authorization" || a["last_error"] == raw || b["last_error"] != raw || st["last_error"] != nil {
+		t.Fatal("line-specific rejection missing or attributed to another line")
+	}
+	single := row(raw)
+	voNetworkHints(single)
+	if single["last_error"] != a["last_error"] {
+		t.Fatal("single line missing")
+	}
+}

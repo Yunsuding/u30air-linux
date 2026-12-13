@@ -1,10 +1,10 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"os"
-	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -146,56 +146,37 @@ func TestEUQuietRecoveryIncludesDownload(t *testing.T) {
 	}
 }
 
-// Use the test executable as a stand-in for lpac. No subprocess sends traffic.
 func TestEUProxyChildScope(t *testing.T) {
 	const proxy = "socks5h://demo:fixture@proxy.invalid:1080"
-	if os.Getenv("LPAC_APDU_AT_DEVICE") == "fake-euicc-child" {
-		v := os.Getenv("https_proxy")
-		if v == proxy && (os.Getenv("ALL_PROXY") != "" || os.Getenv("no_proxy") != "" || os.Getenv("NO_PROXY") != "" || os.Getenv("all_proxy") != v) {
-			os.Exit(2)
-		}
-		if os.Getenv("EU_TEST_PROXY_FAILURE") == "1" {
-			fmt.Printf("{\"type\":\"lpa\",\"payload\":{\"code\":-1,\"message\":%q,\"data\":%q}}\n", v, v)
-			os.Exit(1)
-		}
-		fmt.Printf("{\"type\":\"lpa\",\"payload\":{\"code\":0,\"data\":{\"proxied\":%t}}}\n", v == proxy)
-		os.Exit(0)
+	for _, k := range []string{"https_proxy", "No_Proxy", "ALL_PROXY", "LPAC_HTTP", "LIBEUICC_DEBUG_HTTP", "LPAC_APDU_AT_DEBUG"} {
+		t.Setenv(k, "fixture")
 	}
-	t.Setenv("https_proxy", "other")
-	t.Setenv("ALL_PROXY", "other")
-	t.Setenv("NO_PROXY", "*")
-	t.Setenv("no_proxy", "*")
-	child := &euNative{lpac: os.Args[0], slave: "fake-euicc-child", bridge: &euBridge{}, prepare: func(cmd *exec.Cmd) {
-		if strings.Contains(strings.Join(cmd.Args, " "), "fixture") {
-			t.Fatal("credential in command arguments")
-		}
-		cmd.Args = []string{os.Args[0], "-test.run=^TestEUProxyChildScope$"}
-	}}
-	child.setDownloadProxy(proxy)
-	commands := [][]string{{"profile", "download"}, {"notification", "process", "-r", "5"}, {"chip", "info"}, {"profile", "list"}, {"notification", "list"}, {"profile", "enable"}}
-	for i, args := range commands {
-		r := child.run(12, args...)
-		if !truth(r["ok"]) || obj(r["data"])["proxied"] != (i < 2) {
-			t.Fatal("unexpected proxy environment", i)
+	for _, test := range []struct {
+		mode  string
+		args  []string
+		calls int
+		proxy string
+	}{
+		{"download", []string{"profile", "download", "-s", "server.invalid"}, 3, proxy},
+		{"receipt", []string{"notification", "process", "-r", "5"}, 1, proxy},
+		{"local", []string{"profile", "list"}, 0, proxy},
+		{"receipt", []string{"notification", "process", "3"}, 1, ""},
+	} {
+		calls := 0
+		child := euStdioChild(t, test.mode, func(ctx context.Context, got string, args []string, payload M) (M, error) {
+			calls++
+			if got != test.proxy || !slices.Equal(args, test.args) || len(arr(payload["headers"])) != 1 || ctx.Err() != nil {
+				t.Error("wrong proxy, args or request")
+			}
+			return M{"rcode": 200, "rx": "7b7d"}, nil
+		})
+		child.setDownloadProxy(test.proxy)
+		if r := child.run(10, test.args...); !truth(r["ok"]) || calls != test.calls {
+			t.Fatal("unexpected child exchange", test.mode, calls)
 		}
 	}
-	if os.Getenv("https_proxy") != "other" || os.Getenv("NO_PROXY") != "*" {
+	if os.Getenv("https_proxy") != "fixture" || os.Getenv("LPAC_HTTP") != "fixture" {
 		t.Fatal("global environment altered")
-	}
-	child.setDownloadProxy("")
-	if r := child.run(12, commands[0]...); obj(r["data"])["proxied"] != false {
-		t.Fatal("default mode proxy leaked")
-	}
-	if !slices.Equal(euProxyEnv([]string{"No_Proxy=*", "HTTP_PROXY=other", "All_Proxy=other", "PATH=test"}, proxy), []string{"PATH=test", "http_proxy=" + proxy, "https_proxy=" + proxy, "all_proxy=" + proxy}) {
-		t.Fatal("case-variant proxy variables leaked")
-	}
-	t.Setenv("EU_TEST_PROXY_FAILURE", "1")
-	child.setDownloadProxy(proxy)
-	for _, args := range commands[:2] {
-		r := child.run(12, args...)
-		if r["needs_confirmation"] != true || strings.Contains(string(commJSON(r)), "fixture") {
-			t.Fatal("proxy failure must not expose the URL or permit another submission")
-		}
 	}
 }
 
@@ -224,5 +205,19 @@ func TestEUDownloadSessionFrames(t *testing.T) {
 				t.Fatal("lost frame total or replayed work on recovery")
 			}
 		})
+	}
+}
+
+func TestEUSavedProxyForPendingReceipt(t *testing.T) {
+	simSandbox(t)
+	commFixture(t, voConf, M{"socks5_host": "relay.invalid", "socks5_port": 1080})
+	s := euMock(t, euChip(), euRows(M{"seqNumber": 7, "profileManagementOperation": "enable", "iccid": euTestB}), M{"ok": 1}, euChip(), euRows())
+	q := M{"slot": 2, "eid": euTestEID, "seq": 7, "download_proxy": "vpn:missing", "no_reset": true}
+	if r := euAPI("euicc.notif_process", q); truth(r["ok"]) || len(s.commands) > 0 || s.closed != 0 {
+		t.Fatal("opened card for a stale relay")
+	}
+	q["download_proxy"] = "vowifi"
+	if r := euAPI("euicc.notif_process", q); !truth(r["ok"]) || !s.noReset || s.downloadProxy != "socks5h://relay.invalid:1080" || len(s.commands) != 5 || s.commands[2] != "notification process -r 7" {
+		t.Fatalf("unexpected receipt path: %v %v", s.commands, r["ok"])
 	}
 }
