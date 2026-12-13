@@ -107,7 +107,7 @@ func simOverview(refresh bool) M {
 		var usage M
 		pin, fun := simFirst(rec["cpin"], "UNPROBED"), num(rec["cfun"], 0)
 		if isActive {
-			usage = simActiveSummary(false)
+			usage = simSlotSummary(slot, simLiveTraffic(false))
 			pin = simFirst(rec["cpin"], "READY")
 			fun = 1
 		} else {
@@ -197,7 +197,7 @@ func (q *simQuota) check(now time.Time) {
 	profile := obj(cards[cid])
 	store := simTrafficStore()
 	if profile["over_limit_action"] != "switch_sim" && readText(filepath.Join(store, "active-iccid")) == cid &&
-		!euExists(pathFor(filepath.Join(store, "swap-pending"))) && simConf(filepath.Join(store, "conf"))["DEVICE"] == simInterface(slot) {
+		!euExists(pathFor(filepath.Join(store, "swap-pending"))) && simTrafficConf(filepath.Join(store, "conf"))["DEVICE"] == simInterface(slot) {
 		return
 	}
 	// A stale slot-cache entry must not trigger a ledger swap or a paid failover.
@@ -211,6 +211,9 @@ func (q *simQuota) check(now time.Time) {
 		return
 	}
 	usage := simActiveSummary(true)
+	if usage["device"] != simInterface(slot) || simActiveCard(slot) != cid {
+		return
+	}
 	period := simQuotaPeriod(usage, profile, now)
 	if period == "" || period == "year:unknown" || period == "pending" {
 		return

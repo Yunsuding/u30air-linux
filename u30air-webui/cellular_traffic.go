@@ -39,6 +39,27 @@ func simConf(path string) map[string]string {
 	}
 	return c
 }
+
+// mu300-traffic takes the last exact KEY= line and validates its raw value.
+// APN configuration accepts shell quoting, but quota fields do not.
+func simTrafficConf(path string) map[string]string {
+	raw, err := os.ReadFile(pathFor(path))
+	if err != nil {
+		return nil
+	}
+	return simTrafficValues(raw)
+}
+
+func simTrafficValues(raw []byte) map[string]string {
+	c := map[string]string{}
+	for row := range strings.SplitSeq(string(raw), "\n") {
+		if k, v, ok := strings.Cut(row, "="); ok && k != "" && strings.TrimSpace(k) == k && !strings.HasPrefix(k, "#") {
+			c[k] = v
+		}
+	}
+	return c
+}
+
 func simCycleStart(now time.Time, reset int) string {
 	y, m, d := now.Date()
 	day := func(month time.Month) int {
@@ -194,7 +215,7 @@ func simArchiveSummary(cid string, now time.Time) M {
 		return M{"active": false, "trusted": false, "warning": "未确认卡片身份", "today_bytes": 0, "cycle_bytes": 0, "cap_bytes": 0, "daily_cap_bytes": 0, "pct": 0, "used_pct": 0, "warn_pct": 90, "reset_day": 1, "plan": ""}
 	}
 	dir := filepath.Join(simTrafficStore(), "by-iccid", cid)
-	conf := simConf(filepath.Join(dir, "conf"))
+	conf := simTrafficConf(filepath.Join(dir, "conf"))
 	reset := min(31, max(1, num(conf["RESET_DAY"], 1)))
 	warn := num(conf["WARN"], 90)
 	if warn == 0 {
@@ -261,7 +282,14 @@ func simLiveTraffic(force bool) M {
 
 func simActiveSummary(force bool) M {
 	raw := simLiveTraffic(force)
+	return simSlotSummary(simActive(), raw)
+}
+
+func simSlotSummary(slot int, raw M) M {
 	row := obj(raw["traffic"])
+	if slot < 1 || slot > 2 || row["device"] != simInterface(slot) {
+		return M{"active": true, "trusted": false, "warning": "实时流量网卡与当前卡槽不符", "device": str(row["device"])}
+	}
 	cycle, day, today := obj(row["cycle"]), obj(row["daily"]), obj(row["today"])
 	year, cap := obj(row["yearly"]), obj(row["cap"])
 	c := num(cycle["used"], num(cycle["counted"], num(cycle["total"], num(cycle["rx"], 0)+num(cycle["tx"], 0))))

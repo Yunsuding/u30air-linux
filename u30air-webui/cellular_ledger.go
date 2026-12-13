@@ -170,11 +170,14 @@ func simSwapLedger(cid string, slot int) error {
 	}
 	conf, ledger := filepath.Join(dir, "conf"), filepath.Join(dir, "ledger")
 	if prev == "" || prev == cid {
-		if simConf(conf)["DEVICE"] != device {
+		if simTrafficConf(conf)["DEVICE"] != device {
 			if _, err = runCmd(16*time.Second, simTrafficBin, "set", "device", device); err != nil {
 				return err
 			}
 			simClearTraffic()
+			if simTrafficConf(conf)["DEVICE"] != device {
+				return errors.New("流量网卡回读与当前卡槽不符")
+			}
 		}
 		if prev == "" {
 			for _, name := range []string{"conf", "ledger"} {
@@ -311,7 +314,7 @@ func simApplyChanges(cid string, slotHint int, profile M, changes map[string]str
 		return failAll("活动卡或账本发生变化")
 	}
 	livePath := filepath.Join(dir, "conf")
-	live := simConf(livePath)
+	live := simTrafficConf(livePath)
 	for _, field := range simFields {
 		key := field[0]
 		v, ok := changes[key]
@@ -340,11 +343,15 @@ func simApplyChanges(cid string, slotHint int, profile M, changes map[string]str
 		}
 	}
 	data, err := os.ReadFile(pathFor(livePath))
-	if err != nil || !still() || writeAtomic(archive, data, 0644) != nil {
+	confirmed := simTrafficValues(data)
+	if err != nil || !still() || confirmed["DEVICE"] != simInterface(slot) {
+		failed["archive"] = "无法确认活动卡或流量网卡"
+		return failAll("无法确认活动卡或流量网卡")
+	}
+	if writeAtomic(archive, data, 0644) != nil {
 		failed["archive"] = "无法确认活动卡或归档失败"
 	}
 	if requireActive {
-		confirmed := simConf(livePath)
 		for k, want := range changes {
 			if key := strings.ToLower(k); confirmed[k] != want && failed[key] == nil {
 				failed[key] = "回读与设定值不一致"
