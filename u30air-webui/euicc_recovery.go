@@ -18,6 +18,7 @@ type euJournal struct {
 	Slot, Started, Finished int
 	Phase, Chip, Profiles   string
 	Count                   int
+	APDUs                   int `json:",omitempty"`
 	Warning                 bool
 	Previous                []string
 }
@@ -87,6 +88,7 @@ func euFinishJournal(id string, job M) bool {
 	if err != nil || j.ID != id {
 		return false
 	}
+	j.APDUs = num(job["apdu_count"], 0)
 	j.Phase, j.Finished, j.Warning = str(job["phase"]), num(job["finished_at"], 0), str(job["warning"]) != ""
 	return euSaveJournal(j) == nil
 }
@@ -104,6 +106,9 @@ func euRecoverDownload() {
 func euRestoreLocked(j euJournal) {
 	job := M{"running": false, "recovered": true, "slot": j.Slot, "operation_id": j.ID,
 		"phase": j.Phase, "started_at": j.Started, "finished_at": j.Finished, "logs": []string{}}
+	if j.APDUs > 0 {
+		job["apdu_count"] = j.APDUs
+	}
 	switch j.Phase {
 	case "done":
 		job["ok"], job["msg"] = 1, "上次写卡已完成，请查看当前号码及回执"

@@ -63,6 +63,7 @@ type euScript struct {
 	steps         []M
 	commands      []string
 	closed        int
+	frames        int
 	downloadProxy string
 	noReset       bool
 }
@@ -78,6 +79,7 @@ func (s *euScript) run(_ int, args ...string) M {
 	return r
 }
 func (s *euScript) close()                        { s.closed++ }
+func (s *euScript) apduCount() int                { return s.frames }
 func (s *euScript) setDownloadProxy(proxy string) { s.downloadProxy = proxy }
 func euMock(t *testing.T, steps ...M) *euScript {
 	s := &euScript{t: t, steps: steps}

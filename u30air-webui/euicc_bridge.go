@@ -23,6 +23,7 @@ type euProgress func(stage, detail string, count int)
 type euSession interface {
 	run(timeout int, args ...string) map[string]any
 	setDownloadProxy(string)
+	apduCount() int
 	close()
 }
 
@@ -229,6 +230,7 @@ type euNative struct {
 }
 
 func (s *euNative) close()                        { s.release() }
+func (s *euNative) apduCount() int                { return int(s.bridge.count.Load()) }
 func (s *euNative) setDownloadProxy(proxy string) { s.downloadProxy = proxy }
 
 func (s *euNative) run(seconds int, args ...string) map[string]any {

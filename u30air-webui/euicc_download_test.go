@@ -198,3 +198,31 @@ func TestEUProxyChildScope(t *testing.T) {
 		}
 	}
 }
+
+func TestEUDownloadSessionFrames(t *testing.T) {
+	for _, ok := range []bool{true, false} {
+		t.Run(fmt.Sprint(ok), func(t *testing.T) {
+			simSandbox(t)
+			after := euRows(euActiveRow(), euIdleRow())
+			if !ok {
+				after = euRows(euActiveRow())
+			}
+			s := euMock(t, euChip(), euRows(euActiveRow()), M{"ok": ok, "apdu_count": 191}, euChip(), after)
+			s.frames = 238
+			open := euOpen
+			euOpen = func(slot int, progress euProgress, noReset bool) (euSession, error) {
+				progress("apdu", "progress", 235)
+				return open(slot, progress, noReset)
+			}
+			r := euStartDownload(2, M{"smdp": "server.invalid", "auto_notify": false, "auto_enable": false}, false)
+			if truth(r["ok"]) != ok || r["apdu_count"] != 238 || euJobStatus()["apdu_count"] != 238 || len(s.commands) != 5 {
+				t.Fatal("the last count must include the final profile read")
+			}
+			euState.job = M{}
+			euRecoverDownload()
+			if euJobStatus()["apdu_count"] != 238 || len(s.commands) != 5 {
+				t.Fatal("lost frame total or replayed work on recovery")
+			}
+		})
+	}
+}

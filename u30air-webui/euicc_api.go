@@ -467,7 +467,11 @@ func euStartDownload(slot int, q M, async bool) M {
 		} else {
 			res = euWith(slot, progress, installOnly, func(s euSession) M {
 				s.setDownloadProxy(proxy)
-				return euDownload(s, slot, q, parsed)
+				result := euDownload(s, slot, q, parsed)
+				// Progress counts the whole session, including preflight,
+				// verification and receipts. lpac reports one command only.
+				result["apdu_count"] = s.apduCount()
+				return result
 			})
 		}
 		euCachePut(slot, nil)
