@@ -46,7 +46,7 @@ func commDrainVoice() {
 	scan := bufio.NewScanner(file)
 	scan.Buffer(make([]byte, 4096), 1<<20)
 	cfg, live := voConfig(), voLive()
-	labels, phones := simCardLabels(), simCardPhones()
+	labels, phones := simContacts(live, false)
 	keep := false
 	start, line := num(readText(cursor), 0), 0
 	for scan.Scan() {
@@ -66,7 +66,7 @@ func commDrainVoice() {
 		if category == "call" && !truth(cfg["push_calls"]) || category == "sms" && !truth(cfg["push_sms"]) {
 			continue
 		}
-		exists, e := pushVoiceExists(meta)
+		exists, at, e := pushVoiceSource(meta)
 		if e != nil {
 			keep = true
 			break
@@ -78,7 +78,7 @@ func commDrainVoice() {
 		slot := num(meta["slot"], 2)
 		id := str(meta["iccid_masked"])
 		durable := category == "sms" && str(meta["voice_msg_id"]) != ""
-		if !durable && id == "" && slot == num(live["slot"], 2) {
+		if !durable && id == "" && simRegistered(live) && slot == num(live["slot"], 2) {
 			id = str(live["iccid_masked"])
 		}
 		meta["source"] = "vowifi"
@@ -87,7 +87,7 @@ func commDrainVoice() {
 		meta["card_label"] = cmp.Or(str(meta["card_label"]), labels[id], labels[fmt.Sprintf("slot:%d", slot)])
 		var issue string
 		if durable {
-			if err := smsTrackIMS(meta); err != nil {
+			if err := smsTrackIMS(meta, at); err != nil {
 				issue = pushQueueError(err)
 			}
 		} else if r := commPush(title, body, category, str(meta["otp_code"]), meta, true); truth(r["queue_error"]) {
@@ -139,8 +139,12 @@ func smsIMSJob(meta M) pushJob {
 		Category: "sms", Meta: meta, smsKey: smsIMSKey(meta)}
 }
 
-func smsTrackIMS(meta M) error {
+func smsTrackIMS(meta M, at int64) error {
 	job := smsIMSJob(meta)
+	job.smsObservedMS = at
+	if at > 0 {
+		meta["created_at"] = at / 1000
+	}
 	event := commDigest(str(meta["voice_msg_id"]))[:24]
 	targets, _ := pushPlan(commConfig(), job)
 	created := min(num(meta["created_at"], 0), int(time.Now().Unix()))
@@ -171,22 +175,29 @@ func smsTrackIMS(meta M) error {
 	return nil
 }
 
-// On boot the RAM spool may have disappeared between the IMS inbox write
-// and admission to the panel outbox. Only new-format inbound rows qualify.
-// If either configuration changed meanwhile, the original recipients are
-// unknown. Never forward such a backlog using the new settings.
-func smsRecoverSpool() {
-	var cutoff int64
+// Check after selecting the configuration, before binding any recipients.
+// The RAM spool can survive a panel restart or remain blocked by a full queue.
+// Never turn a delayed event into a new notification after a settings change.
+func smsIMSCurrent(at int64, otp bool) bool {
+	now := time.Now().UnixMilli()
+	if at <= 0 || at > now || now-at >= 86400000 || otp && now-at >= 300000 {
+		return false
+	}
 	for _, name := range []string{commConf, voConf} {
 		info, err := os.Stat(pathFor(name))
 		if name == voConf && os.IsNotExist(err) {
 			continue
 		}
-		if err != nil {
-			return
+		if err != nil || at <= info.ModTime().UnixMilli() {
+			return false
 		}
-		cutoff = max(cutoff, info.ModTime().UnixMilli())
 	}
+	return true
+}
+
+// On boot the RAM spool may have disappeared between the IMS inbox write
+// and admission to the panel outbox. Only new-format inbound rows qualify.
+func smsRecoverSpool() {
 	if !truth(commConfig()["enabled"]) {
 		return
 	}
@@ -195,12 +206,11 @@ func smsRecoverSpool() {
 	if err != nil {
 		return
 	}
-	now := time.Now().UnixMilli()
-	labels, phones := simCardLabels(), simCardPhones()
+	labels, phones := simContacts(voLive(), false)
 	for i := len(rows) - 1; i >= 0; i-- {
 		row := rows[i]
 		at := int64(num(row["push_at_ms"], 0))
-		if at <= cutoff || at > now || now-at >= 86400000 || str(row["otp_code"]) != "" && now-at >= 300000 || slices.Contains(seen, commDigest(str(row["id"]))[:24]) {
+		if at <= 0 || slices.Contains(seen, commDigest(str(row["id"]))[:24]) {
 			continue
 		}
 		meta := smsIMSMeta(row)
@@ -208,10 +218,9 @@ func smsRecoverSpool() {
 			continue
 		}
 		id := str(meta["iccid_masked"])
-		meta["created_at"] = at / 1000
 		meta["card_phone"] = voPhone(phones, id)
 		meta["card_label"] = cmp.Or(labels[id], labels["slot:"+str(meta["slot"])])
-		if err := smsTrackIMS(meta); err != nil {
+		if err := smsTrackIMS(meta, at); err != nil {
 			commEvent("sms", pushQueueError(err), "未能恢复尚未入队的 VoWiFi 通知", false)
 			return
 		}
@@ -233,7 +242,7 @@ func smsRestoreIMS() {
 		return // Temporary store error. Never infer deletion from a read failure.
 	}
 	now := int(time.Now().Unix())
-	labels, phones := simCardLabels(), simCardPhones()
+	labels, phones := simContacts(voLive(), false)
 	var jobs []pushJob
 	for i := len(rows) - 1; i >= 0; i-- {
 		meta := smsIMSMeta(rows[i])

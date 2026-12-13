@@ -188,15 +188,16 @@ var commHTTP = func(ctx context.Context, endpoint string, body []byte, headers m
 }
 
 type pushJob struct {
-	Title      string `json:"title"`
-	Body       string `json:"body"`
-	Category   string `json:"category"`
-	OTP        string `json:"otp_code"`
-	Meta       M      `json:"meta"`
-	Channel    string `json:"channel"`
-	Target     string `json:"target"`
-	smsKey     string // Internal event fingerprint shared by all durable SMS sources.
-	smsCreated int    // First observation time, including after a reboot.
+	Title         string `json:"title"`
+	Body          string `json:"body"`
+	Category      string `json:"category"`
+	OTP           string `json:"otp_code"`
+	Meta          M      `json:"meta"`
+	Channel       string `json:"channel"`
+	Target        string `json:"target"`
+	smsKey        string // Internal event fingerprint shared by all durable SMS sources.
+	smsCreated    int    // First observation time, including after a reboot.
+	smsObservedMS int64  // Original IMS inbox clock for first admission only.
 }
 
 type pushRecipient struct{ channel, id, address string }
@@ -461,6 +462,16 @@ func pushPlan(cfg M, j pushJob) ([]pushRecipient, M) {
 		flag := map[string]string{"sms": "push_sms", "call": "push_calls", "flash_sms": "push_sms"}[j.Category]
 		if !truth(cfg["enabled"]) || flag != "" && (!truth(cfg[flag]) || j.Meta["source"] == "vowifi" && !truth(voConfig()[flag])) {
 			return nil, M{"ok": 0, "skipped": true, "error": "通知已停用"}
+		}
+		if j.Target == "" && j.Category == "sms" && j.Meta["source"] == "vowifi" {
+			at := j.smsObservedMS
+			if at == 0 {
+				// Legacy or unpersisted events only have a whole-second clock.
+				at = int64(num(j.Meta["created_at"], 0)) * 1000
+			}
+			if !smsIMSCurrent(at, j.OTP != "") {
+				return nil, M{"ok": 0, "skipped": true, "error": "短信已过期或无法确认原通知设置"}
+			}
 		}
 		hay := strings.ToLower(j.Title + "\n" + j.Body)
 		for _, kw := range strings.FieldsFunc(str(cfg["keyword_blocklist"]), func(r rune) bool { return strings.ContainsRune("\r\n,，", r) }) {

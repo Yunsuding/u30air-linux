@@ -116,6 +116,7 @@ type DaemonManager struct {
 	innerIP6     string
 	pcscfIP      string
 	msisdn       string
+	sessionID    uint64
 	registered   bool
 	registration registrationStats
 	activeCall   *CallSnapshot
@@ -211,7 +212,7 @@ func (m *DaemonManager) statusSnapshot() StatusPayload {
 func (m *DaemonManager) writeStatus() {
 	m.statusMu.Lock()
 	defer m.statusMu.Unlock()
-	_ = atomicWriteJSON(m.opts.StatusPath, m.statusSnapshot(), 0o600)
+	_ = atomicWriteJSON(m.opts.StatusPath, m.statusSnapshot(), 0o600, nil)
 }
 
 var (
@@ -304,7 +305,7 @@ func (m *DaemonManager) Run(ctx context.Context) error {
 		if _, err := os.Stat("/run/mu300/sim-switching"); err == nil || activeSimSlotNum() == m.cfg.Slot {
 			m.mu.Lock()
 			m.state = "suspended_sim_active"
-			m.registered = false
+			m.setRegisteredLocked(false)
 			m.lastError = fmt.Sprintf("SIM %d 当前正处于主流量上网状态或切卡中，已让出通道", m.cfg.Slot)
 			m.mu.Unlock()
 			m.writeStatus()
@@ -327,14 +328,13 @@ func (m *DaemonManager) Run(ctx context.Context) error {
 		}
 		m.mu.Lock()
 		m.state = "backoff_wait"
-		m.registered = false
+		m.setRegisteredLocked(false)
 		m.lastError = sessErr.Error()
 		m.registration.failure(sessErr)
 		m.epdgIP = ""
 		m.innerIP4 = ""
 		m.innerIP6 = ""
 		m.pcscfIP = ""
-		m.msisdn = ""
 		m.mu.Unlock()
 		m.logEvent("error", fmt.Sprintf("ims-go 会话异常: %v", sessErr))
 
@@ -363,7 +363,7 @@ func (m *DaemonManager) setStopped() {
 	m.hangupActiveCall(context.Background())
 	m.mu.Lock()
 	m.state = "stopped"
-	m.registered = false
+	m.setRegisteredLocked(false)
 	m.epdgIP = ""
 	m.innerIP4 = ""
 	m.innerIP6 = ""
@@ -460,6 +460,7 @@ func (m *DaemonManager) runSingleSession(ctx context.Context) error {
 	}
 	m.mu.Lock()
 	m.client = client
+	sessionID := m.sessionID
 	m.state = "ike_connecting"
 	m.lastError = ""
 	m.mu.Unlock()
@@ -471,7 +472,7 @@ func (m *DaemonManager) runSingleSession(ctx context.Context) error {
 		if m.client == client {
 			m.client = nil
 		}
-		m.registered = false
+		m.setRegisteredLocked(false)
 		m.mu.Unlock()
 		_ = client.Close()
 	}()
@@ -500,7 +501,7 @@ func (m *DaemonManager) runSingleSession(ctx context.Context) error {
 	cancelConn()
 	if connErr != nil {
 		if setupErr, ok := errors.AsType[*wfcsetup.Error](connErr); ok {
-			m.recordEntitlementResult(setupErr.Result, connErr.Error())
+			m.recordEntitlementResult(setupErr.Result, connErr.Error(), sessionID)
 		}
 		cancelSess()
 		wg.Wait()
@@ -627,7 +628,6 @@ func (m *DaemonManager) syncProgress(client *ims.Client) {
 func (m *DaemonManager) syncTunnelAndReg(client *ims.Client) {
 	tun := client.Tunnel()
 	reg := client.Registration()
-	msisdn := extractMSISDNFromReg(reg)
 
 	m.mu.Lock()
 	if tun.InnerIPv4 != nil {
@@ -642,28 +642,29 @@ func (m *DaemonManager) syncTunnelAndReg(client *ims.Client) {
 	if m.epdgIP == "" && m.epdgHost != "" {
 		m.epdgIP = m.epdgHost
 	}
-	if reg.Registered {
-		m.setRegisteredLocked(true)
-		m.state = "registered"
-	}
-	if msisdn != "" {
-		m.msisdn = msisdn
-	}
+	m.applyRegistrationLocked(reg)
 	m.mu.Unlock()
 	m.writeStatus()
 }
 
+func (m *DaemonManager) applyRegistrationLocked(reg ims.RegistrationInfo) {
+	// An empty snapshot can precede the active registrar. Client state events
+	// signal a loss of service. A completed refresh replaces the old identity.
+	if !reg.Registered {
+		return
+	}
+	m.setRegisteredLocked(true)
+	m.state = "registered"
+	m.msisdn = extractMSISDNFromReg(reg)
+}
+
 func extractMSISDNFromReg(reg ims.RegistrationInfo) string {
-	if s := strings.TrimSpace(reg.MSISDN); s != "" {
-		return s
+	// ims-go validates global numbers and rejects local contexts, extensions
+	// and ambiguous identities. Never pick the first numeric SIP user.
+	if !reg.Registered || reg.MSISDNAmbiguous {
+		return ""
 	}
-	reNum := regexp.MustCompile(`^(?:tel|sips?):(\+?[0-9]{4,20})(?:[@;>]|$)`)
-	for _, uri := range reg.AssociatedURIs {
-		if match := reNum.FindStringSubmatch(strings.TrimSpace(uri)); len(match) >= 2 {
-			return match[1]
-		}
-	}
-	return ""
+	return strings.TrimSpace(reg.MSISDN)
 }
 
 func (m *DaemonManager) handleInboundSMS(s ims.SMS) {
@@ -730,7 +731,7 @@ func (m *DaemonManager) handleInboundSMS(s ims.SMS) {
 	}
 }
 
-func (m *DaemonManager) recordEntitlementResult(res wfcsetup.Result, detail string) {
+func (m *DaemonManager) recordEntitlementResult(res wfcsetup.Result, detail string, sessionID uint64) bool {
 	snap := EntitlementSnapshot{
 		Scheme:    string(res.Scheme),
 		Carrier:   res.Carrier,
@@ -748,12 +749,15 @@ func (m *DaemonManager) recordEntitlementResult(res wfcsetup.Result, detail stri
 		}
 	}
 	m.mu.Lock()
-	m.entitlement = &snap
-	if res.MSISDN != "" && m.msisdn == "" {
-		m.msisdn = res.MSISDN
+	if sessionID != m.sessionID {
+		m.mu.Unlock()
+		return false
 	}
+	// Entitlement data is separate from the active REGISTER identity.
+	m.entitlement = &snap
 	m.mu.Unlock()
 	m.writeStatus()
+	return true
 }
 
 // Control handlers
@@ -1016,7 +1020,7 @@ func (m *DaemonManager) handleEntitlement() map[string]any {
 	defer cancel()
 
 	m.mu.Lock()
-	slot := m.cfg.Slot
+	slot, sessionID := m.cfg.Slot, m.sessionID
 	m.mu.Unlock()
 	reader := newATFIFOReader(slot)
 	logger := imsLogger()
@@ -1056,7 +1060,9 @@ func (m *DaemonManager) handleEntitlement() map[string]any {
 	if err != nil {
 		detail = err.Error()
 	}
-	m.recordEntitlementResult(res, detail)
+	if !m.recordEntitlementResult(res, detail, sessionID) {
+		return map[string]any{"ok": 0, "error": "通信会话已切换，已忽略本次资格检查结果"}
+	}
 
 	out := map[string]any{
 		"ok":       1,

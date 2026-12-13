@@ -16,6 +16,9 @@ service does not invoke a Python launcher or download code at runtime.
   supply mobile data. Saving several SIM policies or eSIM profiles does not
   create simultaneous IMS registrations. Multiple enabled profiles and
   independent authentication channels have not been verified on this device.
+- The live number comes from the current IMS registration. It stays blank if
+  the network provides no unique global number. A TS.43 entitlement result or
+  saved card label alone cannot verify the number for a self-test.
 - The diagnostics download contains only service state, registration counts,
   timestamps and a failure category. The counters reset on service restart.
   Browser audio shows negotiated codec, packet counts, arrival jitter and gaps

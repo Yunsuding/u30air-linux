@@ -5,8 +5,6 @@ import (
 	"errors"
 	"maps"
 	"os"
-	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 )
@@ -44,15 +42,7 @@ func euReadJournal() (euJournal, error) {
 }
 
 func euSaveJournal(j euJournal) error {
-	if err := saveJSON(euJournalPath, j); err != nil || runtime.GOOS != "linux" {
-		return err
-	}
-	dir, err := os.Open(filepath.Dir(pathFor(euJournalPath)))
-	if err != nil {
-		return err
-	}
-	defer dir.Close()
-	return dir.Sync()
+	return saveDurableJSON(euJournalPath, j)
 }
 
 // Caller holds the deployment lock and euState. An interrupted write blocks

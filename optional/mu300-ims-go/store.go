@@ -6,12 +6,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
@@ -30,7 +31,6 @@ var (
 		regexp.MustCompile(`(?:^|[^0-9])(\d{4,8})(?:[^0-9]|$)`),
 	}
 	reHasDigit = regexp.MustCompile(`\d`)
-	tmpSeq     atomic.Uint64
 )
 
 type StatusEvent struct {
@@ -138,32 +138,68 @@ type PushEventRecord struct {
 var storeMu sync.Mutex
 
 func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
+	return replaceFile(path, data, perm, nil)
+}
+
+func syncInbox(f *os.File) error {
+	// Directory sync is supported on the device, but not all test hosts.
+	if runtime.GOOS != "linux" {
+		if info, err := f.Stat(); err == nil && info.IsDir() {
+			return nil
+		}
+	}
+	return f.Sync()
+}
+
+// Only the persistent inbox and its migration backup need a durability
+// barrier. PID, status and audio live in /run and skip both sync calls.
+func replaceFile(path string, data []byte, perm os.FileMode, syncFile func(*os.File) error) error {
 	dir := filepath.Dir(path)
 	if dir != "" && dir != "." {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err
 		}
 	}
-	seq := tmpSeq.Add(1)
-	tmp := fmt.Sprintf("%s.tmp.%d.%d", path, os.Getpid(), seq)
-	if err := os.WriteFile(tmp, data, perm); err != nil {
+	f, err := os.CreateTemp(dir, ".mu300-ims-*")
+	if err != nil {
 		return err
 	}
-	_ = os.Chmod(tmp, perm)
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
+	defer os.Remove(f.Name())
+	if _, err = f.Write(data); err == nil {
+		err = f.Chmod(perm)
+	}
+	if err == nil && syncFile != nil {
+		err = syncFile(f)
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
 		return err
+	}
+	if err = os.Rename(f.Name(), path); err != nil || syncFile == nil {
+		return err
+	}
+	d, err := os.Open(dir)
+	if err == nil {
+		err = syncFile(d)
+		d.Close()
+	}
+	if err != nil {
+		// The row is already visible. Returning failure would discard its
+		// notification ID and allow a second delivery during recovery.
+		log.Print("消息文件已替换，目录同步失败，断电后请核对记录")
 	}
 	return nil
 }
 
-func atomicWriteJSON(path string, v any, perm os.FileMode) error {
+func atomicWriteJSON(path string, v any, perm os.FileMode, syncFile func(*os.File) error) error {
 	raw, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return err
 	}
 	raw = append(raw, '\n')
-	return atomicWriteFile(path, raw, perm)
+	return replaceFile(path, raw, perm, syncFile)
 }
 
 func maskICCID(iccid string) string {
@@ -223,7 +259,7 @@ func readMessageStore(path string, writing bool) (map[string]json.RawMessage, []
 	if writing && doc["version"] == nil {
 		backup := path + ".pre-v1"
 		if _, err := os.Stat(backup); os.IsNotExist(err) {
-			if err := atomicWriteFile(backup, raw, 0o600); err != nil {
+			if err := replaceFile(backup, raw, 0o600, syncInbox); err != nil {
 				return nil, nil, err
 			}
 		} else if err != nil {
@@ -303,7 +339,7 @@ func editInbox(path string, edit func([]json.RawMessage) ([]json.RawMessage, err
 	if err != nil {
 		return err
 	}
-	return atomicWriteJSON(path, doc, 0o600)
+	return atomicWriteJSON(path, doc, 0o600, syncInbox)
 }
 
 // This private local spool is independent of the startup push settings.

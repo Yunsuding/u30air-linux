@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -137,6 +138,21 @@ func saveJSON(path string, v any) error {
 	}
 	return writeAtomic(path, append(b, '\n'), 0600)
 }
+
+// The temporary file has already been synced. Persist the rename before
+// continuing an eSIM submission or consuming a durable SMS reference.
+func saveDurableJSON(name string, value any) error {
+	if err := saveJSON(name, value); err != nil || runtime.GOOS != "linux" {
+		return err
+	}
+	dir, err := os.Open(filepath.Dir(pathFor(name)))
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Sync()
+}
+
 func writeAtomic(path string, data []byte, mode os.FileMode) error {
 	path = pathFor(path)
 	dir := filepath.Dir(path)

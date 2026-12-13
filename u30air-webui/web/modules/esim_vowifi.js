@@ -220,9 +220,10 @@ function clearEsimForm() {
 async function loadSimKeepalive(reRenderOverview = false) {
   const res = await apiCall('vowifi.keepalive_list', {});
   if (res && res.ok && Array.isArray(res.items)) {
-    const mp = {};
+    const mp = Object.create(null);
     res.items.forEach(it => {
-      if (it && it.iccid_masked) mp[it.iccid_masked] = it;
+      const key = it?.iccid_masked;
+      if (key) mp[key] = key in mp ? null : it;
     });
     vowifiKeepaliveMap = mp;
     if (reRenderOverview && esimOverviewCache && esimOverviewCache.ok) {
@@ -233,16 +234,19 @@ async function loadSimKeepalive(reRenderOverview = false) {
 
 let keepaliveModalTarget = { iccid: '', title: '', iccidMasked: '', phone: '' };
 
+function uniqueEsimMask(profiles, profile) {
+  const mask = profile?.iccid_masked;
+  return mask && !profile.iccid_ambiguous && profiles.filter(p => p.iccid_masked === mask).length === 1;
+}
+
 function openKeepaliveModal(iccid, title, iccidMasked, phone = '') {
-  const cur = vowifiKeepaliveMap[iccidMasked] || {};
   const profList = (esimOverviewCache && Array.isArray(esimOverviewCache.profiles)) ? esimOverviewCache.profiles : [];
   const tail = (iccidMasked || iccid || '').slice(-4);
-  const matchedProf = profList.find(p => (
-    (iccid && p.iccid === iccid)
-    || (iccidMasked && p.iccid_masked === iccidMasked)
-    || (tail && p.iccid_masked && p.iccid_masked.endsWith(tail))
-  ));
-  const resolvedPhone = String(phone || cur.phone || (matchedProf && matchedProf.phone) || '').trim();
+  const matches = profList.filter(p => iccid ? p.iccid === iccid : iccidMasked && p.iccid_masked === iccidMasked);
+  const profile = matches.length === 1 ? matches[0] : null;
+  const unique = uniqueEsimMask(profList, profile) && profile.iccid_masked === iccidMasked;
+  const cur = (unique && vowifiKeepaliveMap[iccidMasked]) || {};
+  const resolvedPhone = String(phone || ((iccid || unique) && profile?.phone) || cur.phone || '').trim();
   keepaliveModalTarget = {
     iccid: iccid || iccidMasked || '',
     title: title || 'eSIM 号码',
@@ -510,19 +514,19 @@ function renderEsimOverview(res) {
   if (document.getElementById('esim-tab-prof-count')) {
     document.getElementById('esim-tab-prof-count').innerText = profileCount;
   }
-  const enabledProf = profilesKnown && profiles.find(p => p.enabled);
-  const activeProfName = !profilesKnown ? '号码状态未知' : enabledProf
-    ? (enabledProf.nickname || enabledProf.provider || enabledProf.iccid_masked)
+  const enabled = profiles.filter(p => p.enabled);
+  const activeProfName = !profilesKnown ? '号码状态未知' : enabled.length
+    ? enabled.map(p => p.nickname || p.provider || p.iccid_masked).join('、')
     : (profiles.length ? '全部停用' : '暂无号码');
   if (document.getElementById('esim-active-prof-hint')) {
-    document.getElementById('esim-active-prof-hint').innerText = !profilesKnown ? '号码列表读取失败' : enabledProf
+    document.getElementById('esim-active-prof-hint').innerText = !profilesKnown ? '号码列表读取失败' : enabled.length
       ? `当前启用: ${activeProfName}`
       : (profiles.length ? '当前全部处于停用状态' : '全新空卡 (出厂占位态)');
   }
   const heroCardEl = document.getElementById('esim-hero-active-card');
   if (heroCardEl) {
-    heroCardEl.innerText = enabledProf
-      ? `${activeProfName}`
+    heroCardEl.innerText = profilesKnown && enabled.length
+      ? activeProfName
       : `SIM ${slot}: ${activeProfName}`;
   }
   renderSelectedEsimPhone();
@@ -557,11 +561,12 @@ function renderEsimOverview(res) {
         const reg = p.region || { flag: '🌍', name: '海外' };
         const title = p.nickname || p.provider || p.profile_name || 'eSIM Profile';
         const subTitle = p.nickname ? `${p.provider || ''} · ${p.profile_name || ''}` : (p.profile_name || '');
-        const pol = vowifiPoliciesCache[p.iccid_masked] || null;
+        const unique = uniqueEsimMask(profiles, p);
+        const pol = unique && vowifiPoliciesCache[p.iccid_masked];
         const polBadge = pol
           ? `<button type="button" data-action="switchEsimSubtab" ${dataArgs('vowifi')} class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-purple-500/15 hover:bg-purple-500/25 text-purple-300 border border-purple-500/30 transition" title="查看或调整 VoWiFi 策略">${escapeHtml(pol.preset || 'VoWiFi')}</button>`
           : '';
-        const ka = vowifiKeepaliveMap[p.iccid_masked] || null;
+        const ka = unique && vowifiKeepaliveMap[p.iccid_masked];
         let kaBadge = '';
         if (ka && ka.enabled) {
           const kaCls = ka.days_left <= 3
@@ -1106,13 +1111,18 @@ function refreshEsimWorkspace() {
   if (vowifiCurrentSubtab === 'inbox') loadVowifiMessages(true);
 }
 
+function isImsRegistered(st) {
+  return st.registered === true && (!st.state || st.state === 'registered');
+}
+
 function selectedEsimPhone() {
   const info = esimOverviewCache;
   if (!info || info.profiles_ok === false || normalizeEsimSlot(info.slot) !== getSelectedEsimSlot()) return '';
-  const profile = Array.isArray(info.profiles) && info.profiles.find(p => p.enabled);
-  if (!profile) return '';
+  const enabled = Array.isArray(info.profiles) ? info.profiles.filter(p => p.enabled) : [];
+  if (enabled.length !== 1) return '';
+  const profile = enabled[0];
   const ims = vowifiLastStatusObj;
-  if (normalizeEsimSlot(ims.slot) === getSelectedEsimSlot() && profile.iccid_masked &&
+  if (isImsRegistered(ims) && normalizeEsimSlot(ims.slot) === getSelectedEsimSlot() && uniqueEsimMask(info.profiles, profile) &&
       profile.iccid_masked === ims.iccid_masked && String(ims.msisdn || '').trim()) {
     return String(ims.msisdn).trim();
   }
@@ -1255,11 +1265,12 @@ function renderVowifiStatus(res, fillForm = false, skipFormFill = false) {
 
   const pill = document.getElementById('vowifi-state-pill');
   const state = String(st.state || 'stopped');
+  const registered = isImsRegistered(st);
   const label = st.state_label || state;
 
   let badgeCls = 'bg-slate-800 text-slate-400 border-slate-700';
   let badgeText = '未启动';
-  if (state === 'registered') {
+  if (registered) {
     badgeCls = 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40';
     badgeText = '已在线';
   } else if (state !== 'stopped') {
@@ -1280,7 +1291,7 @@ function renderVowifiStatus(res, fillForm = false, skipFormFill = false) {
   const account = document.getElementById('eu-ims-account');
   if (account) {
     const slot = normalizeEsimSlot(st.slot);
-    account.innerText = [slot ? `通信卡槽 SIM ${slot}` : '通信卡槽未确认', st.registered && st.msisdn].filter(Boolean).join(' · ');
+    account.innerText = [slot ? `通信卡槽 SIM ${slot}` : '通信卡槽未确认', registered && st.msisdn].filter(Boolean).join(' · ');
   }
   const policy = document.getElementById('eu-live-policy');
   if (policy) policy.textContent = ({ manual: '手动接听', otp_window: '仅接听窗口内', auto_answer: '自动接听并录音', reject: '默认拒接' })[cfg.call_mode] || '未设置';
@@ -1291,7 +1302,7 @@ function renderVowifiStatus(res, fillForm = false, skipFormFill = false) {
   document.getElementById('vowifi-call-dtmf')?.closest?.('.eu-dtmf')?.classList.toggle('hidden', !st.active_call);
   const sendHintEl = document.getElementById('vowifi-inbox-send-hint');
   if (sendHintEl) {
-    sendHintEl.textContent = state === 'registered'
+    sendHintEl.textContent = registered
       ? `通过 Wi-Fi 通话发送 · ${st.msisdn || st.carrier || '已注册'}`
       : '发送短信前，请先在「通话」中启动服务并完成注册。';
   }
@@ -1315,10 +1326,10 @@ function renderVowifiStatus(res, fillForm = false, skipFormFill = false) {
   const pcscfEl = document.getElementById('vowifi-pcscf-ip');
   if (pcscfEl) pcscfEl.textContent = st.pcscf_ip || '--';
   const regSub = document.getElementById('vowifi-reg-sub');
-  if (regSub) regSub.textContent = st.registered ? 'IMS 已注册 (SMS-over-IP 就绪)' : '未注册';
+  if (regSub) regSub.textContent = registered ? 'IMS 已注册 (SMS-over-IP 就绪)' : '未注册';
 
   const msisdnEl = document.getElementById('vowifi-msisdn');
-  if (msisdnEl) msisdnEl.textContent = st.msisdn || '--';
+  if (msisdnEl) msisdnEl.textContent = (registered && st.msisdn) || '--';
   const updEl = document.getElementById('vowifi-updated-at');
   if (updEl) updEl.textContent = st.updated_at ? `更新: ${st.updated_at}` : '--';
 

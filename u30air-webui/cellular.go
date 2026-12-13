@@ -117,7 +117,7 @@ func simOverview(refresh bool) M {
 		if len(voice) > i {
 			v = obj(voice[i])
 		}
-		p := M{"nickname": str(profile["nickname"]), "phone": simFirst(profile["phone"], phones[cid], phones[masked], phones[simSuffix(cid)]),
+		p := M{"nickname": str(profile["nickname"]), "phone": simFirst(profile["phone"], phones[cid]),
 			"traffic_pending": arr(profile["traffic_pending"]), "traffic_archive_pending": truth(profile["traffic_archive_pending"]),
 			"carrier_custom": str(profile["carrier_custom"]), "notes": str(profile["notes"]), "reset_day": num(profile["reset_day"], 1), "warn_pct": num(profile["warn_pct"], 90),
 			"over_limit_action": simFirst(profile["over_limit_action"], "none")}

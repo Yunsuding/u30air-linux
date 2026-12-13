@@ -93,10 +93,7 @@ func simSyncNumber(msisdn, masked, iccid string) bool {
 	db := simCardDB()
 	cards := obj(db["cards"])
 	target := simCleanCID(iccid)
-	if !simCIDRE.MatchString(target) {
-		if masked == "" {
-			return false
-		}
+	if masked != "" {
 		found := map[string]bool{}
 		add := func(id string) {
 			if simCIDRE.MatchString(id) && simMaskICCID(id) == masked {
@@ -112,14 +109,13 @@ func simSyncNumber(msisdn, masked, iccid string) bool {
 		for _, p := range euCachedProfiles() {
 			add(str(p["iccid"]))
 		}
-		if len(found) != 1 {
+		if len(found) != 1 || (target != "" && !found[target]) {
 			return false
 		}
 		for id := range found {
 			target = id
 		}
-	}
-	if masked != "" && simMaskICCID(target) != masked {
+	} else if !simCIDRE.MatchString(target) {
 		return false
 	}
 	rec := obj(cards[target])
@@ -138,84 +134,112 @@ func simSuffix(s string) string {
 	}
 	return s[len(s)-4:]
 }
-func simCardPhones() map[string]string {
-	live := voLive()
-	phone, im := simPhone(str(live["msisdn"])), str(live["iccid_masked"])
-	if phone != "" && im != "" {
-		simSyncNumber(phone, im, "")
-	}
-	cards := obj(simCardDB()["cards"])
-	out := map[string]string{}
-	// Mask collisions must not associate a different SIM with the sender.
-	owner := map[string]string{}
-	bind := func(key, id, value string) {
-		if key == "" || value == "" {
-			return
-		}
-		if prior := owner[key]; prior != "" && prior != id {
-			owner[key] = "*"
-			delete(out, key)
-			return
-		}
-		owner[key] = id
-		out[key] = value
-	}
-	for key, item := range cards {
-		r := obj(item)
-		cid := simCleanCID(simFirst(r["iccid"], key))
-		masked := simMaskICCID(cid)
-		value := simPhone(str(r["phone"]))
-		if masked == im && phone != "" && r["phone_source"] != "manual" {
-			value = phone
-		}
-		bind(cid, cid, value)
-		bind(masked, cid, value)
-		bind(simSuffix(cid), cid, value)
-	}
-	if phone != "" && im != "" && owner[im] == "" {
-		bind(im, im, phone)
-		bind(simSuffix(im), im, phone)
-	}
-	return out
+
+func simRegistered(live M) bool {
+	return live["registered"] == true && (str(live["state"]) == "" || live["state"] == "registered")
 }
-func simCardLabels() map[string]string {
-	labels := map[string]string{"slot:1": "SIM 1", "slot:2": "SIM 2"}
+
+// An unnamed card with no phone still makes a shared mask or suffix ambiguous.
+// A known alias with an empty owner must not be used to identify a card.
+func simContactIndex(live M, preferPolicy bool) (labels, phones, owners map[string]string) {
+	cards := obj(simCardDB()["cards"])
+	labels = map[string]string{"slot:1": "SIM 1", "slot:2": "SIM 2"}
+	phones = map[string]string{}
+	owners = map[string]string{}
+	claim := func(cid string) {
+		if !simCIDRE.MatchString(cid) {
+			return
+		}
+		for _, key := range []string{simMaskICCID(cid), simSuffix(cid)} {
+			if old, found := owners[key]; found && old != cid {
+				owners[key] = ""
+			} else {
+				owners[key] = cid
+			}
+		}
+	}
+	for _, rec := range simSlotCache() {
+		claim(str(obj(rec)["iccid"]))
+	}
 	for _, p := range euCachedProfiles() {
-		s := simFirst(p["nickname"], p["provider"], p["profile_name"])
-		if s != "" {
-			labels[str(p["iccid_masked"])] = s
-			labels[simSuffix(str(p["iccid"]))] = s
+		cid := str(p["iccid"])
+		if !simCIDRE.MatchString(cid) {
+			continue
+		}
+		claim(cid)
+		if label := simFirst(p["nickname"], p["provider"], p["profile_name"]); label != "" {
+			labels[cid] = label
 		}
 	}
-	for k, raw := range obj(simCardDB()["cards"]) {
+	for key, raw := range cards {
 		rec := obj(raw)
-		label := simFirst(rec["nickname"], rec["operator"])
-		cid := simFirst(rec["iccid"], k)
-		if label != "" && cid != "" {
-			labels[simMaskICCID(cid)] = label
-			tail := simSuffix(cid)
-			if labels[tail] == "" {
-				labels[tail] = label
-			}
+		cid := simCleanCID(simFirst(rec["iccid"], key))
+		if !simCIDRE.MatchString(cid) {
+			continue
+		}
+		claim(cid)
+		if label := simFirst(rec["nickname"], rec["operator"]); label != "" {
+			labels[cid] = label
+		}
+		if ph := simPhone(str(rec["phone"])); ph != "" {
+			phones[cid] = ph
 		}
 	}
-	for k, raw := range obj(voConfig()["card_policies"]) {
-		p := obj(raw)
-		id, _, _ := strings.Cut(k, "#")
-		tail := simSuffix(id)
-		if simCIDRE.MatchString(id) {
-			id = simMaskICCID(id)
+	for key, raw := range obj(readJSON(voConf)["card_policies"]) {
+		cid, _, _ := strings.Cut(key, "#")
+		if cid == "" {
+			continue
 		}
-		if label := str(p["label"]); label != "" {
-			if labels[id] == "" {
-				labels[id] = label
-			}
-			if tail != "" && labels[tail] == "" {
-				labels[tail] = label
-			}
+		claim(cid)
+		if label := str(obj(raw)["label"]); label != "" && (preferPolicy || labels[cid] == "") {
+			labels[cid] = label
 		}
 	}
-	return labels
+	for key := range obj(readJSON(voKeepPath)["cards"]) {
+		claim(key)
+	}
+
+	// A stale MSISDN can survive in an older daemon's status during reconnect.
+	// Do not use a mask to override full ICCID records or a manual number.
+	mask, ph := str(live["iccid_masked"]), simPhone(str(live["msisdn"]))
+	if simRegistered(live) && len(mask) > 4 {
+		cid, known := owners[mask]
+		if !known {
+			tail := simSuffix(mask)
+			if _, used := owners[tail]; used {
+				owners[tail] = ""
+			} else if ph != "" {
+				phones[tail] = ph
+			}
+			if ph != "" {
+				phones[mask] = ph
+			}
+		} else if cid != "" && ph != "" && phones[cid] != ph && simSyncNumber(ph, mask, cid) {
+			phones[cid] = ph
+		}
+	}
+	for alias, cid := range owners {
+		if cid == "" {
+			delete(labels, alias)
+			delete(phones, alias)
+			continue
+		}
+		if labels[cid] != "" {
+			labels[alias] = labels[cid]
+		}
+		if phones[cid] != "" {
+			phones[alias] = phones[cid]
+		}
+	}
+	return labels, phones, owners
+}
+func simContacts(live M, preferPolicy bool) (map[string]string, map[string]string) {
+	labels, phones, _ := simContactIndex(live, preferPolicy)
+	return labels, phones
+}
+func simCardPhones() map[string]string {
+	_, phones := simContacts(voLive(), false)
+	return phones
 }
 func cellBrokerDir(slot int) string {
 	if slot == 2 {

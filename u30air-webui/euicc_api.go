@@ -107,18 +107,22 @@ func euWith(slot int, progress euProgress, fn func(euSession) M) M {
 
 func euEnrich(raw M) M {
 	r := maps.Clone(raw)
-	phones, labels := simCardPhones(), simCardLabels()
+	labels, phones, owners := simContactIndex(voLive(), false)
 	for _, key := range []string{"profiles", "notifications"} {
 		rows := []any{}
 		for _, item := range arr(raw[key]) {
 			row := maps.Clone(obj(item))
 			cid, im := str(row["iccid"]), str(row["iccid_masked"])
-			ph := simFirst(phones[cid], phones[im], phones[simSuffix(im)])
+			identity := simFirst(cid, im)
+			ph := phones[identity]
 			row["phone"] = ph
 			if key == "profiles" {
 				row["msisdn"] = ph
+				if owner, known := owners[im]; known && (owner == "" || owner != cid) {
+					row["iccid_ambiguous"] = true
+				}
 			} else {
-				row["card_label"] = labels[im]
+				row["card_label"] = labels[identity]
 			}
 			rows = append(rows, row)
 		}

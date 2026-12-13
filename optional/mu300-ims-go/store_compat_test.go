@@ -54,3 +54,48 @@ func TestMessageStoreRefusesCorruptHistory(t *testing.T) {
 		}
 	}
 }
+
+func TestMessageSyncBoundaries(t *testing.T) {
+	for _, fail := range []string{"file", "directory", "none"} {
+		t.Run(fail, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "inbox.json")
+			if err := os.WriteFile(path, []byte("prior"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			var steps []string
+			syncFile := func(f *os.File) error {
+				st, err := f.Stat()
+				if err != nil {
+					t.Fatal(err)
+				}
+				step, want := "file", "prior"
+				if st.IsDir() {
+					step, want = "directory", "new"
+				}
+				steps = append(steps, step)
+				if got, e := os.ReadFile(path); e != nil || string(got) != want {
+					t.Fatalf("unexpected visible contents during %s sync", step)
+				}
+				if step == fail {
+					return os.ErrPermission
+				}
+				return syncInbox(f)
+			}
+			err := replaceFile(path, []byte("new"), 0600, syncFile)
+			want, checks := "new", 2
+			if fail == "file" {
+				want, checks = "prior", 1
+			}
+			if (err != nil) != (fail == "file") || len(steps) != checks || steps[0] != "file" || checks == 2 && steps[1] != "directory" {
+				t.Fatalf("sync steps %v, error %v", steps, err)
+			}
+			if got, e := os.ReadFile(path); e != nil || string(got) != want {
+				t.Fatal("unexpected commit outcome")
+			}
+			if entries, e := os.ReadDir(dir); e != nil || len(entries) != 1 {
+				t.Fatal("stranded temporary files")
+			}
+		})
+	}
+}

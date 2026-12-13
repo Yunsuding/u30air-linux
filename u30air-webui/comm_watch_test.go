@@ -259,13 +259,18 @@ func TestCommSMSRecoveryPreservesOTPExpiry(t *testing.T) {
 func TestCommVoiceBackpressureNoReplay(t *testing.T) {
 	commSandbox(t)
 	commFixture(t, commConf, M{"enabled": true, "webhook_url": "https://example.invalid/fixture"})
+	before := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(pathFor(commConf), before, before); err != nil {
+		t.Fatal(err)
+	}
 	var full []M
 	for i := range pushCapacity - 1 {
 		full = append(full, M{"id": fmt.Sprintf("existing-%d", i)})
 	}
 	commFixture(t, commQueue, M{"items": full})
-	commFixture(t, voEvents, `{"category":"sms","title":"first"}
-{"category":"sms","title":"second"}`)
+	at := time.Now().Unix()
+	commFixture(t, voEvents, fmt.Sprintf(`{"category":"sms","title":"first","created_at":%d}
+{"category":"sms","title":"second","created_at":%d}`, at, at))
 	commDrainVoice()
 	if pushStats()["pending"] != pushCapacity || !commFile(voEvents+".draining") {
 		t.Fatal("did not stop at the full queue")
@@ -304,6 +309,10 @@ func TestCommSMSExhaustedAttemptsAreTerminal(t *testing.T) {
 func commIMSFixture(t *testing.T, created int64) (M, M) {
 	t.Helper()
 	commFixture(t, commConf, M{"enabled": true, "webhook_url": "https://example.invalid/fixture", "bark_url": "https://example.invalid/key"})
+	before := time.Unix(created-1, 0)
+	if err := os.Chtimes(pathFor(commConf), before, before); err != nil {
+		t.Fatal(err)
+	}
 	row := M{"id": "inbound-fixture-id", "direction": "inbound", "kind": "sms", "slot": 2, "channel": "vowifi", "iccid_masked": "masked-card",
 		"peer": "fixtureSender", "time": "2025-06-01 00:00:00", "text": "OTP 918273", "otp_code": "918273", "unread": true}
 	ev := M{"voice_msg_id": row["id"], "category": "sms", "created_at": created, "slot": 2, "iccid_masked": "masked-card",
@@ -391,6 +400,94 @@ func TestCommIMSRecoveryRejectsReplacedSource(t *testing.T) {
 			commDrainVoice()
 			if pushDrain(true) != 0 || pushStats()["pending"] != 0 || pushStats()["waiting_sms"] != 0 {
 				t.Fatal(pushStats())
+			}
+		})
+	}
+}
+
+func TestCommSMSExpiryWhilePaused(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		commSandbox(t)
+		cfg := M{"enabled": true, "webhook_url": "https://example.invalid/fixture"}
+		commFixture(t, commConf, cfg)
+		commHTTP = func(context.Context, string, []byte, map[string]string, time.Duration) (int, M) {
+			t.Fatal("expired notification delivered after re-enabling push")
+			return 0, nil
+		}
+		card := commSMSCard(1)
+		commTrackSMS(1, card, nil, "sms")
+		commTrackSMS(1, card, []M{{"id": 1, "text": "ordinary"}}, "sms")
+		cfg["enabled"] = false
+		commFixture(t, commConf, cfg)
+		time.Sleep(24*time.Hour - time.Second)
+		if pushDrain(false) != 0 || pushStats()["pending"] != 1 {
+			t.Fatal("notification lost before expiry", pushStats())
+		}
+		time.Sleep(time.Second)
+		cfg["enabled"] = true
+		commFixture(t, commConf, cfg)
+		if pushDrain(true) != 0 || pushStats()["pending"] != 0 || pushStats()["expired"] != 1 || len(obj(readJSON(commSeen)["sms_pending"])) != 0 {
+			t.Fatal(pushStats())
+		}
+	})
+}
+
+func TestCommIMSDelayedAdmission(t *testing.T) {
+	// The IMS clock has milliseconds but the spool can be several seconds late.
+	// A configuration change in that same second must respect the ordering.
+	base := time.Now().Truncate(time.Second).Add(-time.Minute)
+	for _, tc := range []struct {
+		name    string
+		stamp   time.Time
+		changed string
+		allow   bool
+	}{
+		{"normal", base.Add(750 * time.Millisecond), "", true},
+		{"retargeted", base.Add(250 * time.Millisecond), commConf, false},
+		{"policy", base.Add(250 * time.Millisecond), voConf, false},
+		{"future", base.Add(time.Hour), "", false},
+		{"expired", base.Add(-5 * time.Minute), "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			commSandbox(t)
+			commFixture(t, commConf, M{"enabled": true, "webhook_url": "https://example.invalid/old"})
+			commFixture(t, voConf, M{"push_sms": true})
+			row := M{"id": "delayed", "slot": 2, "peer": "sender", "channel": "vowifi", "time": "fixture", "text": "OTP 112233", "otp_code": "112233", "kind": "sms", "direction": "inbound", "push_at_ms": tc.stamp.UnixMilli()}
+			meta := smsIMSMeta(row)
+			meta["created_at"] = base.Add(time.Second).Unix()
+			commFixture(t, voMessages, []M{row})
+			commFixture(t, voEvents, meta)
+			if tc.changed == commConf {
+				commFixture(t, commConf, M{"enabled": true, "webhook_url": "https://example.invalid/new"})
+			}
+			for _, path := range []string{commConf, voConf} {
+				at := base.Add(-time.Hour)
+				if path == tc.changed || tc.allow && path == commConf {
+					at = base.Add(500 * time.Millisecond)
+				}
+				if err := os.Chtimes(pathFor(path), at, at); err != nil {
+					t.Fatal(err)
+				}
+			}
+			deliveries := 0
+			commHTTP = func(_ context.Context, url string, _ []byte, _ map[string]string, _ time.Duration) (int, M) {
+				if url != "https://example.invalid/old" {
+					t.Fatal("retargeted notification")
+				}
+				deliveries++
+				return 200, nil
+			}
+			if !tc.allow {
+				smsRecoverSpool()
+			}
+			commDrainVoice()
+			pushDrain(false)
+			want := 0
+			if tc.allow {
+				want = 1
+			}
+			if deliveries != want || pushStats()["pending"] != 0 || pushStats()["waiting_sms"] != 0 || commFile(voEvents+".draining") {
+				t.Fatal("delivery count", deliveries, pushStats())
 			}
 		})
 	}

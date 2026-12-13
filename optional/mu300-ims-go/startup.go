@@ -239,6 +239,12 @@ func (m *DaemonManager) applySessionIdentity(sim simIdentity) error {
 	}
 	underlay := sessionUnderlay(cfg)
 	m.mu.Lock()
+	// Even two different SIMs can have the same masked ICCID. Clear all
+	// session-specific identity data before publishing the new card.
+	m.sessionID++
+	m.setRegisteredLocked(false)
+	m.entitlement = nil
+	m.innerIP4, m.innerIP6, m.pcscfIP, m.epdgIP = "", "", "", ""
 	m.cfg, m.carrier, m.iccidMasked = cfg, carrier, maskICCID(sim.iccid)
 	m.routeMode, m.underlay = underlay.routeMode, underlay
 	m.epdgHost, m.epdgPort = cfg.EPDGHost, cfg.EPDGPort

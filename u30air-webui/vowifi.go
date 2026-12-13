@@ -37,21 +37,17 @@ func voLive() M {
 }
 
 func voPhone(phones map[string]string, id string) string {
-	if id == "" {
-		return ""
-	}
-	return cmp.Or(phones[id], phones[voTail(id)])
+	// A known full or masked ICCID must never match another card by its last four digits.
+	return phones[id]
 }
 func voStatus() M {
 	st := voLive()
-	if phone := str(st["msisdn"]); phone != "" && str(st["iccid_masked"]) != "" {
-		simSyncNumber(phone, str(st["iccid_masked"]), "")
-	}
-	cfg := voPublic(voConfig())
-	phones := simCardPhones()
-	for k, v := range obj(cfg["card_policies"]) {
-		if ph := voPhone(phones, strings.Split(k, "#")[0]); ph != "" {
-			obj(v)["phone"] = ph
+	raw := voConfig()
+	cfg := voPublic(raw)
+	_, phones := simContacts(st, false)
+	for mask, cid := range voMaskedPolicies(obj(raw["card_policies"])) {
+		if ph := voPhone(phones, cid); ph != "" {
+			obj(obj(cfg["card_policies"])[mask])["phone"] = ph
 		}
 	}
 	info, profiles := voProfiles()

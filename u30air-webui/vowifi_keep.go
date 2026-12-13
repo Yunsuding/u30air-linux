@@ -91,7 +91,7 @@ func voKeep(action string, q M) M {
 	phones := simCardPhones()
 	for key, v := range obj(readJSON(voKeepPath)["cards"]) {
 		row := voKeepRow(key, obj(v), time.Now())
-		row["phone"] = voPhone(phones, str(row["iccid_masked"]))
+		row["phone"] = voPhone(phones, key)
 		items = append(items, row)
 	}
 	slices.SortStableFunc(items, func(a, b M) int {

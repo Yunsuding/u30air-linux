@@ -167,29 +167,31 @@ func pushFinish(row M, done bool, detail string) error {
 	})
 }
 
-func pushVoiceExists(meta M) (bool, error) {
+// Return the original millisecond timestamp only from the matching inbox
+// record. Events in the RAM spool use whole seconds and can lag behind it.
+func pushVoiceSource(meta M) (bool, int64, error) {
 	id := str(meta["voice_msg_id"])
 	if id == "" {
-		return true, nil
+		return true, 0, nil
 	}
 	rows, err := voRead()
 	if err != nil {
-		return false, err
+		return false, 0, err
 	}
 	var match M
 	for _, r := range rows {
 		if str(r["id"]) == id {
 			if match != nil {
-				return false, nil // Ambiguous source ID.
+				return false, 0, nil // Ambiguous source ID.
 			}
 			match = r
 		}
 	}
 	if meta["category"] == "sms" {
 		source := smsIMSMeta(match)
-		return source != nil && smsIMSKey(source) == smsIMSKey(meta), nil
+		return source != nil && smsIMSKey(source) == smsIMSKey(meta), int64(num(match["push_at_ms"], 0)), nil
 	}
-	return match != nil, nil
+	return match != nil, 0, nil
 }
 func pushDrain(all bool) int {
 	if !pushDrainLock.TryLock() {
@@ -216,6 +218,10 @@ func pushDrain(all bool) int {
 				continue
 			}
 			ref := obj(obj(store["sms_pending"])[str(row["event_id"])])
+			if len(ref) > 0 && now >= num(ref["expires"], 0) {
+				_ = pushFinish(row, true, "expired")
+				continue
+			}
 			if obj(ref["targets"])[j.Target] == nil || strings.HasPrefix(str(row["event_id"]), "ims-") &&
 				(j.Meta["source"] != "vowifi" || j.Meta["category"] != "sms" || j.Category != "sms" ||
 					smsIMSKey(j.Meta) != row["event_id"] || j.Title != j.Meta["title"] || j.Body != j.Meta["body"] || j.OTP != str(j.Meta["otp_code"])) {
@@ -223,7 +229,7 @@ func pushDrain(all bool) int {
 				continue
 			}
 		}
-		exists, err := pushVoiceExists(j.Meta)
+		exists, _, err := pushVoiceSource(j.Meta)
 		if err != nil {
 			continue
 		}

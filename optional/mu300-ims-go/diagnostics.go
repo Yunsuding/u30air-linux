@@ -23,6 +23,9 @@ type registrationStats struct {
 }
 
 func (m *DaemonManager) setRegisteredLocked(active bool) {
+	if !active {
+		m.msisdn = ""
+	}
 	if active && !m.registered {
 		if m.registration.LastSuccess != 0 {
 			m.registration.Reconnects++

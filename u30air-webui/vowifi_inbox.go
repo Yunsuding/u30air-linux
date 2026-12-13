@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"html"
-	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -102,6 +101,9 @@ func commEdit(name string, edit func(M) error) error {
 		}
 		doc["version"] = 1
 	}
+	if name == commSeen || name == voMessages {
+		return saveDurableJSON(name, doc)
+	}
 	return saveJSON(name, doc)
 }
 func voRead() ([]M, error) {
@@ -168,7 +170,8 @@ func voNormalize(r M, labels, phones map[string]string) M {
 		id = simMaskICCID(str(r["iccid"]))
 	}
 	suffix := cmp.Or(str(r["iccid_suffix"]), voTail(id))
-	label := cmp.Or(str(r["card_label"]), labels[id], labels[suffix], labels[fmt.Sprintf("slot:%d", slot)], fmt.Sprintf("SIM %d", slot))
+	identity := cmp.Or(str(r["iccid"]), id, suffix)
+	label := cmp.Or(str(r["card_label"]), labels[identity], labels[fmt.Sprintf("slot:%d", slot)], fmt.Sprintf("SIM %d", slot))
 	otp, text, stamp := str(r["otp_code"]), str(r["text"]), str(r["time"])
 	if otp == "" && kind == "sms" {
 		otp = commOTP(text)
@@ -181,7 +184,7 @@ func voNormalize(r M, labels, phones map[string]string) M {
 	if status == "" && direction == "inbound" {
 		status = "delivered"
 	}
-	out := M{"id": msgID, "slot": slot, "iccid_masked": id, "iccid_suffix": suffix, "channel": channel, "peer": peer, "text": text, "kind": kind, "direction": direction, "time": stamp, "delivery_status": status, "error": str(r["error"]), "unread": truth(r["unread"]), "card_label": label, "card_phone": voPhone(phones, id), "otp_code": otp}
+	out := M{"id": msgID, "slot": slot, "iccid_masked": id, "iccid_suffix": suffix, "channel": channel, "peer": peer, "text": text, "kind": kind, "direction": direction, "time": stamp, "delivery_status": status, "error": str(r["error"]), "unread": truth(r["unread"]), "card_label": label, "card_phone": voPhone(phones, identity), "otp_code": otp}
 	if kind == "sms" && direction == "outbound" && channel == "vowifi" {
 		if status == "failed" && commUncertain.MatchString(str(r["error"])) {
 			out["delivery_status"] = "unknown"
@@ -462,16 +465,7 @@ func voInboxAPI(action string, q M) M {
 	if commBool(q, "include_cellular", true) {
 		cell, valid = voCellular(truth(q["force_cellular"]))
 	}
-	labels := maps.Clone(simCardLabels())
-	if labels == nil {
-		labels = map[string]string{}
-	}
-	for id, raw := range obj(voConfig()["card_policies"]) {
-		if label := str(obj(raw)["label"]); label != "" {
-			labels[simMaskICCID(id)] = label
-		}
-	}
-	phones := simCardPhones()
+	labels, phones := simContacts(voLive(), true)
 	revision := ""
 	if action == "inbox" && q["compact"] == true && num(q["page_size"], 0) > 0 {
 		// Skip sorting, normalization and delivery of unchanged history.
