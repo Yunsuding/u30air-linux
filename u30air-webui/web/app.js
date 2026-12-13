@@ -1,7 +1,7 @@
 // U30 Air WebUI — Core Shell, Global Event Delegation & Lazy ES Module Loader
 // Strict CSP compatible (script-src 'self', zero inline event attributes, zero personal strings)
 
-const MODULE_VERSIONS = {"cellular_sim.js": "7711178d", "esim_vowifi.js": "47aebb5b", "lan_wifi.js": "c3438f5e", "power_system.js": "fdd6be96", "sms_comm.js": "0fc00b7e", "voice_pcm.js": "340a7634", "vpn.js": "0ecbd63a"};
+const MODULE_VERSIONS = {"cellular_sim.js": "7711178d", "esim_vowifi.js": "dd8fb3c6", "lan_wifi.js": "c3438f5e", "power_system.js": "fdd6be96", "sms_comm.js": "0e78fdad", "voice_pcm.js": "340a7634", "vpn.js": "0ecbd63a"};
 
 const TAB_MODULES = {
   overview: [],
@@ -162,7 +162,6 @@ const ACTION_MODULE_MAP = {
   removeEsimNotifications: 'esim_vowifi.js',
   switchEsimSubtab: 'esim_vowifi.js',
   refreshEsimWorkspace: 'esim_vowifi.js',
-  quickToggleVowifiFromHero: 'esim_vowifi.js',
   copyHeroVowifiMsisdn: 'esim_vowifi.js',
   openCardInbox: 'esim_vowifi.js',
   stopVowifiPolling: 'esim_vowifi.js',

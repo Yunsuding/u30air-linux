@@ -26,6 +26,8 @@ func simSandbox(t *testing.T) {
 	oldRoot, oldRun, oldOpen := testRoot, commandMock, euOpen
 	testRoot = t.TempDir()
 	oldCache, oldAt, oldJob := euState.view, euState.at, euState.job
+	oldAccepted, oldRequest := euState.accepted, euState.request
+	euState.accepted = nil
 	euState.view = [3]M{}
 	euState.at = [3]time.Time{}
 	euState.job = M{"running": false, "phase": "idle"}
@@ -36,6 +38,7 @@ func simSandbox(t *testing.T) {
 	t.Cleanup(func() {
 		testRoot, commandMock, euOpen = oldRoot, oldRun, oldOpen
 		euState.view, euState.at, euState.job = oldCache, oldAt, oldJob
+		euState.accepted, euState.request = oldAccepted, oldRequest
 		simState.live, simState.flash = oldLive, oldFlash
 		simClearTraffic()
 	})
@@ -203,6 +206,109 @@ func TestEUNotificationScopeAndVerification(t *testing.T) {
 		t.Fatal("sequence 0 was processed indiscriminately")
 	}
 }
+func TestEUDownloadPreflightRejection(t *testing.T) {
+	simSandbox(t)
+	simChangeLock.Lock()
+	defer simChangeLock.Unlock()
+	for _, q := range []M{
+		{"slot": 3}, {"eid": "invalid"}, {"operation_id": "invalid"}, {},
+		{"activation_code": "LPA:1$test.invalid$fixture$$1"},
+		{"smdp": "test.invalid"}, // SIM operation lock held
+	} {
+		r := simAPI("euicc.download", q)
+		if truth(r["ok"]) || r["accepted"] != false || truth(r["needs_confirmation"]) || r["download"] != nil {
+			t.Fatal("download preflight rejection did not signal non-acceptance")
+		}
+		if q["activation_code"] != nil && !truth(r["confirmation_required"]) {
+			t.Fatal("missing confirmation code hint")
+		}
+	}
+}
+
+func TestEUDownloadOperationIdentity(t *testing.T) {
+	simSandbox(t)
+	id, other := strings.Repeat("a", 32), strings.Repeat("b", 32)
+	q := M{"operation_id": id, "slot": 1, "activation_code": "LPA:1$test.invalid$private", "confirmation_code": "fixture-secret", "auto_notify": false}
+	status := func(query M) M { return simAPI("euicc.download_status", query) }
+	unknown := func(r M) {
+		t.Helper()
+		if truth(r["ok"]) || !truth(r["needs_confirmation"]) || r["download"] != nil || r["accepted"] == false {
+			t.Fatal("a missing or mismatched job must not return the latest result")
+		}
+	}
+	unknown(status(M{"operation_id": id}))
+	for _, invalid := range []any{nil, "", true, "abc", strings.ToUpper(id), " " + id, id + "a"} {
+		bad := maps.Clone(q)
+		bad["operation_id"] = invalid
+		if truth(status(bad)["ok"]) || truth(simAPI("euicc.download", bad)["ok"]) {
+			t.Fatal("malformed operation ID accepted")
+		}
+	}
+	s := euMock(t, euChip(), euRows(euActiveRow()), M{"ok": 1}, euChip(), euRows(euActiveRow(), euIdleRow()))
+	if !truth(euStartDownload(1, q, false)["ok"]) || len(s.commands) != 5 {
+		t.Fatal("fixture download failed")
+	}
+	replay := simAPI("euicc.download", q)
+	if replay["started"] != false {
+		t.Fatal("duplicate submission started another download")
+	}
+	for _, r := range []M{replay, status(nil), status(M{"operation_id": id}), status(M{"operation_id": id, "slot": 1})} {
+		d := obj(r["download"])
+		if !truth(r["ok"]) || !truth(d["ok"]) || d["slot"] != 1 || d["operation_id"] != id || d["phase"] != "done" {
+			t.Fatal("wrong completed job returned")
+		}
+		for _, private := range []string{"private", "fixture-secret", euTestEID, euTestB} {
+			if bytes.Contains(commJSON(r), []byte(private)) {
+				t.Fatal("download secrets or raw identifiers in status")
+			}
+		}
+	}
+	unknown(status(M{"operation_id": id, "slot": 2}))
+	unknown(status(M{"operation_id": other}))
+	conflict := maps.Clone(q)
+	conflict["confirmation_code"] = "changed"
+	unknown(simAPI("euicc.download", conflict))
+	if s.closed != 1 || len(s.commands) != 5 {
+		t.Fatal("operation was replayed")
+	}
+	next := maps.Clone(q)
+	next["operation_id"] = other
+	s = euMock(t, euChip(), failure("read failed"))
+	euStartDownload(1, next, false)
+	unknown(status(M{"operation_id": id}))
+	unknown(simAPI("euicc.download", q))
+	if obj(status(nil)["download"])["operation_id"] != other || s.closed != 1 || len(s.commands) != 2 {
+		t.Fatal("superseded operation replayed or replaced the current job")
+	}
+}
+
+func TestEUDownloadConcurrentRetry(t *testing.T) {
+	simSandbox(t)
+	id := strings.Repeat("c", 32)
+	q := M{"operation_id": id, "slot": 2, "smdp": "test.invalid"}
+	hold := make(chan struct{})
+	euOpen = func(int, euProgress) (euSession, error) {
+		<-hold
+		return nil, errors.New("fixture unavailable")
+	}
+	defer func() {
+		close(hold)
+		simChangeLock.Lock() // Wait for the background worker before resetting the sandbox.
+		simChangeLock.Unlock()
+	}()
+	start := simAPI("euicc.download", q)
+	again := simAPI("euicc.download", q)
+	if start["accepted"] != true || again["accepted"] != true || start["started"] != true || again["started"] != false {
+		t.Fatal("running operation was not deduplicated")
+	}
+	for _, r := range []M{start, again, simAPI("euicc.download_status", q)} {
+		d := obj(r["download"])
+		if !truth(r["ok"]) || !truth(d["running"]) || d["slot"] != 2 || d["operation_id"] != id {
+			t.Fatal("running task lost its operation ID")
+		}
+	}
+}
+
 func TestEUDownloadUnknownNeverReplaysOrEnables(t *testing.T) {
 	simSandbox(t)
 	q := M{"activation_code": "LPA:1$test.invalid$private", "nickname": "fixture", "auto_enable": true, "auto_notify": false}

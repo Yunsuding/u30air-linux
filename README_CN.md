@@ -81,7 +81,7 @@ test -f .env || cp .env.example .env
 
 ## 主要功能
 
-- **Wi-Fi Calling 与短信**　在 **eSIM / VoWiFi** 选择卡槽和运营商，检查 IMS 注册及来电策略。网页音频需要浏览器信任的 HTTPS 或 SSH 转发到本机回环地址。断开音频后仍需单独挂断。可用功能取决于运营商和套餐。
+- **Wi-Fi Calling 与短信**　在 **eSIM / VoWiFi → 通话** 查看通信卡槽和注册状态，展开「来电策略与运营商配置」选择通信卡槽、运营商与接听方式。号码和写卡页的卡槽选择只用于管理 eSIM。网页音频需要浏览器信任的 HTTPS 或 SSH 转发到本机回环地址。断开音频后仍需单独挂断。可用功能取决于运营商和套餐。
 - **双卡与 eSIM**　支持上网卡切换、按 ICCID 统计流量、通过 `lpac` 管理配置文件，以及 Bark、Telegram 和 Webhook 短信通知。二维码可在本地识别，下载配置仍需联网访问运营商。
 - **分流与 Wi-Fi**　支持 Mihomo 多订阅合并、按终端指定 IPv4 和 IPv6 策略、热点设置和终端管理。
 - **电源与系统**　支持限充、插电回落、温度监测，以及 CPU、指示灯和 Wi-Fi 空闲策略调整。
@@ -90,7 +90,9 @@ test -f .env || cp .env.example .env
 
 | **全局概览大盘（5G SA 信号 / 实时吞吐 / 0mA 旁路 / 快捷锁频）** | **免读卡器网页 eSIM 扫码写卡与多号管理 (`lpac` + 离线 `jsQR`)** |
 | :---: | :---: |
-| ![全局概览大盘](./docs/screenshots/overview.png) | ![免读卡器网页 eSIM 写卡](./docs/screenshots/esim-provisioning.png) |
+| ![全局概览大盘](./docs/screenshots/overview.png) | ![免读卡器网页 eSIM 写卡](./docs/screenshots/esim-provisioning.jpg) |
+| **eSIM 号码管理与保号（模拟数据）** | **Wi-Fi 通话与来电策略（模拟数据）** |
+| ![eSIM 号码管理与保号（模拟数据）](./docs/screenshots/esim-profiles.jpg) | ![Wi-Fi 通话与来电策略（模拟数据）](./docs/screenshots/wifi-calling.jpg) |
 | **5 步蜂窝自检、双卡在线热切、无损 8 触点探测与 5G 锁频** | **双槽短信验证码自动提取、Bark / Telegram 推送与 USSD / 保号** |
 | ![双卡热切与 5G 锁频](./docs/screenshots/dual-sim-network.png) | ![短信验证码推送与 USSD](./docs/screenshots/sms-push.png) |
 | **单/多订阅自适应 Mihomo 融合、`XUDP` 协议徽章与出口探测** | **Mihomo 内核与 Geo 规则库网页更新** |

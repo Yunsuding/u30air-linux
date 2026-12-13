@@ -81,7 +81,7 @@ The Go console and IMS service run without Python. The platform still uses syste
 
 ## What you can manage
 
-- **Wi-Fi Calling and SMS** — Select the SIM and carrier under **eSIM / VoWiFi**. Check IMS registration and the incoming call policy. Browser audio needs trusted HTTPS or a loopback connection over SSH. Disconnecting audio leaves the call active until you hang up. Carrier support varies.
+- **Wi-Fi Calling and SMS** — Open **eSIM / VoWiFi → 通话** (Calls) to check the SIM in use and IMS registration. Expand **来电策略与运营商配置** to set the calling SIM, carrier and incoming call policy. The SIM selector on the Numbers and Provisioning tabs only controls eSIM management. Browser audio needs trusted HTTPS or a loopback connection over SSH. Disconnecting audio leaves the call active until you hang up. Carrier support varies.
 - **Dual SIM and eSIM** — Switch the data SIM, track quotas by ICCID, manage profiles with `lpac` and decode QR codes locally. Profile downloads require network access to the provider. SMS notifications support Bark, Telegram and webhooks.
 - **Routing and Wi-Fi** — Combine Mihomo subscriptions, assign per-client IPv4 and IPv6 policies, manage hotspots and inspect connected devices.
 - **Power and system** — Set charging thresholds and plug-in discharge policies, inspect thermal sensors and adjust CPU, LED and Wi-Fi idle settings.
@@ -90,7 +90,9 @@ The Go console and IMS service run without Python. The platform still uses syste
 
 | **Overview Dashboard (5G SA, Live Throughput & 0mA Bypass)** | **Reader-Free Web eSIM QR Provisioning (`lpac` + Offline `jsQR`)** |
 | :---: | :---: |
-| ![Overview Dashboard](./docs/screenshots/overview.png) | ![Reader-Free Web eSIM Provisioning](./docs/screenshots/esim-provisioning.png) |
+| ![Overview Dashboard](./docs/screenshots/overview.png) | ![Reader-Free Web eSIM Provisioning](./docs/screenshots/esim-provisioning.jpg) |
+| **eSIM Profiles and Renewal Reminders (Demo Data)** | **Wi-Fi Calling and Incoming Call Policy (Demo Data)** |
+| ![eSIM Profiles and Renewal Reminders (Demo Data)](./docs/screenshots/esim-profiles.jpg) | ![Wi-Fi Calling and Incoming Call Policy (Demo Data)](./docs/screenshots/wifi-calling.jpg) |
 | **5-Step Cellular Check, Dual-SIM Hot-Switch & 5G Band Lock** | **SMS OTP Extraction, Bark / Telegram Push, USSD & Call Keep-Alive** |
 | ![Dual-SIM Hot-Switch & Band Lock](./docs/screenshots/dual-sim-network.png) | ![SMS OTP Push & USSD](./docs/screenshots/sms-push.png) |
 | **Adaptive Multi-Subscription Mihomo Routing & `XUDP` Badges** | **Web Updater for Mihomo Kernel & Geo Databases** |

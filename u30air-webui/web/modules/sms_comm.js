@@ -198,55 +198,6 @@ function syncSmsPushSummary(res) {
       `).join('');
     }
   }
-
-  // 同步 eSIM 工作台顶部胶囊与子标签徽标
-  const tabFwd = document.getElementById('esim-tab-fwd-badge');
-  if (tabFwd) {
-    if (cfg.enabled && activeNames.length) {
-      tabFwd.innerText = '已开启';
-      tabFwd.className = 'px-1.5 py-0.5 rounded-full text-[10px] font-mono bg-emerald-500/20 text-emerald-300 border border-emerald-500/40';
-    } else if (activeNames.length) {
-      tabFwd.innerText = '待开启';
-      tabFwd.className = 'px-1.5 py-0.5 rounded-full text-[10px] font-mono bg-amber-500/15 text-amber-300 border border-amber-500/35';
-    } else {
-      tabFwd.innerText = '未配置';
-      tabFwd.className = 'px-1.5 py-0.5 rounded-full text-[10px] font-mono bg-slate-800 text-slate-400 border border-slate-700';
-    }
-  }
-
-  const heroTg = document.getElementById('esim-hero-tg-pill');
-  if (heroTg) {
-    if (cfg.tg_configured && cfg.enabled) {
-      heroTg.innerText = bt.running ? '🤖 TG 转发 + Bot 运行中' : '🤖 TG 转发已开启';
-      heroTg.className = 'px-2 py-0.5 rounded-lg bg-emerald-500/15 hover:border-emerald-400/50 text-emerald-300 border border-emerald-500/35 font-mono transition';
-    } else if (cfg.enabled && activeNames.length) {
-      heroTg.innerText = `🤖 转发: ${activeNames.join('+')}`;
-      heroTg.className = 'px-2 py-0.5 rounded-lg bg-cyan-500/15 hover:border-cyan-400/50 text-cyan-300 border border-cyan-500/35 font-mono transition';
-    } else if (activeNames.length) {
-      heroTg.innerText = `🤖 ${activeNames.join('+')} (总开关关)`;
-      heroTg.className = 'px-2 py-0.5 rounded-lg bg-amber-500/15 hover:border-amber-400/50 text-amber-300 border border-amber-500/35 font-mono transition';
-    } else {
-      heroTg.innerText = '🤖 TG/转发: 未配置';
-      heroTg.className = 'px-2 py-0.5 rounded-lg bg-slate-900/90 hover:border-sky-500/40 text-slate-400 border border-slate-800 font-mono transition';
-    }
-  }
-
-  const inboxPill = document.getElementById('vowifi-inbox-fwd-pill');
-  if (inboxPill) {
-    if (cfg.tg_configured && cfg.enabled) {
-      inboxPill.innerText = '🤖 TG 自动转发: 已开启 →';
-      inboxPill.className = 'px-2 py-0.5 rounded-full text-[10px] font-mono bg-emerald-500/15 hover:border-emerald-400/50 text-emerald-300 border border-emerald-500/35 transition';
-    } else if (cfg.enabled && activeNames.length) {
-      inboxPill.innerText = `🤖 转发已开 (${activeNames.join('+')}) →`;
-      inboxPill.className = 'px-2 py-0.5 rounded-full text-[10px] font-mono bg-cyan-500/15 hover:border-cyan-400/50 text-cyan-300 border border-cyan-500/35 transition';
-    } else if (activeNames.length) {
-      inboxPill.innerText = '🤖 已配置转发 (总开关未开) →';
-      inboxPill.className = 'px-2 py-0.5 rounded-full text-[10px] font-mono bg-amber-500/15 hover:border-amber-400/50 text-amber-300 border border-amber-500/35 transition';
-    } else {
-      inboxPill.innerText = '🤖 配置 TG / 短信转发 →';
-      inboxPill.className = 'px-2 py-0.5 rounded-full text-[10px] font-mono bg-slate-900 hover:border-sky-500/40 text-slate-400 border border-slate-700 transition';
-    }
-  }
 }
 
 async function loadCommPushConfig() {

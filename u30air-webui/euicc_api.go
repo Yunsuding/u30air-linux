@@ -1,12 +1,14 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
 	"maps"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,12 +16,17 @@ import (
 	"time"
 )
 
+var euOperationID = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
 var euState = struct {
 	sync.Mutex
 	view      [3]M
 	at        [3]time.Time
 	attempted [3]bool
 	job       M
+	// Keep only IDs after a job is replaced. Never retain activation codes.
+	accepted map[string]bool
+	request  [sha256.Size]byte
 }{job: M{"running": false, "slot": 2, "phase": "idle", "smdp": "", "msg": "", "ok": nil, "error": "", "apdu_count": 0, "logs": []string{}, "started_at": 0, "finished_at": 0, "new_iccid": "", "new_iccid_masked": ""}}
 
 func euCacheGet(slot int) M {
@@ -57,6 +64,9 @@ func euCachePut(slot int, view M) {
 func euJobStatus() M {
 	euState.Lock()
 	defer euState.Unlock()
+	return euJobStatusLocked()
+}
+func euJobStatusLocked() M {
 	r := maps.Clone(euState.job)
 	r["logs"] = slices.Clone(arr(r["logs"]))
 	start, end := num(r["started_at"], 0), num(r["finished_at"], 0)
@@ -66,6 +76,20 @@ func euJobStatus() M {
 	r["elapsed_s"] = max(0, end-start)
 	return r
 }
+
+func euDownloadID(q M) (string, bool) {
+	raw, present := q["operation_id"]
+	id, ok := raw.(string)
+	return id, !present || ok && euOperationID.MatchString(id)
+}
+
+func euDownloadResultLocked(id string, slot int) M {
+	if euState.job["operation_id"] != id || slot != 0 && euState.job["slot"] != slot {
+		return euUnknown("写卡任务无法匹配，结果待核实，请刷新号码和回执，勿重复提交激活码")
+	}
+	return M{"ok": 1, "download": euJobStatusLocked()}
+}
+
 func euWith(slot int, progress euProgress, fn func(euSession) M) M {
 	unlock, err := simATGuard(slot, 20)
 	if err != nil {
@@ -334,18 +358,58 @@ func euChange(slot int, verb string, q M, postDownload, autoReset bool) (res M) 
 	return res
 }
 
+// Only a preflight rejection permits the caller to discard the operation ID.
+func euRejectDownload(msg string) M {
+	return M{"ok": 0, "accepted": false, "error": msg}
+}
+
 func euStartDownload(slot int, q M, async bool) M {
+	id, valid := euDownloadID(q)
+	if !valid {
+		return euRejectDownload("无效的写卡操作编号")
+	}
 	parsed := euParse(q)
 	if !truth(parsed["ok"]) {
+		parsed["accepted"] = false
 		return parsed
 	}
+	var request [sha256.Size]byte
+	if id != "" {
+		data, err := json.Marshal(q)
+		if err != nil {
+			return euRejectDownload("无效的写卡参数")
+		}
+		request = sha256.Sum256(data)
+	}
+	// Check and reserve under the same lock. A retry can arrive while the
+	// initial HTTP response is still in flight, or after a different job.
+	euState.Lock()
+	if euState.accepted[id] {
+		defer euState.Unlock()
+		r := euDownloadResultLocked(id, slot)
+		if !truth(r["ok"]) {
+			return r
+		}
+		if request != euState.request {
+			return euUnknown("写卡操作编号与原请求不符，请核对卡片状态")
+		}
+		r["accepted"], r["started"], r["slot"] = true, false, slot
+		return r
+	}
 	if !simChangeLock.TryLock() {
-		return failure("当前正在操作 SIM 或 eSIM，请稍后重试")
+		euState.Unlock()
+		return euRejectDownload("当前正在操作 SIM 或 eSIM，请稍后重试")
 	}
 	q = maps.Clone(q)
 	now := time.Now()
-	euState.Lock()
-	euState.job = M{"running": true, "slot": slot, "smdp": parsed["smdp"], "phase": "starting", "msg": "正在连接运营商发起写卡会话",
+	if id != "" {
+		if euState.accepted == nil {
+			euState.accepted = make(map[string]bool)
+		}
+		euState.accepted[id] = true
+	}
+	euState.request = request
+	euState.job = M{"running": true, "operation_id": id, "slot": slot, "smdp": parsed["smdp"], "phase": "starting", "msg": "正在连接运营商发起写卡会话",
 		"apdu_count": 0, "started_at": now.Unix(), "finished_at": 0, "ok": nil, "error": "", "new_iccid": "", "new_iccid_masked": "",
 		"enable_result": nil, "notification_sync": nil, "warning": "", "needs_confirmation": false, "logs": []string{"[" + now.Format("15:04:05") + "] 启动写卡任务"}}
 	euState.Unlock()
@@ -405,6 +469,14 @@ func euStartDownload(slot int, q M, async bool) M {
 		euState.Lock()
 		for _, key := range []string{"ok", "error", "new_iccid", "new_iccid_masked", "enable_result", "notification_sync", "warning", "needs_confirmation"} {
 			if v, ok := res[key]; ok {
+				if id != "" && key == "new_iccid" {
+					continue // Tracked browser jobs only need the masked ICCID.
+				}
+				if id != "" && key == "enable_result" {
+					enable := maps.Clone(obj(v))
+					delete(enable, "iccid")
+					v = enable
+				}
 				euState.job[key] = v
 			}
 		}
@@ -419,22 +491,38 @@ func euStartDownload(slot int, q M, async bool) M {
 	}
 	initial := euJobStatus()
 	go worker()
-	return M{"ok": 1, "started": true, "slot": slot, "smdp": parsed["smdp"], "download": initial}
+	return M{"ok": 1, "accepted": true, "started": true, "slot": slot, "smdp": parsed["smdp"], "download": initial}
 }
 
 func euAPI(method string, q M) M {
+	invalid := failure
+	if method == "euicc.download" {
+		invalid = euRejectDownload
+	}
 	slot := simSlot(q, 2)
 	if slot == 0 {
-		return failure("无效的 SIM 卡槽")
+		return invalid("无效的 SIM 卡槽")
 	}
 	eid := str(q["eid"])
 	if eid != "" && !euIDRE.MatchString(eid) {
-		return failure("无效的芯片 EID，请刷新卡槽")
+		return invalid("无效的芯片 EID，请刷新卡槽")
 	}
 	verb := strings.TrimPrefix(method, "euicc.")
 	switch verb {
 	case "download_status":
-		return M{"ok": 1, "download": euJobStatus()}
+		id, valid := euDownloadID(q)
+		if !valid {
+			return failure("无效的写卡操作编号")
+		}
+		if id == "" {
+			return M{"ok": 1, "download": euJobStatus()}
+		}
+		if q["slot"] == nil {
+			slot = 0 // An ID alone can identify a job on either slot.
+		}
+		euState.Lock()
+		defer euState.Unlock()
+		return euDownloadResultLocked(id, slot)
 	case "parse_lpa":
 		return euParse(q)
 	case "download":

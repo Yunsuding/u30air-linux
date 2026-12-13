@@ -13,6 +13,8 @@ VOWIFI_CONTROL_LOCK = threading.Lock()
 VOWIFI_CONTROL_VERSION = 0
 EUICC_OVERVIEW_TTL = 20.0
 EUICC_OVERVIEW_CACHE = {1: {"time": 0.0, "data": None}, 2: {"time": 0.0, "data": None}}
+# Recovery images share the browser UI with the Go panel.
+_EUICC_ACCEPTED_IDS = set()
 EUICC_DOWNLOAD_STATE = {
     "running": False,
     "slot": 2,
@@ -137,6 +139,9 @@ def get_euicc_overview_cached(slot=2, force=False):
 
 
 def start_euicc_download_job(req_data):
+    operation_id = req_data.get("operation_id", "")
+    if "operation_id" in req_data and (not isinstance(operation_id, str) or not re.fullmatch(r"[0-9a-f]{32}", operation_id)):
+        return {"ok": 0, "error": "无效的写卡操作编号"}
     mod = _get_euicc_module()
     if mod is None:
         return {"ok": 0, "error": "mu300-euicc 管理组件尚未安装"}
@@ -166,11 +171,16 @@ def start_euicc_download_job(req_data):
                     break
 
     with EUICC_STATE_LOCK:
+        if operation_id in _EUICC_ACCEPTED_IDS:
+            return {"ok": 0, "needs_confirmation": True, "error": "写卡请求已受理，请核对号码与回执"}
         if EUICC_CHANGE_LOCK.locked():
             return {"ok": 0, "error": "当前正在操作 eSIM，请稍后重试"}
         if EUICC_DOWNLOAD_STATE["running"]:
             return {"ok": 0, "error": "当前已有正在执行的 eSIM 下载写卡任务，请等待其完成"}
+        if operation_id:
+            _EUICC_ACCEPTED_IDS.add(operation_id)
         EUICC_DOWNLOAD_STATE.update({
+            "operation_id": operation_id,
             "running": True,
             "slot": s_num,
             "smdp": parsed["smdp"],
@@ -512,7 +522,13 @@ def handle_euicc_api(method, req_data):
         return get_euicc_overview_cached(slot=s_num, force=bool(req_data.get("force", False)))
 
     if method == "euicc.download_status":
-        return get_euicc_download_status()
+        result = get_euicc_download_status()
+        task = result["download"]
+        if "operation_id" in req_data and (not req_data["operation_id"]
+                or req_data["operation_id"] != task.get("operation_id")
+                or ("slot" in req_data and s_num != task.get("slot"))):
+            return {"ok": 0, "needs_confirmation": True, "error": "写卡任务不匹配，请核对号码与回执"}
+        return result
 
     mod = _get_euicc_module()
     if mod is None:
@@ -534,7 +550,10 @@ def handle_euicc_api(method, req_data):
         return {"ok": 0, "error": "请指定有效回执序号，或明确选择全部"}
 
     if method == "euicc.download":
-        return start_euicc_download_job(req_data)
+        result = start_euicc_download_job(req_data)
+        if not result.get("needs_confirmation"):
+            result["accepted"] = bool(result.get("ok"))
+        return result
 
     if method == "euicc.set_phone":
         ph_res = save_sim_card_profile({
