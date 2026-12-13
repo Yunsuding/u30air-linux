@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -204,6 +205,24 @@ func activeSlot() int {
 	}
 	return 0
 }
+
+const maxBackupRequest = 6 << 20 // mu300-api limit after JSON escaping
+
+var backupImportLock sync.Mutex
+
+// The system has one replaceable job, and its "started" field has only second
+// precision. The marker is rewritten once per job, even for two of the same kind.
+func backupJobRevision() string {
+	info, err := os.Stat(pathFor("/run/mu300-api/job/started"))
+	if os.IsNotExist(err) {
+		return "none"
+	}
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		return ""
+	}
+	return strconv.FormatInt(info.ModTime().UnixNano(), 10)
+}
+
 func muAPI(method string, q M) M {
 	var env []string
 	if q == nil {
@@ -232,10 +251,36 @@ func muAPI(method string, q M) M {
 	switch group {
 	case "ussd", "sms", "radio", "sim", "at":
 		timeout = 95 * time.Second
+	case "backup":
+		timeout = 145 * time.Second
+	}
+	var revision string
+	if method == "backup.import" {
+		if !backupImportLock.TryLock() {
+			return M{"ok": 0, "accepted": false, "error": "busy"}
+		}
+		defer backupImportLock.Unlock()
+		file, _ := q["file"].(string)
+		if len(file) == 0 || len(file) > 4<<20 {
+			return M{"ok": 0, "accepted": false, "error": "invalid_backup_size"}
+		}
+		revision = backupJobRevision()
+		if expected, exists := q["expected_job"]; exists {
+			if revision == "" || expected != revision {
+				return M{"ok": 0, "accepted": false, "error": "job_changed"}
+			}
+			q = maps.Clone(q)
+			delete(q, "expected_job")
+		}
+	} else if method == "job.status" {
+		revision = backupJobRevision()
 	}
 	b, e := json.Marshal(q)
 	if e != nil {
 		return failure("invalid_request")
+	}
+	if method == "backup.import" && len(b) > maxBackupRequest {
+		return M{"ok": 0, "accepted": false, "error": "payload_too_large"}
 	}
 	out, e := runEnv(timeout, env, b, "/usr/local/bin/mu300-api", method)
 	if errors.Is(e, context.DeadlineExceeded) {
@@ -245,6 +290,27 @@ func muAPI(method string, q M) M {
 	for i := len(lines) - 1; i >= 0; i-- {
 		var result M
 		if json.Unmarshal([]byte(lines[i]), &result) == nil && result != nil {
+			if method == "backup.import" {
+				after := backupJobRevision()
+				switch {
+				case !truth(result["ok"]):
+					result["accepted"] = false
+				case truth(q["dry_run"]):
+					if after == "" || after != revision {
+						return M{"ok": 0, "accepted": false, "error": "job_changed"}
+					}
+					result["job_revision"] = after
+				case result["job"] == "backup-import":
+					if after == "" || after == "none" || after == revision {
+						return M{"ok": 0, "needs_confirmation": true, "error": "unknown_job"}
+					}
+					result["job_revision"] = after
+				}
+			} else if method == "job.status" && obj(result["job"])["kind"] == "backup-import" {
+				if revision != "" && revision != "none" && revision == backupJobRevision() {
+					result["job_revision"] = revision
+				}
+			}
 			return result
 		}
 	}

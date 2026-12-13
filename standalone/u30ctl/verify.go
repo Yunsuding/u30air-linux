@@ -33,6 +33,10 @@ echo '目标设备和依赖检查通过'
 `
 
 func (d *device) verifyWeb(root, port string, live bool) error {
+	return d.checkWeb(root, port, live, nil)
+}
+
+func (d *device) checkWeb(root, port string, live bool, restored []byte) error {
 	cfg, e := loadEnv(root)
 	if e != nil {
 		return e
@@ -81,30 +85,42 @@ func (d *device) verifyWeb(root, port string, live bool) error {
 	defer get("/api/logout", map[string]string{})
 	web := filepath.Join(root, "u30air-webui", "web")
 	count := 0
-	err := filepath.WalkDir(web, func(name string, f fs.DirEntry, e error) error {
-		if e != nil || f.IsDir() {
-			return e
+	if restored != nil {
+		// The checkout may contain a different release. Verify the running
+		// panel's core assets against its own embedded, pre-checked bytes.
+		for _, route := range []string{"/index.html", "/app.js", "/app.css"} {
+			data, e := get(route, nil)
+			if e != nil || len(data) == 0 || !bytes.Contains(restored, data) {
+				return fmt.Errorf("回退后的网页资源不匹配 %s", route)
+			}
+			count++
 		}
-		local, e := os.ReadFile(name)
-		if e != nil {
-			return e
+	} else {
+		err := filepath.WalkDir(web, func(name string, f fs.DirEntry, e error) error {
+			if e != nil || f.IsDir() {
+				return e
+			}
+			local, e := os.ReadFile(name)
+			if e != nil {
+				return e
+			}
+			rel, e := filepath.Rel(web, name)
+			if e != nil {
+				return e
+			}
+			data, e := get("/"+filepath.ToSlash(rel), nil)
+			if e != nil {
+				return e
+			}
+			if !bytes.Equal(local, data) && !bytes.Equal(bytes.ReplaceAll(local, []byte("\r\n"), []byte("\n")), data) {
+				return fmt.Errorf("静态文件不一致 %s 本地 %d 设备 %d", rel, len(local), len(data))
+			}
+			count++
+			return nil
+		})
+		if err != nil {
+			return err
 		}
-		rel, e := filepath.Rel(web, name)
-		if e != nil {
-			return e
-		}
-		data, e := get("/"+filepath.ToSlash(rel), nil)
-		if e != nil {
-			return e
-		}
-		if !bytes.Equal(local, data) && !bytes.Equal(bytes.ReplaceAll(local, []byte("\r\n"), []byte("\n")), data) {
-			return fmt.Errorf("静态文件不一致 %s 本地 %d 设备 %d", rel, len(local), len(data))
-		}
-		count++
-		return nil
-	})
-	if err != nil {
-		return err
 	}
 	fmt.Printf("登录和 %d 个静态文件校验通过\n", count)
 	for _, name := range strings.Fields("auth/status realtime_net battery cellular/ip cellular_qos overview logs/status bluetooth/status") {

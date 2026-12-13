@@ -73,7 +73,7 @@ func commDrainVoice() {
 		meta["iccid_masked"] = id
 		meta["card_phone"] = cmp.Or(str(meta["card_phone"]), voPhone(phones, id))
 		meta["card_label"] = cmp.Or(str(meta["card_label"]), labels[id], labels[fmt.Sprintf("slot:%d", slot)])
-		if r := commPush(title, body, category, str(meta["otp_code"]), meta, true); str(r["error"]) == "通知队列不可写，请检查状态" {
+		if r := commPush(title, body, category, str(meta["otp_code"]), meta, true); truth(r["queue_error"]) {
 			keep = true
 			break
 		}
@@ -90,7 +90,6 @@ type commWatcher struct {
 	clip              int
 	offsets           map[string]int64
 	rings             map[string]time.Time
-	seen              []string
 	lastSMS, lastKeep time.Time
 }
 
@@ -172,34 +171,99 @@ func (w *commWatcher) scan(slot int, path string, cfg M) bool {
 	}
 	return sms
 }
+func commSMSCard(slot int) string {
+	cid := strings.ToUpper(str(obj(simSlotCache()[fmt.Sprint(slot-1)])["iccid"]))
+	if simCIDRE.MatchString(cid) {
+		return commDigest(cid)[:24]
+	}
+	return fmt.Sprintf("slot:%d", slot)
+}
+
+func commSMSKey(card string, msg M) string {
+	// A modem may reuse an index. Never write the sender, OTP or body to the seen file.
+	fields := []string{card, str(msg["id"]), str(msg["time"]), simFirst(msg["sender"], msg["number"]), str(msg["text"])}
+	return commDigest(string(commJSON(fields)))[:24]
+}
+
+func commQueueSMS(slot int, msg M, category, key string) bool {
+	sender := simFirst(msg["sender"], msg["number"], "未知号码")
+	otp := simFirst(msg["otp_code"], commOTP(str(msg["text"])))
+	title := fmt.Sprintf("[SIM %d 新短信] 来自 %s", slot, sender)
+	if category == "flash_sms" {
+		label := "来自 " + sender
+		if otp != "" {
+			label = "验证码 " + otp
+		}
+		title = fmt.Sprintf("[SIM %d 闪切接码] %s", slot, label)
+	}
+	body := fmt.Sprintf("发件人: %s\n时间: %s\n内容: %s", sender, str(msg["time"]), str(msg["text"]))
+	job := pushJob{Title: title, Body: body, Category: category, OTP: otp, Meta: M{"slot": slot, "sender": sender}, cellularKey: key}
+	return !truth(pushDispatch(job, false, true)["queue_error"])
+}
+
+// A full snapshot (including an empty inbox) establishes a silent baseline.
+// A flash capture is a delta, so it must never initialize a card by itself.
+func commTrackSMS(slot int, card string, rows []M, category string) {
+	err := commEdit(commSeen, func(doc M) error {
+		cards := commListOf(doc["sms_cards"])
+		pos := slices.IndexFunc(cards, func(c M) bool { return c["card"] == card })
+		state := M{"card": card}
+		if pos >= 0 {
+			state = cards[pos]
+		}
+		seen := commStrings(state["seen"])
+		baseline := category != "flash_sms" && !truth(state["ready"])
+		dirty := baseline
+		// Include older rows in the baseline so that deleting a recent message
+		// cannot turn the next row below the normal scan window into a new SMS.
+		if category == "sms" && !baseline {
+			rows = rows[:min(100, len(rows))]
+		} else if category != "flash_sms" {
+			rows = rows[:min(400, len(rows))]
+		}
+		for i := len(rows) - 1; i >= 0; i-- {
+			msg := rows[i]
+			key := commSMSKey(card, msg)
+			if slices.Contains(seen, key) {
+				continue
+			}
+			if category != "" && !baseline && !commQueueSMS(slot, msg, category, key) {
+				continue // Retry on the next observation if the queue could not be written.
+			}
+			dirty = true
+			seen = append(seen, key)
+		}
+		if !dirty {
+			return commNoChange
+		}
+		if baseline {
+			state["ready"] = true
+		}
+		state["seen"] = seen[max(0, len(seen)-400):]
+		if pos >= 0 {
+			cards = slices.Delete(cards, pos, pos+1)
+		}
+		cards = append(cards, state)
+		doc["sms_cards"] = cards[max(0, len(cards)-16):]
+		return nil
+	})
+	if err != nil {
+		commEvent("sms", "短信去重记录不可用", fmt.Sprintf("请检查 SIM %d 的通知记录", slot), false)
+	}
+}
+
 func (w *commWatcher) pollSMS(slot int, send bool) {
+	card := commSMSCard(slot)
 	r := commList(slot)
-	if !truth(r["ok"]) {
+	if !truth(r["ok"]) || commSMSCard(slot) != card {
 		return
 	}
 	rows := commListOf(r["messages"])
-	dirty := false
-	for i := min(100, len(rows)) - 1; i >= 0; i-- {
-		msg := rows[i]
-		sig := fmt.Sprintf("%d:%s:%s", slot, str(msg["id"]), str(msg["time"]))
-		if slices.Contains(w.seen, sig) {
-			continue
-		}
-		if send {
-			sender, otp := cmp.Or(str(msg["sender"]), str(msg["number"]), "未知号码"), str(msg["otp_code"])
-			title := fmt.Sprintf("[SIM %d 新短信] 来自 %s", slot, sender)
-			body := fmt.Sprintf("发件人: %s\n时间: %s\n内容: %s", sender, str(msg["time"]), str(msg["text"]))
-			if r := commPush(title, body, "sms", otp, M{"slot": slot, "sender": sender}, true); str(r["error"]) == "通知队列不可写，请检查状态" {
-				continue
-			}
-		}
-		dirty = true
-		w.seen = append(w.seen, sig)
-		w.seen = w.seen[max(0, len(w.seen)-400):]
+	category := ""
+	if send {
+		category = "sms"
 	}
-	if dirty {
-		_ = saveJSON(commSeen, M{"sms": w.seen})
-	}
+	commTrackSMS(slot, card, rows, category)
 }
 func (w *commWatcher) round() {
 	start := time.Now()
@@ -223,9 +287,10 @@ func (w *commWatcher) round() {
 		}
 	}
 	enabled := truth(cfg["enabled"]) && truth(cfg["push_sms"])
+	prime := slot != 0 && w.lastSMS.IsZero()
 	for i, path := range []string{"/run/mu300-at/urc/stty_nr0.log", "/run/mu300-at4/urc/stty_nr3.log"} {
 		target := i + 1
-		if w.scan(target, path, cfg) || target == slot && enabled && time.Since(w.lastSMS) >= 35*time.Second {
+		if w.scan(target, path, cfg) || enabled && (prime || target == slot && time.Since(w.lastSMS) >= 35*time.Second) {
 			w.pollSMS(target, enabled)
 			if target == slot {
 				w.lastSMS = time.Now()
@@ -239,10 +304,7 @@ func commWatch(ctx context.Context) {
 		return
 	case <-time.After(8 * time.Second):
 	}
-	w := commWatcher{offsets: map[string]int64{}, rings: map[string]time.Time{}, seen: commStrings(readJSON(commSeen)["sms"])}
-	if slot := simActive(); slot > 0 && len(w.seen) == 0 {
-		w.pollSMS(slot, false)
-	}
+	w := commWatcher{offsets: map[string]int64{}, rings: map[string]time.Time{}}
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
 	for ctx.Err() == nil {

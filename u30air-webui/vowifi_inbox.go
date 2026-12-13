@@ -232,13 +232,21 @@ func voGroup(rows []M, q M, labels, phones map[string]string) M {
 	slices.SortStableFunc(cards, func(a, b M) int {
 		return cmp.Or(num(a["slot"], 0)-num(b["slot"], 0), strings.Compare(str(a["label"]), str(b["label"])))
 	})
+	// The panel needs both views. In compact responses each message appears
+	// once, with indexes into the sorted timeline for the conversation view.
+	compact := q["compact"] == true
 	grouped := map[string]M{}
-	for _, item := range items {
+	for index, item := range items {
 		base := cmp.Or(str(item["iccid_masked"]), "SIM "+str(item["slot"])) + "::"
 		key := base + strings.ToLower(strings.TrimSpace(str(item["peer"])))
 		t := grouped[key]
 		if t == nil {
-			t = M{"thread_id": base + str(item["peer"]), "channels": []string{}, "messages": []M{}, "total_count": 0, "unread_count": 0, "last_otp": item["otp_code"]}
+			t = M{"thread_id": base + str(item["peer"]), "channels": []string{}, "total_count": 0, "unread_count": 0, "last_otp": item["otp_code"]}
+			if compact {
+				t["message_indexes"] = []int{}
+			} else {
+				t["messages"] = []M{}
+			}
 			for _, k := range strings.Fields("peer slot iccid_masked card_label card_phone") {
 				t[k] = item[k]
 			}
@@ -254,16 +262,28 @@ func voGroup(rows []M, q M, labels, phones map[string]string) M {
 			slices.Sort(channels)
 			t["channels"] = channels
 		}
-		t["messages"] = append(t["messages"].([]M), item)
+		if compact {
+			t["message_indexes"] = append(t["message_indexes"].([]int), index)
+		} else {
+			t["messages"] = append(t["messages"].([]M), item)
+		}
 		t["total_count"] = num(t["total_count"], 0) + 1
 		if truth(item["unread"]) {
 			t["unread_count"] = num(t["unread_count"], 0) + 1
 		}
 	}
-	for _, t := range threads {
-		slices.Reverse(t["messages"].([]M))
+	result := M{"ok": 1, "total_unread": total, "count": len(items), "thread_count": len(threads), "cards": cards, "threads": threads, "items": items}
+	if compact {
+		for _, t := range threads {
+			slices.Reverse(t["message_indexes"].([]int))
+		}
+	} else {
+		for _, t := range threads {
+			slices.Reverse(t["messages"].([]M))
+		}
+		result["messages"] = items[:min(len(items), max(1, num(q["limit"], 100)))]
 	}
-	return M{"ok": 1, "total_unread": total, "count": len(items), "thread_count": len(threads), "cards": cards, "threads": threads, "items": items, "messages": items[:min(len(items), max(1, num(q["limit"], 100)))]}
+	return result
 }
 
 var voAudioName = regexp.MustCompile(`^[A-Za-z0-9_-]{4,80}\.(wav|amr|awb|mp3|ogg|flac)$`)

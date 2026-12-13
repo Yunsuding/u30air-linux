@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>U30Air Linux · 智能控制台</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='1' x2='1' y2='0'%3E%3Cstop offset='0' stop-color='%2306b6d4'/%3E%3Cstop offset='1' stop-color='%234f46e5'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Ctext x='32' y='41' text-anchor='middle' fill='%23fff' font-family='system-ui,sans-serif' font-weight='900' font-size='26'%3E5G%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/app.css?v=8ad0598c">
+  <link rel="stylesheet" href="/app.css?v=e65bafbc">
 </head>
 <body class="bg-[#0b0f19] text-slate-200 font-sans antialiased min-h-screen flex flex-col scrollbar-thin selection:bg-cyan-500 selection:text-white relative">
 
@@ -2905,21 +2905,31 @@
     <!-- ========================================================================= -->
     <section id="panel-backup" class="tab-panel space-y-5 hidden">
       <div class="glass-card rounded-2xl p-5 space-y-4">
-        <h3 class="font-semibold text-white pb-3 border-b border-slate-800">配置备份与一键恢复</h3>
-        <p class="text-xs text-slate-400">导出 U30 Air 的全部网络、Wi-Fi、VPN、频段锁定及防火墙配置为 JSON 备份包：</p>
+        <h3 class="font-semibold text-white pb-3 border-b border-slate-800">配置备份与恢复</h3>
+        <p class="text-xs text-slate-400">备份包含设备支持的 Wi-Fi、移动网络、VPN、频段锁定等设置。它不包含系统镜像、eSIM 卡片或短信记录。</p>
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
           <div class="p-4 bg-slate-900/60 border border-slate-800 rounded-xl space-y-3">
             <div class="text-sm font-semibold text-white">导出备份配置</div>
-            <p class="text-xs text-slate-500">将当前设置打包为 JSON 下载到本机保存</p>
+            <p class="text-xs text-slate-400">下载的 JSON 文件可能包含 Wi-Fi 密码和订阅密钥。请在可信网络操作并妥善保管。</p>
             <button type="button" data-action="exportBackup" class="px-4 py-2 bg-cyan-600 hover:bg-cyan-500 text-black font-bold text-xs rounded-xl transition">下载备份包</button>
           </div>
           <div class="p-4 bg-slate-900/60 border border-slate-800 rounded-xl space-y-3">
             <div class="text-sm font-semibold text-white">还原备份配置</div>
-            <p class="text-xs text-slate-500">上传之前导出的 JSON 备份文件以快速恢复</p>
-            <div class="flex flex-wrap items-center gap-2">
-              <input type="file" id="backup-file-input" accept=".json,.enc" class="text-xs text-slate-400">
-              <button type="button" data-action="importBackupFile" class="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs rounded-xl transition">上传并恢复</button>
-            </div>
+            <label for="backup-file-input" class="block text-xs text-slate-400">选择同型号设备的 JSON 或加密 ENC 备份，最大 4 MiB。</label>
+            <input type="file" id="backup-file-input" accept=".json,.enc" class="w-full text-xs text-slate-300">
+            <input type="password" id="backup-passphrase" autocomplete="off" aria-label="备份口令" placeholder="仅加密备份需要口令" class="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white">
+            <p class="text-xs text-slate-400">先上传至本设备校验，确认后再恢复。跳过登录密码和 SSH 公钥。</p>
+            <button type="button" id="btn-backup-import" data-action="importBackupFile" class="px-4 py-2 bg-cyan-600 hover:bg-cyan-500 text-black font-semibold text-xs rounded-xl transition">校验并预览</button>
+            <p id="backup-import-status" role="status" class="text-xs text-slate-300"></p>
+            <dialog id="backup-preview" aria-labelledby="backup-preview-title" class="m-auto w-11/12 max-w-xl space-y-4 rounded-2xl border border-slate-700 bg-slate-900 p-5 text-slate-200">
+              <h4 id="backup-preview-title" class="font-semibold text-white">确认恢复以下设置</h4>
+              <pre id="backup-plan" class="max-h-64 overflow-y-auto whitespace-pre-wrap break-all rounded-xl bg-slate-950 p-3 text-xs"></pre>
+              <p class="text-xs text-amber-300">恢复可能覆盖现有配置并中断连接。请核对变更，确保已保存当前配置。</p>
+              <form method="dialog" class="flex flex-wrap justify-end gap-2">
+                <button value="cancel" autofocus class="rounded-xl bg-slate-800 px-4 py-2 text-xs">取消</button>
+                <button value="restore" class="rounded-xl bg-cyan-500 px-4 py-2 text-xs font-semibold text-slate-950">确认恢复</button>
+              </form>
+            </dialog>
           </div>
         </div>
       </div>
@@ -3117,6 +3127,6 @@
   </div>
 
   <!-- 核心逻辑脚本 (模块化外置强缓存) -->
-  <script src="/app.js?v=6fb554c2" defer></script>
+  <script src="/app.js?v=a37f523e" defer></script>
 </body>
 </html>

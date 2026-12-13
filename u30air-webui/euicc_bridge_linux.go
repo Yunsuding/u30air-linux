@@ -18,6 +18,18 @@ import (
 
 func init() {
 	euPlatformSession = euStartLinux
+	euLockDeploy = func(path string) (func(), error) {
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
+		if err != nil {
+			return nil, errors.New("无法打开部署互斥锁，已取消写卡")
+		}
+		if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+			f.Close()
+			return nil, errors.New("设备正在部署、恢复或写卡，无法操作 eSIM")
+		}
+		// Never unlink the lock file: installers must open the same inode.
+		return func() { f.Close() }, nil
+	}
 	euControlBusy = func(path string) bool {
 		f, e := os.Open(path)
 		if e != nil {

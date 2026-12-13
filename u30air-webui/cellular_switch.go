@@ -234,15 +234,19 @@ func simFlashWorker(ctx context.Context, orig, target, duration int, early, radi
 	if e := simLiveBrokers(true); e != nil {
 		return fail("双卡通道未就绪")
 	}
+	card := commSMSCard(target)
 	seen := map[string]bool{}
 	read := func(initial bool) bool {
 		messages := callBackend("comm", "sms.list", M{"slot": target})
-		if !truth(messages["ok"]) {
+		if !truth(messages["ok"]) || commSMSCard(target) != card {
 			return false
 		}
-		for _, raw := range arr(messages["messages"]) {
-			msg := obj(raw)
-			key := str(msg["id"]) + ":" + str(msg["time"])
+		rows := commListOf(messages["messages"])
+		if initial {
+			commTrackSMS(target, card, rows, "")
+		}
+		for _, msg := range rows {
+			key := commSMSKey(card, msg)
 			if !initial && !seen[key] {
 				captured = append(captured, msg)
 			}
@@ -262,7 +266,12 @@ func simFlashWorker(ctx context.Context, orig, target, duration int, early, radi
 		return fail("无法保存闪切恢复信息")
 	}
 	issue := ""
-	defer func() { result = simFlashFinish(orig, held, captured, issue) }()
+	defer func() {
+		result = simFlashFinish(orig, held, captured, issue)
+		if len(captured) != 0 {
+			commTrackSMS(target, card, captured, "flash_sms")
+		}
+	}()
 	if e := simSwitch(target, 25, false, radio || held); e != nil || simObserve().slot != target {
 		issue = "切往接码卡失败"
 		return
@@ -291,18 +300,6 @@ func simFlashWorker(ctx context.Context, orig, target, duration int, early, radi
 				}
 			}
 		}
-	}
-}
-func simFlashPush(target int, result M) {
-	for _, raw := range arr(result["captured_sms"]) {
-		m := obj(raw)
-		sender := simFirst(m["sender"], "未知号码")
-		otp := simFirst(m["otp_code"], commOTP(str(m["text"])))
-		label := "来自 " + sender
-		if otp != "" {
-			label = "验证码 " + otp
-		}
-		commPush(fmt.Sprintf("[SIM %d 闪切接码] %s", target, label), fmt.Sprintf("发件人: %s\n时间: %s\n内容: %s", sender, str(m["time"]), str(m["text"])), "flash_sms", otp, M{"slot": target, "sender": sender}, true)
 	}
 }
 func simBegin(q M, flash bool, reason string) M {
@@ -353,7 +350,6 @@ func simBegin(q M, flash bool, reason string) M {
 			cancel()
 			simUpdate(true, res)
 			simChangeLock.Unlock()
-			simFlashPush(target, res)
 		}()
 		return M{"ok": 1, "started": true, "orig_slot": orig, "target_slot": target, "duration_sec": duration}
 	}

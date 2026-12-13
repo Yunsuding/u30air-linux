@@ -250,3 +250,41 @@ func TestVoGoProbeContract(t *testing.T) {
 		t.Fatal(r, n)
 	}
 }
+
+func TestCompactInboxReferencesTimelineWithoutDuplicatingMessages(t *testing.T) {
+	commSandbox(t)
+	var rows []M
+	for i := range 500 {
+		rows = append(rows, M{"id": fmt.Sprint(i), "time": "2026-01-01 01:10:02", "peer": fmt.Sprintf("sample%02d", i%10), "kind": "sms", "text": strings.Repeat("m", 80), "slot": 2, "direction": "inbound"})
+	}
+	commFixture(t, voMessages, rows)
+	q := M{"include_cellular": false, "limit": 200}
+	original := voInboxAPI("inbox", q)
+	q["compact"] = true
+	compact := voInboxAPI("inbox", q)
+	timeline := commListOf(compact["items"])
+	if len(timeline) != 500 || len(commListOf(original["messages"])) != 200 || compact["messages"] != nil {
+		t.Fatal("unexpected timeline or compatibility data")
+	}
+	full := commListOf(original["threads"])
+	if len(full) != 10 || len(commListOf(compact["threads"])) != 10 {
+		t.Fatal("missing threads")
+	}
+	for i, th := range commListOf(compact["threads"]) {
+		want := commListOf(full[i]["messages"])
+		indexes := th["message_indexes"].([]int)
+		if th["messages"] != nil || len(indexes) != len(want) {
+			t.Fatal("missing indexes or duplicated messages")
+		}
+		for j, index := range indexes {
+			if timeline[index]["id"] != want[j]["id"] {
+				t.Fatal("conversation order changed")
+			}
+		}
+	}
+	before, after := len(commJSON(original)), len(commJSON(compact))
+	t.Logf("500 messages: legacy %d bytes, compact %d bytes", before, after)
+	if after*2 >= before {
+		t.Fatal("unexpected payload growth")
+	}
+}

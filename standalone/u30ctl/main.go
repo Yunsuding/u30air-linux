@@ -14,7 +14,7 @@ var projectRoot string
 func run() error {
 	root := flag.String("root", ".", "仓库根目录")
 	pin := flag.String("pin", "", "首次连接时已核对的 SSH SHA256 指纹")
-	personal := flag.String("restore", "", "仅 provision 导入已备份的 VPN 配置")
+	personal := flag.String("restore", "", "网络配置备份或部署原件，取决于子命令")
 	flag.Parse()
 	var err error
 	projectRoot, err = filepath.Abs(*root)
@@ -26,11 +26,12 @@ func run() error {
 		return nvCommand(flag.Args()[1:])
 	}
 	switch command {
-	case "backup", "check", "status", "shadow", "verify", "deploy", "provision", "offline-check":
+	case "snapshot", "rollback-check", "rollback", "backup", "check", "status", "shadow", "verify", "deploy", "provision", "offline-check":
 	default:
-		return errors.New("用法 u30ctl [-root 目录] [-pin 指纹] [-restore 文件] check|status|backup|shadow|verify|deploy|provision|offline-check|nv")
+		return errors.New("用法 u30ctl [-root 目录] [-pin 指纹] [-restore 文件] check|status|backup|snapshot|rollback-check|rollback|shadow|verify|deploy|provision|offline-check|nv")
 	}
-	if flag.NArg() != 1 || *personal != "" && command != "provision" && command != "offline-check" {
+	restore := command == "rollback" || command == "rollback-check"
+	if flag.NArg() != 1 || *personal != "" && !restore && command != "provision" && command != "offline-check" {
 		return errors.New("参数不适用于该命令")
 	}
 	if command == "offline-check" {
@@ -44,6 +45,25 @@ func run() error {
 		}
 		fmt.Println("离线包已校验", len(files), "项", len(data), "字节")
 		return nil
+	}
+	var originals release
+	if restore {
+		if *personal == "" {
+			return errors.New("请用 -restore 明确指定可信的 previous.tar.gz 部署原件")
+		}
+		originals, err = rollbackRelease(projectRoot, *personal)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("已核对 %d 个文件，目标面板 SHA256 %s\n", len(originals), digest(originals[panelBin]))
+		if originals[imsBin] == nil {
+			fmt.Println("仅回退面板及配套文件，保留设备现有 IMS")
+		} else {
+			fmt.Println("包含 IMS，目标程序 SHA256", digest(originals[imsBin]))
+		}
+		if command == "rollback-check" {
+			return nil
+		}
 	}
 	d, e := connectDevice(projectRoot, *pin)
 	if e != nil {
@@ -59,6 +79,12 @@ func run() error {
 		result, e := d.output("systemctl show u30air-webui mu300-vowifi -p Id -p ActiveState -p MainPID -p MemoryCurrent -p MemoryPeak -p CPUUsageNSec; df -h /; cat /run/mu300/sim-slot")
 		fmt.Println(result)
 		return e
+	}
+	if command == "snapshot" {
+		return d.snapshot(projectRoot)
+	}
+	if command == "rollback" {
+		return d.deploy(projectRoot, originals, false, true)
 	}
 	if command == "backup" {
 		return d.networkBackup(projectRoot)
@@ -78,7 +104,7 @@ func run() error {
 	if command == "shadow" {
 		return d.shadow(projectRoot, files)
 	}
-	return d.deploy(projectRoot, files, full)
+	return d.deploy(projectRoot, files, full, false)
 }
 func main() {
 	if err := run(); err != nil {

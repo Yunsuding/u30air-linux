@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -37,13 +38,14 @@ type asset struct {
 	tag             string
 }
 type panel struct {
-	auth    *authStore
-	files   map[string]asset
-	workers chan struct{}
+	auth        *authStore
+	files       map[string]asset
+	workers     chan struct{}
+	largeUpload sync.Mutex
 }
 
 func newPanel(shadow bool) *panel {
-	p := &panel{newAuth(shadow), map[string]asset{}, make(chan struct{}, 32)}
+	p := &panel{auth: newAuth(shadow), files: map[string]asset{}, workers: make(chan struct{}, 32)}
 	err := fs.WalkDir(assets, "web", func(name string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
@@ -247,11 +249,28 @@ func (p *panel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		const maxBody = 2 << 20
-		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
+		limit := int64(maxBody)
+		if path == "/api/call" && (r.ContentLength > maxBody || r.ContentLength < 0) && !p.auth.shadow && p.auth.user(requestToken(r)) != "" {
+			// Only authenticated backup imports can carry a 4 MiB file escaped as JSON.
+			if !p.largeUpload.TryLock() {
+				response(w, 503, failure("busy"))
+				return
+			}
+			defer p.largeUpload.Unlock()
+			limit = maxBackupRequest
+		}
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
 			response(w, 413, failure("payload_too_large"))
 			return
+		}
+		if len(body) > maxBody {
+			var header map[string]json.RawMessage
+			if json.Unmarshal(body, &header) != nil || string(header["method"]) != `"backup.import"` {
+				response(w, 413, failure("payload_too_large"))
+				return
+			}
 		}
 		q := M{}
 		if err != nil || !utf8.Valid(body) || (len(bytes.TrimSpace(body)) > 0 && (json.Unmarshal(body, &q) != nil || q == nil)) {

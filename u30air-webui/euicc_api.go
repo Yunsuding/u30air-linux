@@ -396,9 +396,10 @@ func euStartDownload(slot int, q M, async bool) M {
 		r["accepted"], r["started"], r["slot"] = true, false, slot
 		return r
 	}
-	if !simChangeLock.TryLock() {
+	release, err := euBeginWrite()
+	if err != nil {
 		euState.Unlock()
-		return euRejectDownload("当前正在操作 SIM 或 eSIM，请稍后重试")
+		return euRejectDownload(err.Error())
 	}
 	q = maps.Clone(q)
 	now := time.Now()
@@ -426,7 +427,7 @@ func euStartDownload(slot int, q M, async bool) M {
 		job["logs"] = logs[max(0, len(logs)-25):]
 	}
 	worker := func() M {
-		defer simChangeLock.Unlock()
+		defer release()
 		if truth(q["attach_imei"]) && str(q["imei"]) == "" {
 			for n := slot; n >= 1; n-- {
 				text, err := simAT(n, "AT+CGSN", 4, 6)
@@ -530,7 +531,14 @@ func euAPI(method string, q M) M {
 	case "overview":
 		force := truth(q["force"])
 		view := euView(slot, force)
-		if force && !truth(view["ok"]) && truth(view["can_reset"]) && simActive() == 3-slot && simChangeLock.TryLock() {
+		if force && !truth(view["ok"]) && truth(view["can_reset"]) && simActive() == 3-slot {
+			release, err := euBeginWrite()
+			if err != nil {
+				view["error"] = err.Error()
+				view["download"] = euJobStatus()
+				return view
+			}
+			defer release()
 			euState.Lock()
 			tried := euState.attempted[slot]
 			euState.attempted[slot] = true
@@ -549,7 +557,6 @@ func euAPI(method string, q M) M {
 					}
 				}
 			}
-			simChangeLock.Unlock()
 		}
 		view["download"] = euJobStatus()
 		return view
@@ -565,10 +572,11 @@ func euAPI(method string, q M) M {
 		}
 		return r
 	}
-	if !simChangeLock.TryLock() {
-		return failure("当前正在操作 SIM 或 eSIM，请稍后重试")
+	release, err := euBeginWrite()
+	if err != nil {
+		return failure(err.Error())
 	}
-	defer simChangeLock.Unlock()
+	defer release()
 	switch verb {
 	case "enable", "disable", "delete", "sim_reset":
 		return euChange(slot, verb, q, false, false)

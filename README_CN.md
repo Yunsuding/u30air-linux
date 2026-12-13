@@ -77,6 +77,7 @@ test -f .env || cp .env.example .env
 
 - **兼容 Ubuntu 底座**　从[固定发行页](https://github.com/Yunsuding/u30air-linux/releases/tag/baseline-v2026.10.27.2)下载 `u30air-patched-vpn-mihomo.tar.gz` 到 `device-backups/offline-bundles/`。先用 `u30ctl offline-check` 在电脑上校验并试组包，完成 SSH 指纹核对和 `check` 后执行 `u30ctl provision`、`u30ctl verify`。
 - **原厂 Android**　准备 ADB、Root 权限、平台安装器依赖和[离线文件](standalone/README.md)。用 `u30ctl nv backup` 和 `u30ctl nv verify` 核对本机的 19 个校准分区、9 个启动链分区及 GPT 信息，写入前执行 `nv preflight`。切勿跨设备恢复 NV。
+- **Go 运行时回退**　用 `u30ctl snapshot` 保存原件和配套摘要。按[回退说明](standalone/GO.md#日常管理和恢复)先运行 `rollback-check` 核对版本，再用 `rollback` 恢复可信原件。用户配置和通讯记录保持不变。
 - **网络配置迁移**　`u30ctl backup` 可导出 VPN、DHCP 和终端策略。备份含敏感数据，请妥善保存。[恢复流程](standalone/GO.md)仅导入白名单配置，不迁移 SSH 或 Tailscale 身份、短信和登录会话。
 
 ## 主要功能

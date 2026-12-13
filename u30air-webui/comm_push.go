@@ -188,13 +188,14 @@ var commHTTP = func(ctx context.Context, endpoint string, body []byte, headers m
 }
 
 type pushJob struct {
-	Title    string `json:"title"`
-	Body     string `json:"body"`
-	Category string `json:"category"`
-	OTP      string `json:"otp_code"`
-	Meta     M      `json:"meta"`
-	Channel  string `json:"channel"`
-	Target   string `json:"target"`
+	Title       string `json:"title"`
+	Body        string `json:"body"`
+	Category    string `json:"category"`
+	OTP         string `json:"otp_code"`
+	Meta        M      `json:"meta"`
+	Channel     string `json:"channel"`
+	Target      string `json:"target"`
+	cellularKey string // Internal event ID shared by polling and flash capture.
 }
 
 type pushRecipient struct{ channel, id, address string }
@@ -477,7 +478,7 @@ func pushDispatch(j pushJob, retry, background bool) M {
 	if j.Category != "test" && !retry {
 		ok, err := pushPrepare(j, recipients, background)
 		if err != nil {
-			return failure("通知队列不可写，请检查状态")
+			return M{"ok": 0, "queue_error": true, "error": "通知队列不可写，请检查状态"}
 		}
 		if !ok {
 			return M{"ok": 0, "skipped": true, "dedup": true}

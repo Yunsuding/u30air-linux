@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 )
@@ -17,7 +18,13 @@ import (
 const (
 	provisionVPNBundle = "u30air-patched-vpn-mihomo.tar.gz"
 	provisionExtrasDir = "/mnt/mu300-disk/extra/"
+	legacyPolicies     = "/opt/u30air-webui/client_policies.json"
+	networkCache       = "etc/mu300/vpn/cache"
 )
+
+// Match component names on both export and import. Replacing a live lock
+// file would let two writers hold locks on different inodes.
+var networkScratch = [...]string{"*.lock", ".sub-remove-*", ".panel-*", ".u30tmp-*", ".u30.*", "*.part", "*.tmp"}
 
 // provisionExtras returns target paths only. No extraction on the host, no
 // implicit selection of a personal backup, and no release/network dependency.
@@ -144,6 +151,12 @@ func provisionPersonal(name string, files map[string][]byte) error {
 		return err
 	}
 	defer f.Close()
+	// Legacy network exports may not have a sidecar. If present it must
+	// match the same file handle used for both parsing passes.
+	verified, err := verifySidecar(f, false)
+	if err != nil {
+		return err
+	}
 	var index struct {
 		Schema int
 		Files  []struct{ Path, File, SHA256 string }
@@ -222,13 +235,19 @@ func provisionPersonal(name string, files map[string][]byte) error {
 	}
 	// Only /etc is read by the device. Verify both copies before moving
 	// older snapshots, and never overwrite an authoritative current file.
-	const legacy = "/opt/u30air-webui/client_policies.json"
 	const current = "/etc/mu300/client_policies.json"
-	if old, ok := files[legacy]; ok {
+	if old, ok := files[legacyPolicies]; ok {
 		if _, exists := files[current]; !exists {
 			files[current] = old
 		}
-		delete(files, legacy)
+		delete(files, legacyPolicies)
+	}
+	if !verified {
+		if indexed {
+			fmt.Fprintln(os.Stderr, "提示：备份缺少外部 SHA256 摘要，已按归档内索引核对待恢复文件。")
+		} else {
+			fmt.Fprintln(os.Stderr, "警告：旧版网络备份缺少外部 SHA256 摘要，无法核对原包完整性，请确认来源可信。")
+		}
 	}
 	return nil
 }
@@ -245,7 +264,21 @@ func provisionPersonalPath(name string) (string, error) {
 	if !fs.ValidPath(rel) || strings.ContainsAny(rel, "\\\r\n\x00") {
 		return "", fmt.Errorf("备份路径无效")
 	}
-	return "/" + rel, nil
+	if rel == networkCache || strings.HasPrefix(rel, networkCache+"/") {
+		return "", nil
+	}
+	for _, part := range strings.Split(rel, "/") {
+		for _, pattern := range networkScratch {
+			if match, _ := path.Match(pattern, part); match {
+				return "", nil
+			}
+		}
+	}
+	target := "/" + rel
+	if target != legacyPolicies && !checkedPath(target) {
+		return "", fmt.Errorf("备份含有无法安装的网络配置路径")
+	}
+	return target, nil
 }
 func provisionReadFile(files map[string][]byte, dest string, h *tar.Header, r io.Reader, digest string) error {
 	if _, exists := files[dest]; exists {

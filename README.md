@@ -77,6 +77,7 @@ The Go console and IMS service run without Python. The platform still uses syste
 
 - **Compatible Ubuntu base** — Put `u30air-patched-vpn-mihomo.tar.gz` from the [fixed release](https://github.com/Yunsuding/u30air-linux/releases/tag/baseline-v2026.10.27.2) in `device-backups/offline-bundles/`. Run `u30ctl offline-check` on the computer to validate and assemble the package. After SSH verification and `check`, run `u30ctl provision` and `u30ctl verify`.
 - **Android** — Prepare ADB, root access, the platform installer dependencies and the [offline files](standalone/README.md). Use `u30ctl nv backup` and `u30ctl nv verify` for the target’s 19 calibration and 9 boot partitions and GPT data. Run `nv preflight` before any write. Never use another device’s partition backup.
+- **Go runtime recovery** — Run `u30ctl snapshot` to save the current runtime and its checksum. Follow the [recovery guide](standalone/GO.md#日常管理和恢复) to inspect a trusted archive with `rollback-check` before using `rollback`. This preserves personal settings and messages.
 - **Network migration** — `u30ctl backup` exports VPN, DHCP and client policy files. Store them privately. The [restore workflow](standalone/GO.md) accepts only selected settings and excludes SSH and Tailscale identities, messages and login sessions.
 
 ## What you can manage

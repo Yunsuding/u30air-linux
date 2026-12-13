@@ -206,9 +206,10 @@ func (d *device) backup(dir, root string) (string, error) {
 	return local, os.WriteFile(local+".sha256", []byte(sum+"\n"), 0600)
 }
 
-const prepare = `
-tar -xzf release.tar.gz
-touch existing missing
+const prepare = `tar -xzf release.tar.gz
+` + collectOriginals
+
+const collectOriginals = `touch existing missing
 while read -r p; do
  if [ -f "/$p" ] || [ -L "/$p" ]; then echo "$p" >> existing
  elif [ -e "/$p" ]; then exit 3
@@ -219,8 +220,16 @@ tar -C / -czf previous.tar.gz --no-recursion -T "$PWD/existing" -C "$PWD" missin
 const transaction = `#!/bin/bash
 set -eu
 cd "$1"
-exec 9>/run/u30air-deploy.lock
-flock -w 30 9
+# Keep the installer lock through verification and the entire rollback trap.
+exec 9>>/run/u30air-deploy.lock
+flock -n 9 || { touch esim-busy; exit 4; }
+# Recheck skipped files under the lock after a potentially long upload.
+if test -n "${3:-}"; then
+ bin=/opt/mu300/bin/mu300-ims-go
+ unit=/etc/systemd/system/mu300-vowifi.service
+ test -x "$bin" && test ! -L "$bin" && test ! -L "$unit" || exit 3
+ test "$(sha256sum "$bin" "$unit" | cut -d ' ' -f1 | tr -d '\n')" = "$3"
+fi
 tool="$PWD/new/opt/mu300/bin/u30air-panel"
 test -x "$tool"
 mkdir previous
@@ -269,6 +278,12 @@ rollback(){
  echo "rollback attempted"
  exit 1
 }
+# Older panels hold only the APDU session lock. Keep it even while verifying
+# a restored version, which may not yet know about the installer lock.
+# A busy card must abort before the rollback trap can stop any service.
+mkdir -p /run/mu300
+exec 8>>/run/mu300/euicc.lock
+flock -n 8 || { touch esim-busy; exit 4; }
 trap rollback EXIT
 systemctl stop u30air-webui.service || test "$was" = 0
 test "$before" = "$("$tool" install-check guard)"
@@ -317,8 +332,9 @@ trap - EXIT
 echo "panel ready"
 `
 
-func (d *device) deploy(root string, files release, full bool) error {
-	if !full {
+func (d *device) deploy(root string, files release, full, restoring bool) error {
+	var reuseIMS string
+	if !full && !restoring {
 		// Reuse both installed IMS files only when both match the release.
 		sums, e := d.output("sha256sum " + imsBin + " " + imsUnit + " 2>/dev/null || :")
 		if e != nil {
@@ -327,6 +343,7 @@ func (d *device) deploy(root string, files release, full bool) error {
 		expected := digest(files[imsBin]) + "  " + imsBin + "\n" + digest(files[imsUnit]) + "  " + imsUnit
 		if sums == expected {
 			if _, err := d.output("test -x " + imsBin + " && test ! -L " + imsBin + " && test ! -L " + imsUnit); err == nil {
+				reuseIMS = digest(files[imsBin]) + digest(files[imsUnit])
 				delete(files, imsBin)
 				delete(files, imsUnit)
 			}
@@ -375,7 +392,7 @@ func (d *device) deploy(root string, files release, full bool) error {
 		mode = "full"
 	}
 	// systemd and the rollback deadline survive an interrupted SSH session.
-	script := "cd " + dir + "; if /bin/bash ./apply.sh " + dir + " " + mode + "; then touch success; else touch failed; fi; sleep 90; rm -rf -- " + dir
+	script := "cd " + dir + "; if /bin/bash ./apply.sh " + dir + " " + mode + " " + reuseIMS + "; then touch success; else touch failed; fi; sleep 90; rm -rf -- " + dir
 	cleanup = false
 	if _, e = d.output("systemd-run --quiet --collect /bin/bash -c " + shellQuote(script)); e != nil {
 		return e
@@ -384,9 +401,12 @@ func (d *device) deploy(root string, files release, full bool) error {
 	verified := false
 	deadline := time.Now().Add(9 * time.Minute)
 	for time.Now().Before(deadline) {
-		state, err := d.output("cd " + dir + "; if test -f rollback-error; then echo incomplete; elif test -f success; then echo success; elif test -f failed; then echo failed; elif test -f ready; then echo ready; fi")
+		state, err := d.output("cd " + dir + "; if test -f esim-busy; then echo blocked; elif test -f rollback-error; then echo incomplete; elif test -f success; then echo success; elif test -f failed; then echo failed; elif test -f ready; then echo ready; fi")
 		if err != nil {
 			return err
+		}
+		if state == "blocked" {
+			return errors.New("部署、恢复或 eSIM 操作正在进行，本次未停止面板")
 		}
 		if state == "incomplete" {
 			return errors.New("回滚未完全确认，请核对本地备份与服务")
@@ -403,7 +423,11 @@ func (d *device) deploy(root string, files release, full bool) error {
 		}
 		if state == "ready" && !verified {
 			verified = true
-			checkErr = d.verifyWeb(root, "8080", true)
+			if restoring {
+				checkErr = d.verifyRestored(root, files)
+			} else {
+				checkErr = d.verifyWeb(root, "8080", true)
+			}
 			marker := "confirmed"
 			if checkErr != nil {
 				marker = "reject"

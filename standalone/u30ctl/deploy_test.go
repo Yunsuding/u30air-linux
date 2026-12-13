@@ -72,19 +72,35 @@ func TestTransactionInTemporaryRoot(t *testing.T) {
 		t.Skip("no bash")
 	}
 	// Execute only a translated transaction. No sudo, systemd, or absolute device paths.
-	for _, scenario := range []string{"confirm", "reject", "busy", "changed"} {
+	for _, scenario := range []string{"confirm", "reject", "busy", "changed", "ims-changed", "writing", "legacy-writing"} {
 		t.Run(scenario, func(t *testing.T) {
 			dir := t.TempDir()
 			script := strings.NewReplacer(
-				"/run/u30air-deploy.lock", "$PWD/deploy.lock", "/run/mu300/sim-switching", "$PWD/switching",
+				"bin=/opt/mu300/bin/", "bin=$PWD/live/opt/mu300/bin/", "unit=/etc/systemd/system/", "unit=$PWD/live/",
+				"/run/u30air-deploy.lock", "$PWD/deploy.lock", "/run/mu300", "$PWD/run",
 				"/opt/u30air-webui", "$PWD/live/opt/u30air-webui", "\"/$p\"", "\"$PWD/live/$p\"",
-				"systemctl ", "fake_service ", "flock -w 30 9", ":", "sleep 1", ":", "sleep 2", ":").Replace(transaction)
-			if strings.Contains(script, "\"/$p\"") || strings.Contains(script, "systemctl ") || strings.Contains(script, "sudo ") {
+				"systemctl ", "fake_service ", "sleep 1", ":", "sleep 2", ":").Replace(transaction)
+			if strings.Contains(script, "\"/$p\"") || strings.Contains(script, "/run/mu300") || strings.Contains(script, "systemctl ") || strings.Contains(script, "sudo ") {
 				t.Fatal("untranslated device path")
 			}
 			pre := `
  set -eu
- fake_service(){ echo "$*" >> calls; return 0; }
+ # Git Bash may lack flock. Exercise the rejection paths there too.
+ if ! command -v flock >/dev/null; then
+  flock(){ case "$scenario:$2" in writing:9|legacy-writing:8) return 1;; *) return 0;; esac; }
+ else
+  real_flock=1
+ fi
+ fake_service(){
+  echo "$*" >> calls
+  if test -n "${real_flock:-}"; then
+   if flock -n "$PWD/deploy.lock" true; then touch unsafe; fi
+   case "$1" in
+    stop|start|restart) if flock -n "$PWD/run/euicc.lock" true; then touch unsafe; fi;;
+   esac
+  fi
+  return 0
+ }
  mkdir -p live/opt/mu300/bin new/opt/mu300/bin
  echo old > live/opt/mu300/bin/mu300-ims-go
  echo new > new/opt/mu300/bin/mu300-ims-go
@@ -105,8 +121,17 @@ EOF
  confirm) touch confirmed;;
  reject) touch reject;;
  changed) echo concurrent > live/opt/mu300/bin/mu300-ims-go;;
+ writing) exec 7>>deploy.lock; flock -n 7;;
+ legacy-writing) mkdir -p run; exec 7>>run/euicc.lock; flock -n 7;;
  esac
  set -- "$PWD" update
+ if test "$scenario" = ims-changed; then
+  chmod +x live/opt/mu300/bin/mu300-ims-go
+  echo current > live/mu300-vowifi.service
+  sums=$(sha256sum live/opt/mu300/bin/mu300-ims-go live/mu300-vowifi.service | cut -d ' ' -f1 | tr -d '\n')
+  set -- "$PWD" update "$sums"
+  echo concurrent > live/mu300-vowifi.service
+ fi
  `
 			cmd := exec.Command(bash, "-c", pre+"\n"+script)
 			cmd.Dir = dir
@@ -129,6 +154,17 @@ EOF
 				t.Fatalf("%s want %s", b, want)
 			}
 			calls, _ := os.ReadFile(filepath.Join(dir, "calls"))
+			if _, err := os.Stat(filepath.Join(dir, "unsafe")); !os.IsNotExist(err) {
+				t.Fatal("installer lock not held throughout transaction")
+			}
+			if scenario == "writing" || scenario == "legacy-writing" {
+				if _, err := os.Stat(filepath.Join(dir, "esim-busy")); err != nil || strings.Contains(string(calls), "stop ") {
+					t.Fatalf("busy eSIM must abort before service stop or rollback: %v %s %s", err, calls, out)
+				}
+			}
+			if _, err := os.Stat(filepath.Join(dir, "previous")); scenario == "ims-changed" && (len(calls) > 0 || !os.IsNotExist(err)) {
+				t.Fatal("changed IMS must abort before any service operations")
+			}
 			restarts := strings.Count(string(calls), "restart mu300-vowifi")
 			if restarts != map[string]int{"confirm": 1, "reject": 2, "busy": 0, "changed": 0}[scenario] {
 				t.Fatalf("unexpected restarts %d %s %s", restarts, calls, out)

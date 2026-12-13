@@ -13,6 +13,7 @@ import (
 )
 
 const euMetaFile = "/etc/mu300/euicc-meta.json"
+const euDeployLock = "/run/u30air-deploy.lock"
 
 var (
 	euIDRE            = regexp.MustCompile(`^[0-9]{32}$`)
@@ -23,6 +24,12 @@ var (
 	euPlatformSession = func(path func(string) string, slot int, active func() int, progress euProgress) (euSession, error) {
 		return nil, errors.New("本平台不支持 eUICC 通道")
 	}
+	euLockDeploy = func(path string) (func(), error) {
+		if testRoot != "" {
+			return func() {}, nil
+		}
+		return nil, errors.New("本平台不支持 eUICC 写卡锁")
+	}
 	euControlBusy = func(p string) bool { return euExists(p) }
 	euOpen        = func(slot int, progress euProgress) (euSession, error) {
 		if testRoot != "" {
@@ -31,6 +38,23 @@ var (
 		return euPlatformSession(pathFor, slot, simActive, progress)
 	}
 )
+
+// Lock before accepting a job. Only the worker releases both locks, after
+// optional activation and IMS restoration, including gaps between APDU sessions.
+func euBeginWrite() (func(), error) {
+	if !simChangeLock.TryLock() {
+		return nil, errors.New("当前正在操作 SIM 或 eSIM，请稍后重试")
+	}
+	release, err := euLockDeploy(pathFor(euDeployLock))
+	if err != nil {
+		simChangeLock.Unlock()
+		return nil, err
+	}
+	return func() {
+		release()
+		simChangeLock.Unlock()
+	}, nil
+}
 
 func euExists(p string) bool { _, err := os.Stat(p); return err == nil }
 func euSwitchBusy(path func(string) string) bool {

@@ -6,12 +6,46 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 )
+
+func TestEULinuxInstallerLock(t *testing.T) {
+	simSandbox(t)
+	lock := pathFor("/run/u30air-deploy.lock")
+	release, err := euBeginWrite()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !euControlBusy(lock) {
+		t.Error("write lock not visible on the installer path")
+	}
+	if flock, err := exec.LookPath("flock"); err == nil {
+		cmd := exec.Command(flock, "-n", lock, "true")
+		if err := cmd.Run(); err == nil || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1 {
+			t.Error("installer did not observe a busy lock", err)
+		}
+	}
+	release()
+	if euControlBusy(lock) {
+		t.Fatal("write lock not released")
+	}
+	f, err := os.OpenFile(lock, os.O_WRONLY|os.O_APPEND, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	if r := simAPI("euicc.download", M{"smdp": "test.invalid"}); r["accepted"] != false {
+		t.Fatal("write accepted during deployment")
+	}
+}
 
 func TestEULinuxPTY(t *testing.T) {
 	if _, e := os.Stat("/dev/ptmx"); e != nil {

@@ -225,6 +225,39 @@ func TestEUDownloadPreflightRejection(t *testing.T) {
 	}
 }
 
+func TestEUDeployBusyRejectsBeforeReservation(t *testing.T) {
+	simSandbox(t)
+	old := euLockDeploy
+	defer func() { euLockDeploy = old }()
+	euLockDeploy = func(path string) (func(), error) {
+		if path != pathFor("/run/u30air-deploy.lock") {
+			t.Fatalf("unexpected installer lock %s", path)
+		}
+		return nil, errors.New("deploying")
+	}
+	q := M{"operation_id": strings.Repeat("d", 32), "slot": 2, "smdp": "test.invalid"}
+	for _, action := range []string{"download", "enable", "disable", "delete", "sim_reset", "nickname", "notif_process", "notif_remove", "set_smdp"} {
+		r := simAPI("euicc."+action, q)
+		if truth(r["ok"]) || r["error"] != "deploying" || action == "download" && r["accepted"] != false {
+			t.Fatal(action, r)
+		}
+	}
+	if truth(simAPI("euicc.download_status", q)["ok"]) || len(euState.accepted) != 0 {
+		t.Fatal("deployment claimed an operation ID")
+	}
+	probe := euMock(t, failure("芯片无响应"))
+	view := simAPI("euicc.overview", M{"slot": 2, "force": true})
+	if view["error"] != "deploying" || len(probe.commands) != 1 {
+		t.Fatal("automatic reset bypassed the installer lock", view)
+	}
+	euLockDeploy = old
+	s := euMock(t, euChip(), failure("fixture failure"))
+	euStartDownload(2, q, false)
+	if s.closed != 1 {
+		t.Fatal("rejected request left a stale write lock or reserved the operation ID")
+	}
+}
+
 func TestEUDownloadOperationIdentity(t *testing.T) {
 	simSandbox(t)
 	id, other := strings.Repeat("a", 32), strings.Repeat("b", 32)
@@ -284,6 +317,12 @@ func TestEUDownloadOperationIdentity(t *testing.T) {
 
 func TestEUDownloadConcurrentRetry(t *testing.T) {
 	simSandbox(t)
+	old := euLockDeploy
+	defer func() { euLockDeploy = old }()
+	released := make(chan struct{})
+	euLockDeploy = func(path string) (func(), error) {
+		return func() { close(released) }, nil
+	}
 	id := strings.Repeat("c", 32)
 	q := M{"operation_id": id, "slot": 2, "smdp": "test.invalid"}
 	hold := make(chan struct{})
@@ -295,8 +334,18 @@ func TestEUDownloadConcurrentRetry(t *testing.T) {
 		close(hold)
 		simChangeLock.Lock() // Wait for the background worker before resetting the sandbox.
 		simChangeLock.Unlock()
+		select {
+		case <-released:
+		default:
+			t.Error("background failure left the installer lock held")
+		}
 	}()
 	start := simAPI("euicc.download", q)
+	select {
+	case <-released:
+		t.Fatal("installer lock released before the background write completed")
+	default:
+	}
 	again := simAPI("euicc.download", q)
 	if start["accepted"] != true || again["accepted"] != true || start["started"] != true || again["started"] != false {
 		t.Fatal("running operation was not deduplicated")

@@ -575,22 +575,142 @@ async function saveLogPolicy() {
 }
 
 async function exportBackup() {
-  showToast('正在打包并下载系统配置备份 (.tar.gz)...');
+  showToast('正在下载 JSON 配置备份，请妥善保管');
   window.location.href = '/api/backup/download';
 }
 
-async function importBackupFile() {
-  const defaultPath = '/tmp/';
-  const file = prompt('请输入设备上待恢复的备份归档完整路径 (.tar.gz)：', defaultPath);
-  if (!file) return;
-  if (!confirm(`确定从备份【${file}】恢复配置吗？`)) return;
-  showToast('正在恢复系统备份...');
-  const res = await apiCall('backup.import', { file: file.trim(), force: true });
-  if (res && res.ok) {
-    showToast('配置恢复成功！');
-  } else {
-    showToast('恢复失败: ' + ((res && res.error) || ''), false);
+const backupRevisionKey = 'u30air.backup.revision';
+let backupTask = null;
+
+function setBackupTask(task) {
+  backupTask = task;
+  // The only value retained across reloads is the device's job marker.
+  try {
+    if (task?.revision) window.sessionStorage.setItem(backupRevisionKey, task.revision);
+    else window.sessionStorage.removeItem(backupRevisionKey);
+  } catch (_) {}
+  const button = document.getElementById('btn-backup-import');
+  if (button) button.textContent = task ? '查询恢复结果' : '校验并预览';
+}
+
+try {
+  const revision = window.sessionStorage.getItem(backupRevisionKey);
+  if (revision && /^\d{1,20}$/.test(revision)) setBackupTask({ revision });
+} catch (_) {}
+
+function backupStatus(text, ok) {
+  const status = document.getElementById('backup-import-status');
+  status.textContent = text;
+  status.className = ok === false ? 'text-xs text-amber-300' : 'text-xs text-slate-300';
+  if (ok !== undefined) showToast(text, ok);
+}
+
+async function confirmBackupPlan(text) {
+  const dialog = document.getElementById('backup-preview');
+  const plan = document.getElementById('backup-plan');
+  if (!dialog?.showModal) return confirm(text + '\n确认恢复这些设置吗？连接可能中断。');
+  plan.textContent = text;
+  dialog.returnValue = '';
+  dialog.showModal();
+  plan.scrollTop = 0;
+  await new Promise(resolve => dialog.addEventListener('close', resolve, { once: true }));
+  plan.textContent = '';
+  return dialog.returnValue === 'restore';
+}
+
+async function followBackupTask() {
+  const task = backupTask;
+  const deadline = Date.now() + 1800000;
+  for (let n = 0; n < 900 && Date.now() < deadline; n++) {
+    const result = await apiCall('job.status').catch(() => null);
+    if (!result?.ok) break;
+    const job = result.job;
+    if (job?.kind !== 'backup-import' || !Number.isSafeInteger(job.started) || job.started <= 0 ||
+        (task.revision && result.job_revision !== task.revision) ||
+        (task.started != null && task.started !== job.started)) {
+      setBackupTask(null);
+      return backupStatus('恢复任务已变化或无法匹配，结果待核实。请先检查设备设置，勿重复导入。', false);
+    }
+    task.started = job.started;
+    if (job.state === 'running') {
+      backupStatus('正在恢复设置，请勿断电或重复导入。');
+      await new Promise(resolve => setTimeout(resolve, 2000));
+      continue;
+    }
+    setBackupTask(null);
+    if (job.state === 'done' && job.rc === 0) {
+      return backupStatus('配置恢复任务已成功完成。', true);
+    }
+    if (job.state === 'done' && Number.isInteger(job.rc)) {
+      return backupStatus(`恢复失败（退出码 ${job.rc}），部分设置可能已生效，请先核对。`, false);
+    }
+    return backupStatus('恢复可能已中断，结果待核实。请检查设备设置，勿重复导入。', false);
   }
+  backupStatus('暂时无法确认恢复结果。重新连接后请查询结果，勿重复导入。', false);
+}
+
+async function startBackupImport(file, password) {
+  if (!file) return backupStatus('请先选择本机的备份文件。', false);
+  if (!file.size || file.size > 4 * 1024 * 1024) return backupStatus('备份文件不能为空或超过 4 MiB。', false);
+  const text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
+  const request = { file: text, skip: 'ssh_keys,password' };
+  if (/^MU300-BACKUP-ENCRYPTED 1\r?\n/.test(text)) {
+    const size = new TextEncoder().encode(password).length;
+    if (size < 8 || size > 256 || /[\x00-\x1f\x7f]/.test(password)) {
+      return backupStatus('加密备份需要 8 至 256 字节的单行口令。', false);
+    }
+    request.passphrase = password;
+  } else {
+    let data;
+    try { data = JSON.parse(text); } catch (_) {}
+    if (data?.format !== 'mu300-backup' || data.version !== 1 || !data.sections ||
+        typeof data.sections !== 'object' || Array.isArray(data.sections)) {
+      return backupStatus('无法识别备份，请选择设备导出的 JSON 或加密 ENC 文件。', false);
+    }
+  }
+  backupStatus('正在校验备份，尚未更改任何设置。');
+  const preview = await apiCall('backup.import', { ...request, dry_run: true }, { timeout: 155000 });
+  if (!preview?.ok || preview.valid !== true || typeof preview.text !== 'string') {
+    if (preview?.status === 413 || preview?.error === 'payload_too_large') {
+      return backupStatus('备份编码后的请求超出设备上限，未执行恢复。', false);
+    }
+    return backupStatus('未通过设备校验，请检查文件、设备型号、口令和连接，未执行恢复。', false);
+  }
+  if (/^nothing to change$/m.test(preview.text)) return backupStatus('可恢复的设置没有变化，无需执行恢复。');
+  if (!/^would\s+/m.test(preview.text)) return backupStatus('无法确认变更清单，未执行恢复。', false);
+  if (!await confirmBackupPlan(preview.text)) return backupStatus('已取消，没有更改设备设置。');
+  if (preview.job_revision) request.expected_job = preview.job_revision;
+  backupStatus('正在提交恢复任务…');
+  const started = await apiCall('backup.import', request, { timeout: 155000 }).catch(() => null);
+  if (started?.accepted === false || started?.error === 'busy') {
+    return backupStatus('设备拒绝了恢复请求，可能有其他任务或配置已变化。请重新校验。', false);
+  }
+  if (!started?.ok || started.needs_confirmation || started.job !== 'backup-import' ||
+      (preview.job_revision && (!started.job_revision || started.job_revision === preview.job_revision))) {
+    return backupStatus('无法确认恢复请求是否已受理，请先核对设备设置，勿重复导入。', false);
+  }
+  setBackupTask({ revision: started.job_revision });
+}
+
+async function importBackupFile() {
+  return withBusy('btn-backup-import', async () => {
+    const input = document.getElementById('backup-file-input');
+    const password = document.getElementById('backup-passphrase');
+    input.disabled = password.disabled = true;
+    try {
+      if (!backupTask) {
+        const passphrase = password.value;
+        password.value = '';
+        await startBackupImport(input.files?.[0], passphrase);
+        if (backupTask) input.value = '';
+      }
+      if (backupTask) await followBackupTask();
+    } catch (_) {
+      backupStatus('无法完成校验或确认恢复结果，请核对文件和设备状态。', false);
+    } finally {
+      input.disabled = password.disabled = false;
+    }
+  }, '', 'backup.import');
 }
 
 let sysLoaded = {};

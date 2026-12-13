@@ -2136,6 +2136,7 @@ async function loadVowifiMessages(forceCellular = false) {
   const reqSeq = ++_vowifiInboxReqSeq;
   const filters = _getVowifiInboxFilters();
   filters.force_cellular = !!forceCellular;
+  filters.compact = true;
   const res = await apiCall('vowifi.inbox', filters);
   if (reqSeq !== _vowifiInboxReqSeq || !isVowifiInboxVisible()) return;
   if (!res || !res.ok) {
@@ -2279,7 +2280,12 @@ function renderVowifiInbox() {
     if (!activeTh) {
       setVowifiInboxHtml(detailEl, '<div class="text-slate-500 text-center py-10">暂无会话内容</div>');
     } else {
-      const bubbles = (activeTh.messages || []).map(m => {
+      // Old panels supply nested messages. Compact replies reference the
+      // timeline, in oldest-first order, for just the selected conversation.
+      const messages = Array.isArray(activeTh.message_indexes)
+        ? activeTh.message_indexes.filter(Number.isInteger).map(i => items[i]).filter(Boolean)
+        : (activeTh.messages || []);
+      const bubbles = messages.map(m => {
         const isOut = m.direction === 'outbound';
         const alignCls = isOut ? 'ml-6 bg-cyan-950/45 border-cyan-700/50' : 'mr-6 bg-slate-900/90 border-slate-800';
         const chTag = m.channel === 'cellular'

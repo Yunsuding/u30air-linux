@@ -27,6 +27,9 @@ func pushStats() M {
 	return M{"pending": len(rows), "max_items": 40, "oldest_age_s": age, "last_error": str(doc["last_error"])}
 }
 func pushFingerprint(j pushJob) string {
+	if j.cellularKey != "" {
+		return j.cellularKey
+	}
 	return commDigest(strings.Join([]string{j.Category, j.Title, j.Body}, "\x00"))[:24]
 }
 
