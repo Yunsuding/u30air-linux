@@ -43,6 +43,10 @@ test -f .env || cp .env.example .env
 | `u30ctl provision` | 已启动到兼容 Ubuntu 的新机，安装定制运行时及离线 VPN，现有电源配置保持不变。缺少引擎时需预备本项目固定离线包 |
 | `u30ctl -restore 备份路径 provision` | 只按白名单恢复网络配置。兼容旧的 tar.gz 和带索引的快照。不会迁移 SSH 身份、Tailscale 身份、消息或会话 |
 
+完整首装会分别报告当前已运行和需要重启后核验的服务。工具核对启动配置与实际运行状态，只有在通道空闲时才尝试启动缺失的副卡 AT 服务。SIM 准备和无线预热留给下次开机。为避免影响供电与联网，工具保留现有电源和 VPN 进程。已有订阅的设备如未启动订阅定时器，也会提示重启后再核验。首装工具不会替你重启设备。
+
+Go 面板优先使用系统订阅定时器。若定时器停用、服务失败或仍调用旧命令，面板在下一轮检查时按订阅到期时间接管，检查间隔为 15 分钟。若部署或 eSIM 写卡正在进行，自动刷新跳过这一轮。手动刷新仍可用。关闭日志自动清理后，性能策略仍会按计划应用。
+
 运行时快照和升级前的原件都保存在 `device-backups/go-deploy/时间戳/`。仅使用自己保存的可信原件，连同 `previous.tar.gz.sha256` 一起保管。摘要可检测损坏，不能证明文件来源。先执行 `rollback-check` 并核对版本，确需回退再执行 `rollback`。13 项快照包含 IMS，11 项升级原件保留设备现有 IMS。回退只接受完整的 Go 升级文件集，命令入口和服务定义须与本工具兼容。完整装机包、网络配置、eSIM、短信和录音不在回退范围。
 
 部署与回退和新版面板的 eSIM 写卡共用互斥锁。遇到忙提示，等操作结束后再试。首次从旧版升级前，请先确认下载、切卡和通话已结束。网络配置备份的配套摘要存在时必须匹配，缺少摘要的旧包会提示。网页里的“备份”使用设备支持的 JSON 或 ENC，导入时先预览，默认跳过登录密码和 SSH 公钥。
@@ -66,4 +70,4 @@ u30ctl nv preflight --serial SERIAL --confirm-device SERIAL --dir BACKUP_DIR --p
 - 面板业务与定时任务无需 Python。系统认证用 perl-base 调用系统 crypt，口令和散列通过标准输入传递。保留 chpasswd、systemd、mu300-api、AT 代理、lpac、Mihomo、ADB 与芯片平台安装器。不卸载 Ubuntu 自带软件。旧 Python 源码、安装器和测试用于旧版本恢复及兼容验证。
 - `standalone/go-runtime` 提供已编译的管理程序、systemd 服务与哈希清单。内嵌资源仅来自 web。设备 /opt/u30air-webui/vpn_overlay.json 独立保存，不随构建复制。通信程序位于 device-runtime/opt-mu300/bin，匹配源代码和许可见 [IMS 模块](../optional/mu300-ims-go/README.md)。
 - PC 的 SSH 依赖由 go.mod、go.sum 与 vendor 固定。包含 golang.org/x/crypto v0.61.0 和 golang.org/x/sys v0.51.0 的构建源码、LICENSE、PATENTS。IMS 依赖由仓内 [离线代理](offline-deps/go/README.md) 提供。生产构建不会从上游源码仓拉取代码。
-- Linux 主机可运行 `sh standalone/check_go.sh`。面板维护者用 `CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go -C u30air-webui build -trimpath -buildvcs=false -ldflags="-s -w" -o ../standalone/go-runtime/u30air-panel .` 重新构建。替换发行文件后须重新核对 checksums.json、设备清单和源码版本。勿在目标设备上编译。
+- 发行校验固定使用 Go 1.27.5。Linux 上运行 `sh standalone/check_go.sh`，脚本从空模块缓存开始，使用仓内依赖执行静态检查和测试，重新构建 ARM64 面板与 IMS，并与发行文件逐字节比对。面板维护者用 `CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go -C u30air-webui build -trimpath -buildvcs=false -ldflags="-s -w" -o ../standalone/go-runtime/u30air-panel .` 重新构建。替换发行文件后须重新核对 checksums.json、设备清单和源码版本。勿在目标设备上编译。

@@ -217,6 +217,126 @@ while read -r p; do
 done < paths
 tar -C / -czf previous.tar.gz --no-recursion -T "$PWD/existing" -C "$PWD" missing paths
 `
+
+// Provision only. Preserve live network and power daemons, and never execute
+// the cold-boot SIM preparation, radio warmup or subscription job by hand.
+const provisionServices = `
+at4=mu300-atd4.service
+at5=mu300-atd5.service
+timer=mu300-vpn-subscriptions.timer
+job=mu300-vpn-subscriptions.service
+power=mu300-power.service
+vpn=mu300-vpn.service
+boot=("$at4" "$at5" "$timer" "$power" mu300-sim-prepare.service mu300-sim-warmup.service)
+declare -A live=()
+for unit in "$at4" "$at5" "$timer" "$power" "$vpn"; do
+ case "$(systemctl is-active "$unit" || :)" in
+  active) live[$unit]=1;;
+  inactive|failed) live[$unit]=0;;
+  *) exit 3;; # Do not take ownership of a service in transition.
+ esac
+done
+at_open(){
+ local pid
+ pid=$(systemctl show -p MainPID --value "$1") || return 1
+ [[ "$pid" =~ ^[1-9][0-9]*$ ]] && test "$(readlink "/proc/$pid/fd/3")" = "/dev/stty_nr$2"
+}
+at_available(){
+ local fd
+ # Older primary brokers can already own nr4/nr5. Never attach a second
+ # reader to either channel or restart the primary brokers to free it.
+ test -c /dev/stty_nr4 && test -c /dev/stty_nr5 &&
+ { test ! -r /dev/sipc_sbuf || grep -q 'sbuf_5_006, state: 1,' /dev/sipc_sbuf; } &&
+ at_open mu300-atd.service 1 && at_open mu300-atd2.service 2 || return 1
+ # A legacy URC drainer may own a tty on stdin, not its parent's fd 3.
+ for fd in /proc/[0-9]*/fd/*; do
+  if test "${live[$at4]}" = 0 && { test "$fd" -ef /dev/stty_nr3 || test "$fd" -ef /dev/stty_nr4; }; then return 1; fi
+  if test "${live[$at5]}" = 0 && test "$fd" -ef /dev/stty_nr5; then return 1; fi
+ done
+ return 0
+}
+start_new(){
+ if test "${live[$1]}" = 0; then
+  if ! systemctl is-active --quiet "$1"; then
+   echo "$1" >> started.new
+   systemctl start "$1"
+  fi
+  live[$1]=1
+ fi
+}
+provision_start(){
+ local unit
+ if test -f /etc/mu300/vpn.conf && grep '^ENABLE=' /etc/mu300/vpn.conf | tail -n1 | grep -Eq "^ENABLE=[\"']?1[\"']?([[:space:]]|$)"; then
+  boot+=("$vpn")
+  echo "VPN 已设为开机启用。保留当前网络状态，配置变化待重启生效。"
+ elif test "${live[$vpn]}" = 1; then
+  echo "保留运行中的 VPN，未重启或切换线路。"
+ fi
+ for unit in "${boot[@]}"; do
+  if ! systemctl is-enabled --quiet "$unit"; then
+   echo "$unit" >> enabled.new
+   systemctl enable "$unit"
+  fi
+ done
+ echo "SIM 启动准备和条件预热待下次开机执行，未切卡或重启主通道。"
+ if test "${live[$power]}" = 0; then
+  echo "电源守护当前未启动，已设为开机启用，待重启生效。"
+ elif ! cmp -s previous/opt/mu300/bin/mu300-power new/opt/mu300/bin/mu300-power; then
+  echo "电源脚本已更新，保留原守护进程，待重启生效。"
+ else
+  echo "电源守护保留原进程，未重启。"
+ fi
+ if test "${live[$at4]}${live[$at5]}" != 11; then
+  if at_available; then
+   start_new "$at4"
+   start_new "$at5"
+  else
+   echo "副卡 AT 通道未就绪或已被占用，未启动缺失的服务，待重启后核验。"
+  fi
+ fi
+ # OnBootSec may already have elapsed. Arming a dormant timer can
+ # immediately refresh subscriptions and change an active VPN.
+ if test "${live[$timer]}" = 0 && test -d /etc/mu300/vpn/subscriptions; then
+  echo "已有订阅，避免立即刷新，订阅定时器待重启启用。"
+ else
+  start_new "$timer"
+ fi
+}
+provision_check(){
+ local unit n i
+ systemctl is-active --quiet u30air-webui.service
+ for unit in "${boot[@]}" u30air-webui.service; do
+  test "$(systemctl is-enabled "$unit")" = enabled
+ done
+ for unit in "${boot[@]}" "$job" "$vpn" u30air-uplink-ready.service; do
+  test "$(systemctl show -p LoadState --value "$unit")" = loaded
+ done
+ for unit in "$job" "$timer" mu300-sim-prepare.service mu300-sim-warmup.service; do
+  test "$(systemctl show -p Result --value "$unit")" = success
+ done
+ [[ "$(systemctl show -p ExecStart --value "$job")" == *"argv[]=/opt/mu300/bin/u30air-panel subscription-timer ;"* ]]
+ for unit in "$at4" "$at5" "$timer" "$power" "$vpn"; do
+  test "${live[$unit]}" = 1 || continue
+  systemctl is-active --quiet "$unit"
+  if test "$unit" = "$timer"; then
+   case "$(systemctl show -p SubState --value "$unit")" in waiting|running) ;; *) return 1;; esac
+  else
+   test "$(systemctl show -p SubState --value "$unit")" = running
+  fi
+  if test "$unit" = "$at4" || test "$unit" = "$at5"; then
+   n=4; if test "$unit" = "$at5"; then n=5; fi
+   for i in $(seq 1 10); do
+    if test -p "/run/mu300-at$n/cmd" && at_open "$unit" "$n"; then break; fi
+    sleep 1
+   done
+   test -p "/run/mu300-at$n/cmd"
+   at_open "$unit" "$n"
+  fi
+  echo "运行状态已核验 $unit"
+ done
+}
+`
+
 const transaction = `#!/bin/bash
 set -eu
 cd "$1"
@@ -244,6 +364,9 @@ test ! -e /run/mu300/sim-switching
 before=$("$tool" install-check guard)
 was=0; systemctl is-active --quiet u30air-webui.service && was=1
 enabled=0; systemctl is-enabled --quiet u30air-webui.service && enabled=1
+if test "$2" = full; then
+` + provisionServices + `
+fi
 ims=0
 imsTouched=0
 for p in opt/mu300/bin/mu300-ims-go etc/systemd/system/mu300-vowifi.service; do
@@ -262,6 +385,10 @@ rollback(){
  trap - EXIT
  set +e
  systemctl stop u30air-webui.service
+ # Stop and disable only our additions while their unit files still exist.
+ if test -f started.new; then while read -r unit; do systemctl stop "$unit" || touch rollback-error; done < started.new; fi
+ if test -f enabled.new; then while read -r unit; do systemctl disable "$unit" || touch rollback-error; done < enabled.new; fi
+ if test "$enabled" = 0 && test -f panel-enable; then systemctl disable u30air-webui.service || touch rollback-error; fi
  while read -r p; do copy_atomic "previous/$p" "/$p" || touch rollback-error; done < existing
  while read -r p; do rm -f -- "/$p" || touch rollback-error; done < missing
  systemctl daemon-reload || touch rollback-error
@@ -272,8 +399,6 @@ rollback(){
    touch rollback-error
   fi
  fi
- if test -f enabled.new; then while read -r unit; do systemctl disable "$unit" || touch rollback-error; done < enabled.new; fi
- if test "$enabled" = 0; then systemctl disable u30air-webui.service || touch rollback-error; fi
  if test "$was" = 1; then systemctl start u30air-webui.service || touch rollback-error; fi
  echo "rollback attempted"
  exit 1
@@ -302,19 +427,14 @@ if test "$before" != inactive; then
  for i in $(seq 1 60); do "$tool" install-check "$before" >/dev/null && break; sleep 2; done
  "$tool" install-check "$before"
 fi
+if test "$enabled" = 0; then touch panel-enable; fi
 systemctl enable u30air-webui.service
 systemctl start u30air-webui.service
 for i in $(seq 1 20); do "$tool" install-check http && break; sleep 1; done
 "$tool" install-check http
 if test "$2" = full; then
- vpnUnit=""
- if test -f /etc/mu300/vpn.conf && grep '^ENABLE=' /etc/mu300/vpn.conf | tail -n1 | grep -Eq '^ENABLE="?1"?([[:space:]]|$)'; then vpnUnit=mu300-vpn.service; fi
- for unit in $vpnUnit mu300-atd4.service mu300-atd5.service mu300-sim-prepare.service mu300-sim-warmup.service mu300-power.service mu300-vpn-subscriptions.timer; do
-  if ! systemctl is-enabled --quiet "$unit"; then
-   echo "$unit" >> enabled.new
-   systemctl enable "$unit"
-  fi
- done
+ provision_start > deferred
+ provision_check > running
 fi
 touch ready
 for i in $(seq 1 210); do
@@ -326,6 +446,7 @@ test -f confirmed
 "$tool" install-check http
 if test "$before" != inactive; then "$tool" install-check "$before"; fi
 if test "$2" = full; then
+ provision_check > running
  systemctl disable --now cockpit.socket mu300-telnetd.service mu300-update-notice.timer 2>/dev/null || true
 fi
 trap - EXIT
@@ -401,10 +522,11 @@ func (d *device) deploy(root string, files release, full, restoring bool) error 
 	verified := false
 	deadline := time.Now().Add(9 * time.Minute)
 	for time.Now().Before(deadline) {
-		state, err := d.output("cd " + dir + "; if test -f esim-busy; then echo blocked; elif test -f rollback-error; then echo incomplete; elif test -f success; then echo success; elif test -f failed; then echo failed; elif test -f ready; then echo ready; fi")
+		result, err := d.output("cd " + dir + "; if test -f esim-busy; then echo blocked; elif test -f rollback-error; then echo incomplete; elif test -f success; then echo success; if test -f deferred; then cat running deferred; fi; elif test -f failed; then echo failed; elif test -f ready; then echo ready; fi")
 		if err != nil {
 			return err
 		}
+		state, report, _ := strings.Cut(result, "\n")
 		if state == "blocked" {
 			return errors.New("部署、恢复或 eSIM 操作正在进行，本次未停止面板")
 		}
@@ -418,6 +540,14 @@ func (d *device) deploy(root string, files release, full, restoring bool) error 
 			return errors.New("设备未通过部署检查，请核对服务和回滚记录")
 		}
 		if state == "success" {
+			if full {
+				if report == "" {
+					return errors.New("安装事务已完成，但缺少首装验收记录，请核对服务")
+				}
+				fmt.Println("面板及首装服务检查通过，以下项目区分当前运行和下次开机生效")
+				fmt.Println(report)
+				return nil
+			}
 			fmt.Println("服务和业务检查已通过")
 			return nil
 		}

@@ -107,7 +107,7 @@ test -f .env || cp .env.example .env
 
 [界面与常见问题](docs/USER_GUIDE.md) · [离线依赖](standalone/offline-deps/README.md) · [设备文件校验值](standalone/go-runtime/checksums.json) · [IMS 源码与构建说明](optional/mu300-ims-go/README.md)
 
-在 Linux 电脑运行 `sh standalone/check_go.sh`，使用仓内依赖检查和测试面板、电脑工具与 IMS。运行 `python scripts/check.py` 执行其他离线检查，包括前端语法与运行时文件完整性校验。
+在 Linux 上使用 Go 1.27.5 执行 `sh standalone/check_go.sh`。脚本使用仓内依赖测试面板、电脑工具和 IMS，重建并逐字节比对两个 ARM64 发行程序。运行 `python scripts/check.py` 执行其他离线检查，包括前端语法与运行时文件完整性校验。
 
 ## 许可与致谢
 

@@ -1235,7 +1235,7 @@ async function fetchOverview(manual = false) {
     await _overviewInFlight;
   }
   if (!isAuthed) return;
-  _overviewInFlight = apiCall('overview', manual ? { force: 1 } : {});
+  _overviewInFlight = apiCall('overview', manual ? { force: 1 } : { panel: true });
   let data = null;
   try {
     data = await _overviewInFlight;
@@ -1261,8 +1261,8 @@ async function fetchOverview(manual = false) {
       if (elCurKernel) elCurKernel.innerText = data.kernel.split('-')[0] + ' (Stable 稳定版)';
     }
 
-    const sig = data.signal || {};
     const qos = data.cellular_qos || {};
+    const sig = data.signal || qos;
     const opName = qos.operator_name || (sig.operator === '46000' ? '中国移动' : (sig.operator === '46001' ? '中国联通' : (sig.operator === '46011' ? '中国电信' : (sig.operator || '--'))));
     const ratStr = qos.rat || sig.rat || '--';
     const bandStr = qos.band || sig.band || '--';

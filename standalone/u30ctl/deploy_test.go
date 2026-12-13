@@ -63,7 +63,8 @@ func TestOfflineDeployment(t *testing.T) {
 		t.Fatal("incomplete deployment")
 	}
 }
-func TestTransactionInTemporaryRoot(t *testing.T) {
+func runTransaction(t *testing.T, dir, scenario, pre string) ([]byte, error) {
+	t.Helper()
 	bash := os.Getenv("TEST_POSIX_SHELL")
 	if bash == "" {
 		bash, _ = exec.LookPath("bash")
@@ -72,17 +73,32 @@ func TestTransactionInTemporaryRoot(t *testing.T) {
 		t.Skip("no bash")
 	}
 	// Execute only a translated transaction. No sudo, systemd, or absolute device paths.
+	script := strings.NewReplacer(
+		"bin=/opt/mu300/bin/", "bin=$PWD/live/opt/mu300/bin/", "unit=/etc/systemd/system/", "unit=$PWD/live/",
+		"/run/u30air-deploy.lock", "$PWD/deploy.lock", "/run/mu300", "$PWD/run",
+		"/opt/u30air-webui", "$PWD/live/opt/u30air-webui", "\"/$p\"", "\"$PWD/live/$p\"",
+		"/etc/mu300/vpn", "\"$PWD/live/etc/mu300/vpn\"", "test -c /dev/stty_nr", "test -f \"$PWD/dev/stty_nr\"",
+		"in /proc/", "in \"$PWD/proc/\"", " -ef /dev/stty_nr", " -ef \"$PWD/dev/stty_nr\"",
+		"/dev/sipc_sbuf", "\"$PWD/dev/sipc_sbuf\"", "readlink \"/proc/", "cat \"$PWD/proc/", "test -p ", "test -f ",
+		"systemctl ", "fake_service ", "sleep 1", ":", "sleep 2", ":").Replace(transaction)
+	for _, raw := range []string{"\"/$p\"", "/run/mu300", "systemctl ", "sudo ", "\"/proc/", "in /proc/", " -ef /dev/"} {
+		if strings.Contains(script, raw) {
+			t.Fatalf("untranslated device path %q", raw)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "simulate.sh"), []byte(pre+"\n"+script), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(bash, "simulate.sh")
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "scenario="+scenario)
+	return cmd.CombinedOutput()
+}
+
+func TestTransactionInTemporaryRoot(t *testing.T) {
 	for _, scenario := range []string{"confirm", "reject", "busy", "changed", "ims-changed", "writing", "legacy-writing"} {
 		t.Run(scenario, func(t *testing.T) {
 			dir := t.TempDir()
-			script := strings.NewReplacer(
-				"bin=/opt/mu300/bin/", "bin=$PWD/live/opt/mu300/bin/", "unit=/etc/systemd/system/", "unit=$PWD/live/",
-				"/run/u30air-deploy.lock", "$PWD/deploy.lock", "/run/mu300", "$PWD/run",
-				"/opt/u30air-webui", "$PWD/live/opt/u30air-webui", "\"/$p\"", "\"$PWD/live/$p\"",
-				"systemctl ", "fake_service ", "sleep 1", ":", "sleep 2", ":").Replace(transaction)
-			if strings.Contains(script, "\"/$p\"") || strings.Contains(script, "/run/mu300") || strings.Contains(script, "systemctl ") || strings.Contains(script, "sudo ") {
-				t.Fatal("untranslated device path")
-			}
 			pre := `
  set -eu
  # Git Bash may lack flock. Exercise the rejection paths there too.
@@ -133,10 +149,7 @@ EOF
   echo concurrent > live/mu300-vowifi.service
  fi
  `
-			cmd := exec.Command(bash, "-c", pre+"\n"+script)
-			cmd.Dir = dir
-			cmd.Env = append(os.Environ(), "scenario="+scenario)
-			out, e := cmd.CombinedOutput()
+			out, e := runTransaction(t, dir, scenario, pre)
 			if (e == nil) != (scenario == "confirm") {
 				t.Fatalf("exit %v %s", e, out)
 			}
@@ -154,6 +167,9 @@ EOF
 				t.Fatalf("%s want %s", b, want)
 			}
 			calls, _ := os.ReadFile(filepath.Join(dir, "calls"))
+			if strings.Contains(string(calls), "mu300-atd") || strings.Contains(string(calls), "mu300-power") || strings.Contains(string(calls), "mu300-vpn") {
+				t.Fatal("ordinary update touched provision services")
+			}
 			if _, err := os.Stat(filepath.Join(dir, "unsafe")); !os.IsNotExist(err) {
 				t.Fatal("installer lock not held throughout transaction")
 			}
@@ -168,6 +184,129 @@ EOF
 			restarts := strings.Count(string(calls), "restart mu300-vowifi")
 			if restarts != map[string]int{"confirm": 1, "reject": 2, "busy": 0, "changed": 0}[scenario] {
 				t.Fatalf("unexpected restarts %d %s %s", restarts, calls, out)
+			}
+		})
+	}
+}
+
+func TestProvisionTransaction(t *testing.T) {
+	const pre = `
+set -eu
+flock(){ :; }
+mkdir -p live/opt/mu300/bin live/etc/mu300 new/opt/mu300/bin dev run-at{4,5} proc/{1,2,4,5}/fd
+echo old > live/opt/mu300/bin/mu300-power
+echo new > new/opt/mu300/bin/mu300-power
+echo opt/mu300/bin/mu300-power > existing
+echo opt/mu300/bin/u30air-panel > missing
+cat existing missing > paths
+tar -czf previous.tar.gz -C live opt/mu300/bin/mu300-power
+printf '#!/bin/sh\necho inactive\n' > new/opt/mu300/bin/u30air-panel
+chmod +x new/opt/mu300/bin/u30air-panel
+for n in 1 2 4 5; do echo "/dev/stty_nr$n" > "proc/$n/fd/3"; done
+touch dev/stty_nr{4,5} run-at{4,5}/cmd confirmed
+declare -A active=() enabledUnits=()
+case "$scenario" in
+ preserved)
+  for u in mu300-atd{4,5}.service mu300-power.service mu300-vpn.service; do active[$u]=1; enabledUnits[$u]=1; done
+  mkdir -p live/etc/mu300/vpn/subscriptions
+  echo "ENABLE='1'" > live/etc/mu300/vpn.conf;;
+ occupied) echo /dev/stty_nr4 > proc/1/fd/3;;
+ drainer) ln dev/stty_nr5 proc/1/fd/0;;
+ late-failure)
+  active[mu300-atd4.service]=1
+  enabledUnits[mu300-atd4.service]=1
+  active[mu300-power.service]=1;;
+ bad-at) echo /dev/stty_nr1 > proc/4/fd/3;;
+esac
+fake_service(){
+ local u=${!#}
+ echo "$*" >> calls
+ case "$1" in
+  is-active)
+   if test "${active[$u]:-0}" = 1; then echo active; else echo inactive; return 3; fi;;
+  is-enabled)
+   if test "${enabledUnits[$u]:-0}" = 1; then echo enabled; else echo disabled; return 1; fi;;
+  enable) enabledUnits[$u]=1;;
+  disable) if test "$2" != --now; then enabledUnits[$u]=0; fi;;
+  start)
+   active[$u]=1
+   if test "$scenario:$u" = start-error:mu300-vpn-subscriptions.timer; then return 1; fi;;
+  stop) active[$u]=0;;
+  daemon-reload) ;;
+  show)
+   case "$3" in
+    MainPID) case "$u" in mu300-atd.service) echo 1;; mu300-atd2.service) echo 2;; mu300-atd4.service) echo 4;; mu300-atd5.service) echo 5;; esac;;
+    LoadState) echo loaded;;
+    ExecStart) echo 'argv[]=/opt/mu300/bin/u30air-panel subscription-timer ;';;
+    Result) if test "$scenario:$u" = bad-job:mu300-vpn-subscriptions.service; then echo exit-code; else echo success; fi;;
+    SubState)
+     if test "$scenario:$u" = late-failure:mu300-vpn-subscriptions.timer && test -f ready; then echo dead
+     elif test "$u" = mu300-vpn-subscriptions.timer; then echo waiting
+     else echo running; fi;;
+    *) return 1;;
+   esac;;
+  *) return 1;;
+ esac
+}
+set -- "$PWD" full
+`
+	for _, scenario := range []string{"fresh", "preserved", "occupied", "drainer", "start-error", "late-failure", "bad-at", "bad-job"} {
+		t.Run(scenario, func(t *testing.T) {
+			dir := t.TempDir()
+			out, err := runTransaction(t, dir, scenario, pre)
+			read := func(name string) string {
+				data, _ := os.ReadFile(filepath.Join(dir, name))
+				return string(data)
+			}
+			calls := read("calls")
+			ok := scenario == "fresh" || scenario == "preserved" || scenario == "occupied" || scenario == "drainer"
+			if (err == nil) != ok || !strings.Contains(calls, "enable mu300-sim-warmup.service") {
+				t.Fatalf("exit %v %s %s", err, out, calls)
+			}
+			for _, call := range []string{"restart ", "start mu300-sim-", "start mu300-power", "stop mu300-power", "start mu300-vpn.service", "start mu300-vpn-subscriptions.service", "stop mu300-vpn.service"} {
+				if strings.Contains(calls, call) {
+					t.Fatalf("unexpected %q in %s", call, calls)
+				}
+			}
+			if ok {
+				deferred, running := read("deferred"), read("running")
+				if !strings.Contains(deferred, "待重启") || strings.TrimSpace(read("live/opt/mu300/bin/mu300-power")) != "new" {
+					t.Fatalf("missing provision result %s", deferred)
+				}
+				switch scenario {
+				case "fresh":
+					for _, u := range []string{"mu300-atd4.service", "mu300-atd5.service", "mu300-vpn-subscriptions.timer"} {
+						if !strings.Contains(calls, "start "+u) || !strings.Contains(running, u) {
+							t.Fatalf("%s not started and verified %s", u, calls)
+						}
+					}
+				case "preserved":
+					if strings.Contains(calls, "start mu300-") || !strings.Contains(running, "mu300-power") || !strings.Contains(running, "mu300-vpn.service") || !strings.Contains(deferred, "已有订阅") {
+						t.Fatal(calls, deferred, running)
+					}
+				case "occupied", "drainer":
+					if strings.Contains(calls, "start mu300-atd") || !strings.Contains(deferred, "已被占用") {
+						t.Fatal(calls, deferred)
+					}
+				}
+				return
+			}
+			if strings.TrimSpace(read("live/opt/mu300/bin/mu300-power")) != "old" || read("live/opt/mu300/bin/u30air-panel") != "" {
+				t.Fatal("files not rolled back")
+			}
+			for _, u := range strings.Fields(read("started.new")) {
+				if !strings.Contains(calls, "stop "+u) {
+					t.Fatalf("did not stop %s", u)
+				}
+			}
+			for _, u := range strings.Fields(read("enabled.new")) {
+				if !strings.Contains(calls, "disable "+u) {
+					t.Fatalf("did not disable %s", u)
+				}
+			}
+			_, readyErr := os.Stat(filepath.Join(dir, "ready"))
+			if (readyErr == nil) != (scenario == "late-failure") || scenario == "late-failure" && (strings.Contains(calls, "stop mu300-atd4") || strings.Contains(calls, "disable mu300-atd4")) {
+				t.Fatal(calls)
 			}
 		})
 	}

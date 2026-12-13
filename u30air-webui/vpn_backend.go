@@ -35,8 +35,54 @@ func (n *vpnNetwork) autoRefresh() vpnMap {
 	if !vpnExists(n.path(vpnSubscriptions)) {
 		return vpnMap{"ok": 1, "skipped": true}
 	}
+	// During provision the panel may start before systemd's timer is ready.
+	// Do not let either automatic path switch VPN while deployment or a
+	// profile write is already in progress. The next tick checks due times.
+	if euControlBusy(n.path(euDeployLock)) {
+		return vpnMap{"ok": 1, "skipped": true, "reason": "device_busy"}
+	}
 	return n.locked(true, func() vpnMap { return n.refresh("all", true, false, nil, time.Now().Unix()) })
 }
+
+// Check both units: an active timer can point to a failed service or to the
+// vendor command on older images. A successful oneshot is normally inactive.
+func (n *vpnNetwork) subscriptionTimerReady() bool {
+	const timer = "mu300-vpn-subscriptions.timer"
+	const service = "mu300-vpn-subscriptions.service"
+	out, err := n.cmd(4, "systemctl", "show", "-p", "Id", "-p", "LoadState", "-p", "ActiveState", "-p", "SubState", "-p", "Result", "-p", "ExecStart", timer, service)
+	if err != nil {
+		return false
+	}
+	var scheduled, healthy bool
+	for block := range strings.SplitSeq(out, "\n\n") {
+		props := map[string]string{}
+		for line := range strings.SplitSeq(block, "\n") {
+			if key, value, ok := strings.Cut(line, "="); ok {
+				props[key] = value
+			}
+		}
+		if props["LoadState"] != "loaded" || props["Result"] != "success" {
+			continue
+		}
+		switch props["Id"] {
+		case timer:
+			scheduled = props["ActiveState"] == "active" && (props["SubState"] == "waiting" || props["SubState"] == "running")
+		case service:
+			state := props["ActiveState"]
+			healthy = (state == "inactive" || state == "activating" || state == "active") &&
+				strings.Contains(props["ExecStart"], "argv[]=/opt/mu300/bin/u30air-panel subscription-timer ;")
+		}
+	}
+	return scheduled && healthy
+}
+
+func (n *vpnNetwork) panelAutoRefresh() vpnMap {
+	if vpnExists(n.path(vpnSubscriptions)) && n.subscriptionTimerReady() {
+		return vpnMap{"ok": 1, "skipped": true, "reason": "systemd_timer"}
+	}
+	return n.autoRefresh()
+}
+
 func vpnStart(ctx context.Context) {
 	go vpnDefault.restoreBlocks()
 	go func() {
@@ -46,7 +92,7 @@ func vpnStart(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			result := vpnDefault.autoRefresh()
+			result := vpnDefault.panelAutoRefresh()
 			if !truth(result["ok"]) {
 				fmt.Printf("[VPN AutoRefresh] %s\n", str(result["error"]))
 			}

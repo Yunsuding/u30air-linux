@@ -54,14 +54,18 @@ func (s *snapshot) get(ttl time.Duration, refresh func(int) M) M {
 }
 
 var home, signalCache, carrierCache, tailCache snapshot
-var rate struct {
+
+// The 5 s overview and 1.5 s chart must not reset each other's baseline.
+var rate, overviewRate trafficRate
+
+type trafficRate struct {
 	sync.Mutex
 	dev    string
 	rx, tx int
 	at     time.Time
 }
 
-func trafficNow() M {
+func (rate *trafficRate) sample() M {
 	rate.Lock()
 	defer rate.Unlock()
 	slot := activeSlot()
@@ -145,7 +149,14 @@ func cellIP() M {
 	slot := activeSlot()
 	dev := dataNIC(slot)
 	info := M{"sim_slot": slot, "iface": dev, "ipv4": "", "ipv6": "", "public_ipv4": publicAddress(slot)}
-	for _, name := range []string{dev, "sipa_eth0", "sipa_eth8", "sipa_eth1", "br-lan"} {
+	names := []string{"sipa_eth0", "sipa_eth8", "sipa_eth1", "br-lan"}
+	if slot == 2 {
+		names[0], names[1] = names[1], names[0]
+	}
+	for _, name := range names {
+		if info["ipv4"] != "" && info["ipv6"] != "" {
+			break
+		}
 		nic, e := net.InterfaceByName(name)
 		if e != nil {
 			continue
@@ -258,10 +269,52 @@ func readQoS(slot int) M {
 	}
 	return data
 }
+
+const overviewTTL = 4500 * time.Millisecond
+
+// Only the built-in panel opts in. Reuse slow-changing host and filesystem
+// facts for up to 30 s. Never carry an old signal, address or battery forward.
+func panelOverview(slot int) M {
+	home.mu.Lock()
+	age := time.Since(home.at)
+	base := home.value
+	valid := slot > 0 && home.slot == slot && age >= overviewTTL && age < 30*time.Second
+	home.mu.Unlock()
+	if !valid || base == nil || filePresent("/run/mu300/sim-switching") {
+		return nil
+	}
+	up, _, _ := strings.Cut(readText("/proc/uptime"), ".")
+	uptime := num(up, -1)
+	total, avail := memoryKB()
+	if uptime < 0 || total <= 0 || avail < 0 || avail > total {
+		return nil
+	}
+	raw := simLiveTraffic(false)
+	tr := obj(raw["traffic"])
+	if !truth(raw["ok"]) || len(obj(tr["today"])) == 0 || len(obj(tr["cycle"])) == 0 || len(obj(tr["cap"])) == 0 {
+		return nil
+	}
+	if activeSlot() != slot || filePresent("/run/mu300/sim-switching") {
+		return nil
+	}
+	v := M{"ok": 1, "uptime": uptime, "memory": M{"total_kb": total, "avail_kb": avail},
+		"traffic": M{"today": tr["today"], "cycle": tr["cycle"], "cap": tr["cap"]}}
+	for _, key := range []string{"device", "hostname", "kernel", "storage", "release", "lan_ip", "mgmt_ip", "tailscale_ip"} {
+		if val, ok := base[key]; ok {
+			v[key] = val
+		}
+	}
+	return v
+}
+
 func overview(q M) M {
 	q = maps.Clone(q)
 	force := truth(q["force"])
 	delete(q, "force")
+	panel := q["panel"] == true
+	if panel {
+		delete(q, "panel")
+	}
 	if force {
 		home.clear()
 	}
@@ -269,13 +322,18 @@ func overview(q M) M {
 	if len(q) > 0 {
 		v = muAPI("overview", q)
 	} else {
-		v = home.get(4500*time.Millisecond, func(int) M { return muAPI("overview", nil) })
+		if panel && !force {
+			v = panelOverview(activeSlot())
+		}
+		if v == nil {
+			v = home.get(overviewTTL, func(int) M { return muAPI("overview", nil) })
+		}
 	}
 	if !truth(v["ok"]) {
 		return v
 	}
 	v["system_version"] = firstNonempty(readText("/etc/mu300/image-version"), readText("/etc/mu300/release"), "unknown")
-	v["realtime"] = trafficNow()
+	v["realtime"] = overviewRate.sample()
 	v["active_sim_slot"] = activeSlot()
 	v["cellular_qos"] = signalCache.get(12*time.Second, readQoS)
 	v["tailscale"] = tailCache.get(30*time.Second, func(int) M { return callBackend("vpn", "tailscale.status", M{}) })
@@ -392,7 +450,7 @@ func monitorAPI(method string, q M) M {
 	case "overview", "/api/overview":
 		return overview(q)
 	case "/api/realtime_net":
-		return trafficNow()
+		return rate.sample()
 	case "/api/cellular/ip", "/api/cellular_ip":
 		return M{"ok": 1, "data": cellIP()}
 	case "_ip":

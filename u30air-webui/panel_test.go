@@ -19,7 +19,14 @@ func panelFixture(t *testing.T, shadow bool) *panel {
 	old, prev := testRoot, commandMock
 	testRoot = t.TempDir()
 	commandMock = nil
-	t.Cleanup(func() { testRoot = old; commandMock = prev; batteryCache.clear(); home.clear(); rate.dev = "" })
+	t.Cleanup(func() {
+		testRoot = old
+		commandMock = prev
+		batteryCache.clear()
+		home.clear()
+		rate.dev = ""
+		overviewRate.dev = ""
+	})
 	for name, data := range map[string]string{"/run/mu300/sim-slot": "0", "/etc/passwd": "test:x:1001:1001::/:/bin/sh\nsys:x:7:7::/:/bin/sh", "/etc/shadow": "test:$z$test-hash-placeholder:::::::\n"} {
 		if err := writeAtomic(name, []byte(data), 0600); err != nil {
 			t.Fatal(err)
@@ -145,11 +152,11 @@ func TestPanelDevices(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
-	if trafficNow()["rx_bytes"] != 100 {
+	if rate.sample()["rx_bytes"] != 100 {
 		t.Fatal("SIM1")
 	}
 	writeAtomic("/run/mu300/sim-slot", []byte("1"), 0600)
-	if v := trafficNow(); v["rx_bytes"] != 999 || v["rx_rate"] != float64(0) {
+	if v := rate.sample(); v["rx_bytes"] != 999 || v["rx_rate"] != float64(0) {
 		t.Fatal("SIM2")
 	}
 	b := battery(true)

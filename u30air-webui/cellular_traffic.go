@@ -9,7 +9,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 )
@@ -17,11 +16,7 @@ import (
 const simTrafficBin = "/opt/mu300/bin/mu300-traffic"
 
 var simCIDRE = regexp.MustCompile(`^[0-9A-F]{15,22}$`)
-var simTrafficCache struct {
-	sync.Mutex
-	at    time.Time
-	value M
-}
+var simTrafficCache snapshot
 
 func simTrafficStore() string {
 	for _, dir := range []string{"/mnt/mu300-disk/.mu300", "/.mu300"} {
@@ -254,22 +249,18 @@ func simArchiveSummary(cid string, now time.Time) M {
 		"warn_pct": min(100, max(1, warn)), "reset_day": reset, "plan": conf["PLAN"], "device": conf["DEVICE"], "cut_active": false}
 }
 
-func simClearTraffic() {
-	simTrafficCache.Lock()
-	simTrafficCache.value = nil
-	simTrafficCache.Unlock()
-}
-func simActiveSummary(force bool) M {
-	simTrafficCache.Lock()
-	defer simTrafficCache.Unlock()
-	raw := simTrafficCache.value
-	if raw == nil || force || time.Since(simTrafficCache.at) >= 4*time.Second {
-		raw = muAPI("traffic.get", M{})
-		if truth(raw["ok"]) {
-			simTrafficCache.value = raw
-			simTrafficCache.at = time.Now()
-		}
+func simClearTraffic() { simTrafficCache.clear() }
+
+func simLiveTraffic(force bool) M {
+	ttl := 4 * time.Second
+	if force {
+		ttl = 0
 	}
+	return simTrafficCache.get(ttl, func(int) M { return muAPI("traffic.get", nil) })
+}
+
+func simActiveSummary(force bool) M {
+	raw := simLiveTraffic(force)
 	row := obj(raw["traffic"])
 	cycle, day, today := obj(row["cycle"]), obj(row["daily"]), obj(row["today"])
 	year, cap := obj(row["yearly"]), obj(row["cap"])

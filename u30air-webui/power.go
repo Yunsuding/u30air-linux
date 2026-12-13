@@ -371,10 +371,10 @@ func powerStart(ctx context.Context) {
 			case <-tick.C:
 				if truth(logPolicy()["auto_clean"]) {
 					cleanLogs("all", false)
-					powerMu.Lock()
-					applyTuning(perfConfig())
-					powerMu.Unlock()
 				}
+				powerMu.Lock()
+				applyTuning(perfConfig())
+				powerMu.Unlock()
 			}
 		}
 	}()

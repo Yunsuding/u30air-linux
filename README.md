@@ -107,7 +107,7 @@ Screenshots use sanitized demo data.
 
 [Console guide (中文)](docs/USER_GUIDE.md) · [Offline dependencies](standalone/offline-deps/README.md) · [Go runtime checksums](standalone/go-runtime/checksums.json) · [IMS source and build instructions](optional/mu300-ims-go/README.md)
 
-On Linux, run `sh standalone/check_go.sh` to vet and test the panel, CLI and IMS daemon with local dependencies. Run `python scripts/check.py` for the remaining offline checks, including frontend syntax and runtime file integrity.
+On Linux, use Go 1.27.5 to run `sh standalone/check_go.sh`. It tests all three Go modules with local dependencies and an empty module cache, then compares the rebuilt ARM64 panel and IMS binaries byte for byte with the release files. Run `python scripts/check.py` for the remaining offline checks, including frontend syntax and runtime file integrity.
 
 ## License and acknowledgments
 

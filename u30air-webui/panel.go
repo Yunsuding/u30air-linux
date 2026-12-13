@@ -328,6 +328,10 @@ func dispatch(method string, q M) M {
 		}
 	}
 	res := muAPI(method, q)
+	if method == "traffic.set" && truth(res["ok"]) {
+		simClearTraffic()
+		home.clear()
+	}
 	if method == "wifi.set" && truth(res["ok"]) {
 		callBackend("monitor", "_sync_wifi", M{})
 	}

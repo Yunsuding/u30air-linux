@@ -116,6 +116,91 @@ func TestVPNLegacyDigestAndStandaloneMigration(t *testing.T) {
 		}
 	}
 }
+func TestVPNAutoRefreshDuringDeployment(t *testing.T) {
+	n := vpnFixtureNetwork(t)
+	vpnSeed(t, n, "one", "A")
+	vpnPut(t, n, vpnMerged+"/config.yaml", "retained\n")
+	old := euControlBusy
+	t.Cleanup(func() { euControlBusy = old })
+	busy := true
+	euControlBusy = func(path string) bool {
+		if path != n.path("/run/u30air-deploy.lock") {
+			t.Fatalf("unexpected lock %s", path)
+		}
+		return busy
+	}
+	downloads := 0
+	n.download = func(string, bool) (string, error) { downloads++; return vpnSubYAML(vpnFixture), nil }
+	for _, run := range []func() vpnMap{n.panelAutoRefresh, n.autoRefresh} {
+		if r := run(); r["reason"] != "device_busy" || !truth(r["ok"]) || downloads != 0 {
+			t.Fatal(r, downloads)
+		}
+	}
+	busy = false
+	if r := n.panelAutoRefresh(); !truth(r["ok"]) || downloads != 1 {
+		t.Fatal(r, downloads)
+	}
+}
+
+func TestVPNPanelSubscriptionTimer(t *testing.T) {
+	const timer = "Result=success\nId=mu300-vpn-subscriptions.timer\nLoadState=loaded\nActiveState=active\nSubState=waiting"
+	const service = "Result=success\nExecStart={ path=/opt/mu300/bin/u30air-panel ; argv[]=/opt/mu300/bin/u30air-panel subscription-timer ; ignore_errors=no }\nId=mu300-vpn-subscriptions.service\nLoadState=loaded\nActiveState=inactive\nSubState=dead"
+	const healthy = timer + "\n\n" + service
+	for _, tc := range []struct {
+		name, show string
+		err        error
+		skip       bool
+	}{
+		{"waiting", healthy, nil, true},
+		{"running", strings.Replace(service, "inactive", "activating", 1) + "\n\n" + strings.Replace(timer, "waiting", "running", 1), nil, true},
+		{"stopped", strings.Replace(healthy, "ActiveState=active", "ActiveState=inactive", 1), nil, false},
+		{"elapsed", strings.Replace(healthy, "waiting", "elapsed", 1), nil, false},
+		{"failed service", timer + "\n\n" + strings.Replace(service, "success", "exit-code", 1), nil, false},
+		{"legacy service", strings.Replace(healthy, "/opt/mu300/bin/u30air-panel subscription-timer", "/usr/bin/vendor-refresh", 1), nil, false},
+		{"missing service", timer, nil, false},
+		{"query failed", healthy, errors.New("systemctl failed"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := vpnFixtureNetwork(t)
+			checks, downloads := 0, 0
+			n.cmd = func(_ int, args ...string) (string, error) {
+				if len(args) >= 2 && args[0] == "systemctl" && args[1] == "show" {
+					checks++
+					return tc.show, tc.err
+				}
+				return "", nil
+			}
+			n.download = func(string, bool) (string, error) {
+				downloads++
+				return vpnSubYAML(vpnFixture), nil
+			}
+			if r := n.panelAutoRefresh(); !truth(r["skipped"]) || checks != 0 {
+				t.Fatal("checked timer without a subscription directory", r)
+			}
+			vpnSeed(t, n, "one", "A")
+			vpnPut(t, n, vpnMerged+"/config.yaml", "retained\n")
+			if r := n.panelAutoRefresh(); !truth(r["ok"]) || truth(r["skipped"]) != tc.skip || downloads != vpnOK(!tc.skip) || checks != 1 {
+				t.Fatalf("panel result %v, checks %d, downloads %d", r, checks, downloads)
+			}
+			if !tc.skip {
+				if r := n.panelAutoRefresh(); !truth(r["skipped"]) || downloads != 1 {
+					t.Fatal("fallback ignored subscription interval", r)
+				}
+				return
+			}
+			if vpnExists(n.path(vpnBase + "/.panel-refresh.lock")) {
+				t.Fatal("panel entered refresh while timer was healthy")
+			}
+			if r := n.autoRefresh(); !truth(r["ok"]) || checks != 1 || downloads != 1 {
+				t.Fatal("timer command did not refresh", r)
+			}
+			if r := n.api("vpn.sub_refresh", M{"id": "one"}); !truth(r["ok"]) || checks != 1 || downloads != 2 {
+				t.Fatal("manual refresh blocked", r)
+			}
+		})
+	}
+}
+
 func TestVPNSubscriptionIdentityIsolationAndIntervals(t *testing.T) {
 	n := vpnFixtureNetwork(t)
 	vpnPut(t, n, vpnBase+"/active", "wireguard\n")

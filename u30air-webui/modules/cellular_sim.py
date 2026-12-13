@@ -431,9 +431,11 @@ def _overview_tailscale_status():
 def get_overview_data(req=None):
     """The homepage POST and direct GET must expose the same live details (带 4.5s 缓存降低子进程开销)."""
     force = False
-    if isinstance(req, dict) and "force" in req:
+    if isinstance(req, dict):
         req = dict(req)
-        force = bool(req.pop("force"))
+        force = bool(req.pop("force", False))
+        if req.get("panel") is True:
+            req.pop("panel")  # Go-only optimization, never forward to the device CLI.
     use_cache = req is None or req == {}
     now = time.time()
     cache = globals().get("OVERVIEW_API_CACHE")

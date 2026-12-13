@@ -177,13 +177,23 @@ func bluetooth() M {
 	v, _ := runCmd(4*time.Second, "systemctl", "is-enabled", "mu300-bluetooth.service")
 	return M{"ok": 1, "running": serviceState("bluetooth.service") || serviceState("mu300-bluetooth.service"), "enabled": v == "enabled"}
 }
-func freeMem() float64 {
-	for _, l := range strings.Split(readText("/proc/meminfo"), "\n") {
-		if f := strings.Fields(l); len(f) > 1 && f[0] == "MemAvailable:" {
-			return float64(num(f[1], 0)) / 1024
+func memoryKB() (int, int) {
+	total, avail := -1, -1
+	for _, line := range strings.Split(readText("/proc/meminfo"), "\n") {
+		if f := strings.Fields(line); len(f) >= 2 {
+			switch f[0] {
+			case "MemTotal:":
+				total = num(f[1], -1)
+			case "MemAvailable:":
+				avail = num(f[1], -1)
+			}
 		}
 	}
-	return 0
+	return total, avail
+}
+func freeMem() float64 {
+	_, avail := memoryKB()
+	return float64(max(0, avail)) / 1024
 }
 func serviceAPI(method string, q M) M {
 	switch method {
