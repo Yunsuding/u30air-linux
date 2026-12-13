@@ -65,6 +65,13 @@ func TestRollbackReleaseAndPairing(t *testing.T) {
 	if _, err = rollbackRelease(root, name); err != nil {
 		t.Fatal(err)
 	}
+	files[sample] = append([]byte("# changed\n"), got[sample]...)
+	makeArchive()
+	if _, err = rollbackRelease(root, name); err == nil {
+		t.Fatal("modified dialler accepted in update without IMS")
+	}
+	files[sample] = got[sample]
+	makeArchive()
 	if err = os.Remove(name + ".sha256"); err != nil {
 		t.Fatal(err)
 	}

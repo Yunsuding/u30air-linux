@@ -49,9 +49,18 @@ func updatePaths(files release) string {
 }
 
 // The first Ubuntu standby release predates the watchdog reboot guard.
-// Trust its dialler only as part of the audited, complete 23-file set.
+// Pin both the 23-file snapshot and its 21-file update counterpart:
+// an ordinary deploy omits the IMS program and unit if both are unchanged.
 // A tar digest cannot be used here: owner and timestamp metadata vary.
-const firstStandbySet = "65bab227e83b765692a7fb54dded8570f8402bc7b796bb501578db3346ee6529"
+func firstStandbyRuntime(files release) bool {
+	switch len(files) {
+	case 23:
+		return runtimeSetDigest(files) == "65bab227e83b765692a7fb54dded8570f8402bc7b796bb501578db3346ee6529"
+	case 21:
+		return files[imsBin] == nil && files[imsUnit] == nil && runtimeSetDigest(files) == "4a46bb2a2d6678e8a85d0c85d2d6d9ba873d3d412dfe49413bdb35fa8256e967"
+	}
+	return false
+}
 
 func runtimeSetDigest(files release) string {
 	lines := make([]string, 0, len(files))
@@ -140,7 +149,7 @@ func rollbackRelease(root, name string) (release, error) {
 			if _, ok := priorStandby[p]; ok && legacy == len(priorStandby) {
 				continue
 			}
-			if p == "/opt/mu300/bin/mobile-data" && !bytes.Equal(allowed[p], b) && runtimeSetDigest(files) == firstStandbySet {
+			if p == "/opt/mu300/bin/mobile-data" && !bytes.Equal(allowed[p], b) && firstStandbyRuntime(files) {
 				continue
 			}
 			if p == imsUnit && digest(allowed[p]) == readyUplinkUnit && (digest(b) == oldUplinkUnit || digest(b) == priorUplinkUnit) {
