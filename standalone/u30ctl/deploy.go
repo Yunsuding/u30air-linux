@@ -573,6 +573,18 @@ trap - EXIT
 echo "panel ready"
 `
 
+// These audited Go panels take the installer lock for writes. This
+// identifies lock behaviour only. Archive compatibility is checked separately.
+func auditedInstallerLock(panelSHA string) bool {
+	switch panelSHA {
+	case "2b1fafe7128b94bea6680e4de93807846a31902817b0ee85d49b0f0a9095ab69",
+		"e3429781316fcf3c76ef5f4bda532f86eef04d222399f4422060764e298f5a94",
+		"acd777e028220270362122544c09ddaf9346433399392d31123dfb54261a38aa":
+		return true
+	}
+	return false
+}
+
 func (d *device) deploy(root string, files release, full, restoring, keepIMS bool) error {
 	runtimeFiles := files
 	if full {
@@ -653,13 +665,13 @@ func (d *device) deploy(root string, files release, full, restoring, keepIMS boo
 	// Keep shell expressions out of systemd-run's environment expansion.
 	launch := launchTransaction(dir, id, mode, reuseIMS)
 	if restoring {
-		// This release and the previous audited Go panel use the installer
+		// This release and the previous audited Go panels use the installer
 		// lock for writes, so no long-lived APDU lock is needed on rollback.
 		current, err := loadRelease(root, false, false, false, "")
 		if err != nil {
 			return err
 		}
-		if bytes.Equal(current[panelBin], files[panelBin]) || firstStandbyRuntime(files) || digest(files[panelBin]) == "e3429781316fcf3c76ef5f4bda532f86eef04d222399f4422060764e298f5a94" || digest(files[panelBin]) == "acd777e028220270362122544c09ddaf9346433399392d31123dfb54261a38aa" {
+		if bytes.Equal(current[panelBin], files[panelBin]) || firstStandbyRuntime(files) || auditedInstallerLock(digest(files[panelBin])) {
 			launch = "export known_lock=1\n" + launch
 		}
 	}

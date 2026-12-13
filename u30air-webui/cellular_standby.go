@@ -121,7 +121,9 @@ func simStandbyStatus() M {
 // The modem can report limited service, then "not registered" after
 // exhausting several networks. Type 1 is a PS reject, not a slot number.
 // Only expose recognised numeric causes. Never keep the PLMN or raw URCs.
-var standbyRejectRE = regexp.MustCompile("(?m)^\\+SPERROR:[ \\t]*1,[ \\t]*(11|14|15),[ \\t]*[0-9]{5,6}[ \\t]*\\r?$")
+// Some modem versions quote the network ID. Require a complete field
+// (including paired quotes), so a malformed or extended URC cannot match.
+var standbyRejectRE = regexp.MustCompile(`(?m)^[ \t]*\+SPERROR:[ \t]*1[ \t]*,[ \t]*(11|14|15)[ \t]*,[ \t]*(?:"[0-9]{5,6}"|[0-9]{5,6})[ \t]*\r?$`)
 
 func standbyRejections() string {
 	f, err := os.Open(pathFor("/run/mu300-at4/urc/stty_nr3.log"))

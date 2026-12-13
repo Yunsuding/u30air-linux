@@ -343,3 +343,25 @@ func TestStandbyRejectHistory(t *testing.T) {
 		t.Fatal(r)
 	}
 }
+
+func TestStandbyRejectFields(t *testing.T) {
+	standbyFixture(t)
+	const log = "/run/mu300-at4/urc/stty_nr3.log"
+	for _, tc := range []struct{ urc, want string }{
+		{"+SPERROR: 1,14,\"00101\"\r\n", "14"},
+		{" +SPERROR: 1 , 15 , 001001 \n", "15"},
+		{"+SPERROR:\t1 ,11 , \"001002\" \r\n+SPERROR: 1,14,00101\n+SPERROR: 1,11,00101\n", "11、14"},
+		{"+SPERROR: 1,14,\"00101\n", ""},
+		{"+SPERROR: 1,15,00101\"\n", ""},
+		{"+SPERROR: 1,11,\"001002\",extra\n", ""},
+		{"+SPERROR: 1,15,\"0010020\"\n", ""},
+		{"+SPERROR: 2,14,\"00101\"\n+SPERROR: 1,19,\"00101\"\n", ""},
+		{"+SPERROR: 1,14,\"00101\"", ""},
+		{"payload +SPERROR: 1,14,\"00101\"\n", ""},
+	} {
+		simTestWrite(t, log, tc.urc)
+		if got := standbyRejections(); got != tc.want {
+			t.Errorf("rejects = %q, want %q for %q", got, tc.want, tc.urc)
+		}
+	}
+}

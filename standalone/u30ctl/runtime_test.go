@@ -78,6 +78,12 @@ func TestIMSBootOnlyChange(t *testing.T) {
 	if digest([]byte(prior)) != priorUplinkUnit || digest(current) != readyUplinkUnit || digest([]byte(legacy)) != oldUplinkUnit {
 		t.Fatal("unexpected changes to IMS boot-only pair")
 	}
+	const audited = "2b1fafe7128b94bea6680e4de93807846a31902817b0ee85d49b0f0a9095ab69"
+	restorePanels := map[string]string{
+		"legacy-restore":  digest([]byte("legacy panel")),
+		"audited-restore": audited,
+		"unknown-restore": audited[:63] + "8",
+	}
 	for _, tc := range []struct {
 		name      string
 		old, next string
@@ -86,6 +92,8 @@ func TestIMSBootOnlyChange(t *testing.T) {
 		{"prior", prior, string(current), false}, {"prior-restore", string(current), prior, false}, {"boot", legacy, string(current), false}, {"reverse", string(current), legacy, false},
 		{"changed-pid", legacy, string(current), false}, {"changed-instance", legacy, string(current), false},
 		{"legacy-restore", string(current), legacy, true},
+		{"audited-restore", string(current), string(current), false},
+		{"unknown-restore", string(current), string(current), true},
 		{"old-process", legacy, string(current), true},
 		{"unknown", string(current) + "# unknown\n", legacy, true}, {"binary", legacy, string(current), true},
 	} {
@@ -124,8 +132,14 @@ printf '#!/bin/sh\necho registered\n' >new/opt/mu300/bin/u30air-panel
 chmod +x new/opt/mu300/bin/u30air-panel
 touch confirmed
 set -- "$PWD" update
-if test "$scenario" = legacy-restore; then set -- "$PWD" restore;fi
+unset known_lock
 `
+			if panelSHA, restore := restorePanels[tc.name]; restore {
+				pre += "set -- \"$PWD\" restore\n"
+				if auditedInstallerLock(panelSHA) {
+					pre += "export known_lock=1\n"
+				}
+			}
 			out, err := runTransaction(t, dir, tc.name, pre)
 			calls, _ := os.ReadFile(filepath.Join(dir, "calls"))
 			changed := tc.name == "changed-pid" || tc.name == "changed-instance"
