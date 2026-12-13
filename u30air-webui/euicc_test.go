@@ -368,6 +368,12 @@ func TestEUDownloadUnknownNeverReplaysOrEnables(t *testing.T) {
 	if !truth(r["needs_confirmation"]) || status["phase"] != "unconfirmed" || strings.Contains(string(out), "private") || s.closed != 1 || len(s.commands) != 5 {
 		t.Fatal(status, s.commands)
 	}
+	if r := euStartDownload(2, q, false); r["accepted"] != false || r["pending_slot"] != 2 || len(s.commands) != 5 {
+		t.Fatal("legacy request superseded an unresolved download", r)
+	}
+	if !truth(euAcknowledge(str(status["operation_id"]), 2)["ok"]) {
+		t.Fatal("could not confirm legacy task")
+	}
 	s = euMock(t, euChip(), failure("cannot list"))
 	if truth(euStartDownload(2, q, false)["ok"]) || len(s.commands) != 2 {
 		t.Fatal("activation code submitted before identity check")

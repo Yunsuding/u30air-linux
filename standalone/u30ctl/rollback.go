@@ -3,6 +3,7 @@ package main
 import (
 	"archive/tar"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"debug/buildinfo"
 	"errors"
@@ -137,7 +138,7 @@ func (d *device) snapshot(root string) error {
 	return nil
 }
 
-func (d *device) verifyRestored(root string, files release) error {
+func (d *device) verifyRestored(ctx context.Context, root string, files release) error {
 	var script strings.Builder
 	for p, b := range files {
 		fmt.Fprintf(&script, "test \"$(sha256sum %s | cut -d ' ' -f1)\" = %s\n", shellQuote(p), digest(b))
@@ -154,5 +155,5 @@ fi
 	if _, err := d.output(script.String()); err != nil {
 		return fmt.Errorf("运行版本与回退包不一致 %w", err)
 	}
-	return d.checkWeb(root, "8080", true, files[panelBin])
+	return d.checkWeb(ctx, root, "8080", true, files[panelBin])
 }

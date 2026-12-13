@@ -48,6 +48,25 @@ func TestLocalEventSpoolIndependentOfStartupSwitches(t *testing.T) {
 		if json.Unmarshal([]byte(line), &event) != nil || event.CreatedAt <= 0 || i == 2 && event.VoiceID != "voice" {
 			t.Fatalf("invalid local event %d", i)
 		}
+		if i == 0 {
+			rows := loadMessages(m.opts.MessagesPath)
+			if len(rows) == 0 || event.VoiceID == "" || event.VoiceID != rows[len(rows)-1].ID || rows[len(rows)-1].QueuedAtMS <= 0 {
+				t.Fatal("SMS notification must reference the persisted message")
+			}
+		}
+	}
+}
+
+func TestInboundSMSWithoutDurableHistory(t *testing.T) {
+	m := smsTestManager(t)
+	if err := os.WriteFile(m.opts.MessagesPath, []byte("invalid"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m.handleInboundSMS(ims.SMS{From: "fixture", Text: "hello"})
+	data, err := os.ReadFile(m.opts.EventsPath)
+	var ev PushEventRecord
+	if err != nil || json.Unmarshal(data, &ev) != nil || ev.VoiceID != "" || ev.Category != "sms" {
+		t.Fatal("lost immediate fallback")
 	}
 }
 

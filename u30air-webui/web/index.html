@@ -1057,6 +1057,8 @@
             <div class="eu-line"><span>运营商</span><span id="vowifi-carrier-badge">—</span></div>
             <div class="eu-line"><span>注册号码</span><div id="vowifi-msisdn" class="font-mono font-bold text-emerald-300 truncate">--</div></div>
             <div class="eu-line"><span>已保存的来电策略</span><strong id="eu-live-policy">读取中</strong></div>
+            <div class="eu-line"><span>最近注册成功</span><span id="vowifi-registered-at">—</span></div>
+            <div class="eu-line"><span>本次服务运行</span><span id="vowifi-registration-stats">—</span></div>
             <div class="eu-inline eu-service-buttons">
               <button type="button" data-action="controlVowifiService" data-arg="start" disabled id="btn-vowifi-start" class="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition">
                 启动服务
@@ -1144,7 +1146,7 @@
                 <div class="mt-3 space-y-2.5">
                   <div class="grid grid-cols-2 gap-2">
                     <div>
-                      <label for="vowifi-slot" class="block text-slate-400 text-[11px] mb-1">目标卡槽</label>
+                      <label for="vowifi-slot" class="block text-slate-400 text-[11px] mb-1">通话卡槽（使用非流量卡，单号注册）</label>
                       <select id="vowifi-slot" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
                         <option value="2">SIM 2 (副卡/eUICC)</option>
                         <option value="1">SIM 1 (外置卡槽)</option>
@@ -1431,8 +1433,9 @@
             <div class="glass-card rounded-2xl p-5 space-y-3">
               <div class="flex items-center justify-between pb-2 border-b border-slate-800">
                 <h4 class="font-semibold text-white text-sm">运行日志</h4>
-                <span class="text-[11px] text-slate-500 font-mono">RAM 环形缓冲（最近 40 条）</span>
+                <button type="button" data-action="exportVowifiDiagnostics" class="text-xs text-cyan-300 hover:text-white">导出脱敏诊断</button>
               </div>
+              <div id="vowifi-last-failure" class="text-xs text-slate-400">暂无注册失败记录</div>
               <div id="vowifi-events-log" class="bg-slate-950/85 border border-slate-800 rounded-xl p-3 font-mono text-[11px] text-slate-300 space-y-1 max-h-72 overflow-y-auto scrollbar-thin">
                 <div class="text-slate-500">尚未启动 VoWiFi 守护进程</div>
               </div>
@@ -1913,11 +1916,11 @@
             <div class="grid grid-cols-2 gap-2.5">
               <div>
                 <label class="text-slate-400">月度限额 (GB, 0 不限)</label>
-                <input type="number" id="traffic-limit-gb" value="100" step="0.5" min="0" class="w-full mt-1 bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-white font-mono">
+                <input type="number" id="traffic-limit-gb" value="100" step="0.01" min="0" class="w-full mt-1 bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-white font-mono">
               </div>
               <div>
                 <label class="text-slate-400">单日限额 (GB, 0 不限)</label>
-                <input type="number" id="traffic-daily-gb" value="0" step="0.5" min="0" class="w-full mt-1 bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-white font-mono">
+                <input type="number" id="traffic-daily-gb" value="0" step="0.01" min="0" class="w-full mt-1 bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-white font-mono">
               </div>
             </div>
             <div>
@@ -3127,6 +3130,6 @@
   </div>
 
   <!-- 核心逻辑脚本 (模块化外置强缓存) -->
-  <script src="/app.js?v=87a662f4" defer></script>
+  <script src="/app.js?v=72f0a989" defer></script>
 </body>
 </html>

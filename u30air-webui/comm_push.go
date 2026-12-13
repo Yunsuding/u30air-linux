@@ -188,14 +188,15 @@ var commHTTP = func(ctx context.Context, endpoint string, body []byte, headers m
 }
 
 type pushJob struct {
-	Title       string `json:"title"`
-	Body        string `json:"body"`
-	Category    string `json:"category"`
-	OTP         string `json:"otp_code"`
-	Meta        M      `json:"meta"`
-	Channel     string `json:"channel"`
-	Target      string `json:"target"`
-	cellularKey string // Internal event ID shared by polling and flash capture.
+	Title      string `json:"title"`
+	Body       string `json:"body"`
+	Category   string `json:"category"`
+	OTP        string `json:"otp_code"`
+	Meta       M      `json:"meta"`
+	Channel    string `json:"channel"`
+	Target     string `json:"target"`
+	smsKey     string // Internal event fingerprint shared by all durable SMS sources.
+	smsCreated int    // First observation time, including after a reboot.
 }
 
 type pushRecipient struct{ channel, id, address string }
@@ -455,30 +456,37 @@ func pushDeliver(ctx context.Context, cfg M, j pushJob, t pushRecipient) (bool, 
 func commPush(title, body, category, otp string, meta M, background bool) M {
 	return pushDispatch(pushJob{Title: title, Body: body, Category: category, OTP: otp, Meta: meta}, false, background)
 }
-func pushDispatch(j pushJob, retry, background bool) M {
-	start := time.Now()
-	cfg := commConfig()
+func pushPlan(cfg M, j pushJob) ([]pushRecipient, M) {
 	if j.Category != "test" {
 		flag := map[string]string{"sms": "push_sms", "call": "push_calls", "flash_sms": "push_sms"}[j.Category]
 		if !truth(cfg["enabled"]) || flag != "" && (!truth(cfg[flag]) || j.Meta["source"] == "vowifi" && !truth(voConfig()[flag])) {
-			return M{"ok": 0, "skipped": true, "error": "通知已停用"}
+			return nil, M{"ok": 0, "skipped": true, "error": "通知已停用"}
 		}
 		hay := strings.ToLower(j.Title + "\n" + j.Body)
 		for _, kw := range strings.FieldsFunc(str(cfg["keyword_blocklist"]), func(r rune) bool { return strings.ContainsRune("\r\n,，", r) }) {
 			if word := strings.TrimSpace(kw); word != "" && strings.Contains(hay, strings.ToLower(word)) {
 				commEvent(j.Category, "[已过滤] "+j.Title, "命中屏蔽词", true)
-				return M{"ok": 0, "skipped": true, "blocked_keyword": word}
+				return nil, M{"ok": 0, "skipped": true, "blocked_keyword": word}
 			}
 		}
 	}
 	recipients := pushTargets(cfg, j)
 	if len(recipients) == 0 {
-		return failure("尚未配置该推送通道，或接收目标已变更")
+		return nil, failure("尚未配置该推送通道，或接收目标已变更")
+	}
+	return recipients, nil
+}
+func pushDispatch(j pushJob, retry, background bool) M {
+	start := time.Now()
+	cfg := commConfig()
+	recipients, skipped := pushPlan(cfg, j)
+	if skipped != nil {
+		return skipped
 	}
 	if j.Category != "test" && !retry {
 		ok, err := pushPrepare(j, recipients, background)
 		if err != nil {
-			return M{"ok": 0, "queue_error": true, "error": "通知队列不可写，请检查状态"}
+			return M{"ok": 0, "queue_error": true, "error": pushQueueError(err)}
 		}
 		if !ok {
 			return M{"ok": 0, "skipped": true, "dedup": true}
@@ -492,6 +500,7 @@ func pushDispatch(j pushJob, retry, background bool) M {
 		}
 	}
 	targets, channels := []M{}, []M{}
+	var queueErr error
 	success := 0
 	counts := map[string][2]int{}
 	for _, t := range recipients {
@@ -502,7 +511,9 @@ func pushDispatch(j pushJob, retry, background bool) M {
 			c[0]++
 			success++
 		} else if j.Category != "test" && j.Target == "" {
-			_ = pushQueueFailure(j, t, detail)
+			if err := pushQueueFailure(j, t, detail); err != nil {
+				queueErr = err
+			}
 		}
 		counts[t.channel] = c
 		targets = append(targets, M{"channel": t.channel, "target": t.id, "ok": ok, "detail": detail})
@@ -527,5 +538,9 @@ func pushDispatch(j pushJob, retry, background bool) M {
 		voAck(j.Meta, true)
 	}
 	commDispatch.Store(time.Since(start).Milliseconds())
-	return M{"ok": ok, "partial": success > 0 && ok == 0, "summary": summary, "targets": targets, "channels": channels}
+	result := M{"ok": ok, "partial": success > 0 && ok == 0, "summary": summary, "targets": targets, "channels": channels}
+	if queueErr != nil {
+		result["queue_error"], result["error"] = true, pushQueueError(queueErr)
+	}
+	return result
 }

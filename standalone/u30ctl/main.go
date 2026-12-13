@@ -25,13 +25,19 @@ func run() error {
 	if command == "nv" {
 		return nvCommand(flag.Args()[1:])
 	}
+	expectedArgs := 1
 	switch command {
+	case "deploy-status":
+		expectedArgs = 2
+		if !deployID.MatchString(flag.Arg(1)) {
+			return errors.New("用法 u30ctl deploy-status 八位任务号")
+		}
 	case "snapshot", "rollback-check", "rollback", "backup", "check", "status", "shadow", "verify", "deploy", "provision", "offline-check":
 	default:
-		return errors.New("用法 u30ctl [-root 目录] [-pin 指纹] [-restore 文件] check|status|backup|snapshot|rollback-check|rollback|shadow|verify|deploy|provision|offline-check|nv")
+		return errors.New("用法 u30ctl [-root 目录] [-pin 指纹] [-restore 文件] check|status|backup|snapshot|rollback-check|rollback|shadow|verify|deploy|deploy-status 任务号|provision|offline-check|nv")
 	}
 	restore := command == "rollback" || command == "rollback-check"
-	if flag.NArg() != 1 || *personal != "" && !restore && command != "provision" && command != "offline-check" {
+	if flag.NArg() != expectedArgs || *personal != "" && !restore && command != "provision" && command != "offline-check" {
 		return errors.New("参数不适用于该命令")
 	}
 	if command == "offline-check" {
@@ -70,13 +76,16 @@ func run() error {
 		return e
 	}
 	defer d.client.Close()
+	if command == "deploy-status" {
+		return d.deployStatus(flag.Arg(1))
+	}
 	out, e := d.output(deviceCheck)
 	if e != nil {
 		return fmt.Errorf("设备或权限检查失败 %w", e)
 	}
 	fmt.Println(out)
 	if command == "check" || command == "status" {
-		result, e := d.output("systemctl show u30air-webui mu300-vowifi -p Id -p ActiveState -p MainPID -p MemoryCurrent -p MemoryPeak -p CPUUsageNSec; df -h /; cat /run/mu300/sim-slot")
+		result, e := d.output("systemctl show u30air-webui mu300-vowifi -p Id -p ActiveState -p MainPID -p MemoryCurrent -p MemoryPeak -p CPUUsageNSec; df -h /; if test -f /run/mu300/sim-slot; then cat /run/mu300/sim-slot; else echo '卡槽状态未就绪'; fi")
 		fmt.Println(result)
 		return e
 	}

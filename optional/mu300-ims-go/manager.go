@@ -102,26 +102,27 @@ type DaemonManager struct {
 	cfg        RuntimeConfig
 	startedAt  string
 
-	mu          sync.Mutex
-	state       string
-	lastError   string
-	events      []StatusEvent
-	carrier     string
-	iccidMasked string
-	routeMode   string
-	epdgHost    string
-	epdgIP      string
-	epdgPort    int
-	innerIP4    string
-	innerIP6    string
-	pcscfIP     string
-	msisdn      string
-	registered  bool
-	activeCall  *CallSnapshot
-	entitlement *EntitlementSnapshot
-	client      *ims.Client
-	underlay    *u30Underlay
-	reregCh     chan struct{}
+	mu           sync.Mutex
+	state        string
+	lastError    string
+	events       []StatusEvent
+	carrier      string
+	iccidMasked  string
+	routeMode    string
+	epdgHost     string
+	epdgIP       string
+	epdgPort     int
+	innerIP4     string
+	innerIP6     string
+	pcscfIP      string
+	msisdn       string
+	registered   bool
+	registration registrationStats
+	activeCall   *CallSnapshot
+	entitlement  *EntitlementSnapshot
+	client       *ims.Client
+	underlay     *u30Underlay
+	reregCh      chan struct{}
 
 	ussdMu      sync.Mutex
 	ussdSession *ims.USSDSession
@@ -197,6 +198,7 @@ func (m *DaemonManager) statusSnapshot() StatusPayload {
 		PCSCFIP:      m.pcscfIP,
 		MSISDN:       m.msisdn,
 		Registered:   m.registered,
+		Registration: m.registration,
 		LastError:    redactLog(m.lastError),
 		Events:       evCopy,
 		ActiveCall:   callCopy,
@@ -312,6 +314,9 @@ func (m *DaemonManager) Run(ctx context.Context) error {
 			continue
 		}
 
+		m.mu.Lock()
+		m.registration.Attempts++
+		m.mu.Unlock()
 		sessErr := m.runSingleSession(ctx)
 		if ctx.Err() != nil {
 			return nil
@@ -324,6 +329,7 @@ func (m *DaemonManager) Run(ctx context.Context) error {
 		m.state = "backoff_wait"
 		m.registered = false
 		m.lastError = sessErr.Error()
+		m.registration.failure(sessErr)
 		m.epdgIP = ""
 		m.innerIP4 = ""
 		m.innerIP6 = ""
@@ -565,6 +571,7 @@ func (m *DaemonManager) consumeEvents(
 }
 
 func (m *DaemonManager) handleClientState(client *ims.Client, st ims.ClientState, errCh chan<- error) {
+	m.mu.Lock()
 	mapped := m.state
 	switch st.Status {
 	case ims.StatusConnecting, ims.StatusAuthenticating:
@@ -578,14 +585,20 @@ func (m *DaemonManager) handleClientState(client *ims.Client, st ims.ClientState
 	case ims.StatusClosed:
 		mapped = "stopped"
 	}
-	m.mu.Lock()
 	m.state = mapped
-	m.registered = st.Status == ims.StatusRegistered && st.Active
+	m.setRegisteredLocked(st.Status == ims.StatusRegistered && st.Active)
 	if st.LastError != nil {
-		m.lastError = st.LastError.Error()
+		if !m.registered {
+			m.lastError = st.LastError.Error()
+			m.registration.failure(st.LastError)
+		}
 	}
 	m.mu.Unlock()
-	m.syncTunnelAndReg(client)
+	if st.Status == ims.StatusRegistered && st.Active {
+		m.syncTunnelAndReg(client)
+	} else {
+		m.writeStatus()
+	}
 	if st.Status == ims.StatusFailed && st.LastError != nil {
 		select {
 		case errCh <- st.LastError:
@@ -630,7 +643,7 @@ func (m *DaemonManager) syncTunnelAndReg(client *ims.Client) {
 		m.epdgIP = m.epdgHost
 	}
 	if reg.Registered {
-		m.registered = true
+		m.setRegisteredLocked(true)
 		m.state = "registered"
 	}
 	if msisdn != "" {
@@ -674,6 +687,8 @@ func (m *DaemonManager) handleInboundSMS(s ims.SMS) {
 	m.mu.Unlock()
 
 	rec := MessageRecord{
+		ID:             newMessageID("inbound"),
+		QueuedAtMS:     time.Now().UnixMilli(),
 		Direction:      "inbound",
 		Kind:           "sms",
 		Slot:           slot,
@@ -686,7 +701,11 @@ func (m *DaemonManager) handleInboundSMS(s ims.SMS) {
 		OTPCode:        otp,
 		Time:           tsStr,
 	}
-	_ = appendMessage(m.opts.MessagesPath, rec)
+	if err := appendMessage(m.opts.MessagesPath, rec); err != nil {
+		// Without a durable row, keep the existing immediate notification.
+		rec.ID = ""
+		m.logEvent("warn", "短信历史写入失败，本次通知无法从历史恢复")
+	}
 
 	otpHint := ""
 	if otp != "" {
@@ -698,6 +717,7 @@ func (m *DaemonManager) handleInboundSMS(s ims.SMS) {
 		title = fmt.Sprintf("[SIM %d VoWiFi 短信] 验证码 %s", slot, otp)
 	}
 	if err := appendEventJSONL(m.opts.EventsPath, PushEventRecord{
+		VoiceID:     rec.ID,
 		Category:    "sms",
 		Title:       title,
 		Body:        fmt.Sprintf("发件人: %s\n通道: VoWiFi IMS\n时间: %s\n内容: %s", sender, tsStr, s.Text),
@@ -898,12 +918,12 @@ waitLoop:
 		stLbl = "短信中心已确认"
 	}
 	// Keep the legacy ACK status. A delivery report must cover every distinct segment.
-	rec.Parts, rec.DeliveredParts = sub.SegmentCount, len(delivered)
+	rec.Parts, rec.AckedParts, rec.DeliveredParts = sub.SegmentCount, len(acked), len(delivered)
 	rec.DeliveryConfirmed = rec.Parts > 0 && rec.Parts == rec.DeliveredParts
 	_ = appendMessage(m.opts.MessagesPath, rec)
 	return map[string]any{
 		"ok":    1,
-		"parts": rec.Parts, "delivered_parts": rec.DeliveredParts, "delivery_confirmed": rec.DeliveryConfirmed,
+		"parts": rec.Parts, "acked_parts": rec.AckedParts, "delivered_parts": rec.DeliveredParts, "delivery_confirmed": rec.DeliveryConfirmed,
 		"delivery_status": rec.DeliveryStatus,
 		"msg":             fmt.Sprintf("已通过 ims-go 发送短信至 %s（%d 段 · %s）", maskedPeer(rec.Peer), count, stLbl),
 	}

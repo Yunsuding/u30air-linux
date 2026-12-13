@@ -669,7 +669,7 @@ function renderEsimOverview(res) {
 function renderEsimDownloadBanner(dl) {
   const banner = document.getElementById('esim-dl-banner');
   if (!banner || !dl) return;
-  const recentDone = !dl.running && (dl.needs_confirmation || (dl.finished_at && Date.now() / 1000 - dl.finished_at < 25));
+  const recentDone = !dl.running && dl.phase !== 'checked' && (dl.needs_confirmation || (dl.finished_at && Date.now() / 1000 - dl.finished_at < 25));
   if (!dl.running && !recentDone) {
     banner.classList.add('hidden');
     return;
@@ -739,8 +739,12 @@ function matchesEsimDownload(task, dl) {
 
 function acceptEsimOverviewDownload(dl) {
   // 概览携带的是设备全局最近任务。已有跟踪时只信任对应任务的轮询结果。
-  if (esimDownloadTask) return false;
+  if (esimDownloadTask) return !!(esimDownloadTask.uncertain && dl.compared && matchesEsimDownload(esimDownloadTask, dl));
   const slot = normalizeEsimSlot(dl.slot);
+  if (slot && dl.needs_confirmation && dl.operation_id && !dl.running && slot === getSelectedEsimSlot()) {
+    markEsimDownloadUncertain({ slot, operation_id: dl.operation_id }, dl);
+    return true;
+  }
   if (!dl.running) return !slot || slot === getSelectedEsimSlot();
   if (!slot || (dl.operation_id && !/^[a-f0-9]{32}$/.test(dl.operation_id))) return false;
   trackEsimDownload({ slot, operation_id: dl.operation_id || '' });
@@ -760,6 +764,8 @@ function _releaseEsimDownloadBtn() {
 function markEsimDownloadUncertain(task, dl = {}) {
   if (task) {
     task.uncertain = true;
+    if (dl.needs_confirmation && dl.operation_id) task.confirmable = true;
+    if (!esimDownloadTask) trackEsimDownload(task);
     delete task.form;
   }
   renderEsimDownloadBanner({
@@ -809,7 +815,11 @@ function startEsimDownloadPolling(immediate = false) {
       return { stop: false };
     }
     const slot = normalizeEsimSlot(dl.slot) || getSelectedEsimSlot();
-    if (dl.needs_confirmation || dl.ok == null) {
+    if (dl.phase === 'checked') {
+      trackEsimDownload(null);
+      _releaseEsimDownloadBtn();
+      renderEsimDownloadBanner(dl);
+    } else if (dl.needs_confirmation || dl.ok == null) {
       markEsimDownloadUncertain(task, dl);
       showToast(dl.msg || dl.error || '写卡结果待核实，请先刷新号码和回执', false);
     } else {
@@ -858,6 +868,12 @@ async function submitEsimDownload() {
   if (isManagedPollActive('euicc_download') || esimDownloadTask?.submitting) return;
   if (esimDownloadTask) {
     if (esimDownloadTask.uncertain && confirm(`已核实 SIM ${esimDownloadTask.slot} 的号码与回执？确定将结束本次跟踪，取消将重新查询结果。两者都不会再次写卡。`)) {
+      const task = esimDownloadTask;
+      if (task.confirmable) {
+        const ack = await apiCall('euicc.download_ack', { slot: task.slot, operation_id: task.operation_id });
+        if (task !== esimDownloadTask) return;
+        if (!ack?.ok) return showToast(ack?.error || '未能保存核对结果，请重新查询', false);
+      }
       trackEsimDownload(null);
       _releaseEsimDownloadBtn();
       document.getElementById('esim-dl-banner')?.classList.add('hidden');
@@ -887,7 +903,9 @@ async function submitEsimDownload() {
     if (task !== esimDownloadTask) return;
     if (res?.accepted === false && !res.ok && !res.needs_confirmation) {
       trackEsimDownload(null);
-      showToast(res.error || '启动写卡失败', false);
+      const pending = normalizeEsimSlot(res.pending_slot);
+      showToast((pending ? `SIM ${pending} · ` : '') + (res.error || '启动写卡失败'), false);
+      if (pending) await resumeEsimDownload();
     } else if (res?.ok && !res.needs_confirmation && matchesEsimDownload(task, res.download)) {
       renderEsimDownloadBanner(res.download);
       startEsimDownloadPolling();
@@ -1178,8 +1196,55 @@ async function loadVowifiStatus(forceFormSync = false, skipFormFill = false) {
   renderVowifiStatus(res, forceFormSync || !vowifiConfigLoaded, skipFormFill);
 }
 
+const registrationReasons = new Map([
+  ['dns','网关域名解析失败'], ['entitlement','运营商资格检查失败'],
+  ['sip','IMS 信令拒绝'], ['sim','SIM 或设备身份读取异常'],
+  ['tunnel','运营商隧道异常'], ['network','网络连接失败'],
+  ['timeout','注册或连接超时'], ['other','会话异常']
+]);
+
+// Build the report from a strict allowlist. Neither raw events nor operator
+// messages are safe to export, even if their obvious identifiers are masked.
+function vowifiDiagnostics(st) {
+  const r = st.registration || {};
+  const count = n => Number.isSafeInteger(n) && n >= 0 && n <= 0xffffffff ? n : 0;
+  const states = ['stopped','registered','starting','suspended_sim_active','entitlement_check',
+    'ike_connecting','ims_registering','backoff_wait','error'];
+  return {
+    state: states.includes(st.state) ? st.state : 'unknown',
+    registered: st.registered === true,
+    active_call: !!st.active_call,
+    attempts: count(r.attempts), reconnects: count(r.reconnects),
+    last_success: count(r.last_success), last_failure: count(r.last_failure),
+    failure_kind: registrationReasons.has(r.failure_kind) ? r.failure_kind : null
+  };
+}
+
+function exportVowifiDiagnostics() {
+  if (!vowifiLastStatusObj.state) return showToast('请先读取通信服务状态', false);
+  const report = vowifiDiagnostics(vowifiLastStatusObj);
+  const blob = new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' });
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(blob);
+  link.download = 'wifi-calling-diagnostics.json';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
 function renderVowifiStatus(res, fillForm = false, skipFormFill = false) {
   const st = res.status || {};
+  const diag = vowifiDiagnostics(st);
+  const formatTime = ts => ts ? new Date(ts * 1000).toLocaleString('zh-CN', { hour12: false }) : '—';
+  const last = document.getElementById('vowifi-registered-at');
+  if (last) last.textContent = formatTime(diag.last_success);
+  const stats = document.getElementById('vowifi-registration-stats');
+  if (stats) stats.textContent = st.registration ? `会话尝试 ${diag.attempts} 次 · 重连成功 ${diag.reconnects} 次` : '—';
+  const reason = document.getElementById('vowifi-last-failure');
+  if (reason) reason.textContent = diag.last_failure
+    ? `最近异常 · ${formatTime(diag.last_failure)} · ${registrationReasons.get(diag.failure_kind) || '会话异常'}`
+    : '本次运行暂无注册失败记录';
   const cfg = res.config || {};
   if (Boolean(vowifiLastStatusObj.active_call) !== Boolean(st.active_call)) stopManagedPoll('vowifi_status');
   vowifiLastStatusObj = st;
@@ -1762,7 +1827,9 @@ async function exchangeVowifiAudio(link) {
     if (link !== vowifiAudio) return;
     if (!r?.ok || Number(r.rate) !== link.rate) throw new Error();
     if (r.pcm) playVowifiAudio(link, r.pcm);
-    audioStatus('麦克风已开启 · 收包 ' + Number(r.rx_packets || 0) + ' · 发包 ' + Number(r.tx_packets || 0));
+    const quality = [r.codec, Number.isFinite(r.jitter_ms) ? '抖动 ' + r.jitter_ms + ' ms' : '',
+      Number.isSafeInteger(r.rx_gaps) ? '音频序号缺口 ' + r.rx_gaps : ''].filter(Boolean);
+    audioStatus(['麦克风已开启', '收包 ' + Number(r.rx_packets || 0), '发包 ' + Number(r.tx_packets || 0), ...quality].join(' · '));
     link.timer = setTimeout(() => exchangeVowifiAudio(link), Math.max(0, 80 - (performance.now() - start)));
   } catch (_) {
     if (link === vowifiAudio) stopVowifiAudio();
@@ -2096,6 +2163,7 @@ function setVowifiInboxView(mode) {
   if (bTl) bTl.className = vowifiInboxView === 'timeline'
     ? 'px-2.5 py-1 rounded-lg bg-cyan-600/30 text-cyan-200 border border-cyan-500/40 text-[11px] font-semibold transition'
     : 'px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 border border-slate-700 text-[11px] transition';
+  if (vowifiInboxData?.item_keys) return loadVowifiMessages(false, '');
   if (vowifiInboxData) renderVowifiInbox();
 }
 
@@ -2122,34 +2190,83 @@ function _getVowifiInboxFilters() {
 function _deliveryPillHtml(m) {
   if (m.direction !== 'outbound') return '';
   if (_vowifiDeliveryConfirmed(m)) return '<span class="px-1.5 py-0.5 rounded text-[10px] bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">已送达</span>';
-  if (m.delivery_status === 'ack') return '<span class="px-1.5 py-0.5 rounded text-[10px] bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">短信中心已确认</span>';
+  const segmented = Number.isInteger(m.parts) && m.parts > 1 && m.parts <= 255;
+  const progress = n => segmented && Number.isInteger(n) && n > 0 && n <= m.parts ? ` ${n}/${m.parts}` : '';
+  const delivered = progress(m.delivered_parts);
+  const reports = delivered ? '<span class="text-[10px] text-slate-400">送达回执' + delivered + '</span>' : '';
+  if (m.delivery_status === 'ack') return '<span class="px-1.5 py-0.5 rounded text-[10px] bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">短信中心已确认</span>' + reports;
   if (m.delivery_status === 'failed') return `<span class="px-1.5 py-0.5 rounded text-[10px] bg-rose-500/15 text-rose-300 border border-rose-500/30" title="${escapeHtml(m.error || '')}">失败</span>`;
-  if (m.delivery_status === 'accepted') return '<span class="px-1.5 py-0.5 rounded text-[10px] bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">网关已受理</span>';
+  if (m.delivery_status === 'accepted') {
+    const acked = progress(m.acked_parts);
+    return '<span class="px-1.5 py-0.5 rounded text-[10px] bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">网关已受理</span>' +
+      (acked ? '<span class="text-[10px] text-slate-400">中心确认' + acked + '</span>' : '') + reports;
+  }
   return '<span class="px-1.5 py-0.5 rounded text-[10px] bg-amber-500/15 text-amber-300 border border-amber-500/30">状态待确认</span>';
 }
 
 let _vowifiInboxReqSeq = 0;
 let vowifiInboxRenderKey = '';
+let vowifiInboxScope = '';
 
-async function loadVowifiMessages(forceCellular = false) {
+async function loadVowifiMessages(forceCellular = false, before = null) {
   if (!isVowifiInboxVisible()) return;
   const reqSeq = ++_vowifiInboxReqSeq;
   const filters = _getVowifiInboxFilters();
+  const scope = JSON.stringify([filters, vowifiInboxView]);
+  const previous = scope === vowifiInboxScope ? vowifiInboxData : null;
+  filters.view = vowifiInboxView;
+  filters.page_size = 40;
+  filters.thread_id = filters.view === 'threads' ? vowifiActiveThreadId : '';
+  filters.before = before ?? previous?.before ?? '';
+  if (previous?.item_keys && filters.before === (previous.before || '') &&
+      filters.thread_id === (previous.thread_id || '')) {
+    filters.revision = previous.revision;
+    filters.known = previous.item_keys;
+  }
   filters.force_cellular = !!forceCellular;
   filters.compact = true;
   const res = await apiCall('vowifi.inbox', filters);
-  if (reqSeq !== _vowifiInboxReqSeq || !isVowifiInboxVisible()) return;
+  if (reqSeq !== _vowifiInboxReqSeq || !isVowifiInboxVisible() || scope !== JSON.stringify([_getVowifiInboxFilters(), vowifiInboxView])) return;
   if (!res || !res.ok) {
     if (res?.error && (forceCellular || !vowifiInboxData)) showToast(res.error, false);
     return { error: true };
   }
-  const key = JSON.stringify([res.threads, res.items, res.cards, res.total_unread]);
+  if (res.unchanged) return res.cellular_ok === false ? { error: true } : undefined;
+  if (Array.isArray(res.item_keys)) {
+    const known = new Map((filters.known || []).map((key, i) => [key, previous.items[i]]));
+    const changes = res.items;
+    let index = 0;
+    res.items = res.item_keys.map(key => known.get(key) || changes[index++]);
+    if (res.items.some(item => !item) || index !== changes.length) {
+      vowifiInboxScope = '';
+      return { error: true };
+    }
+    if (res.thread_id) vowifiActiveThreadId = res.thread_id;
+  }
+  const key = res.revision || JSON.stringify([res.threads, res.items, res.cards, res.total_unread]);
+  vowifiInboxScope = scope;
   if (key !== vowifiInboxRenderKey) {
     vowifiInboxRenderKey = key;
     vowifiInboxData = res;
     renderVowifiInbox();
   }
   if (res.cellular_ok === false) return { error: true };
+}
+
+function pageVowifiInbox(older) {
+  return loadVowifiMessages(false, older ? vowifiInboxData?.next : '');
+}
+
+function vowifiPageButtons(res) {
+  const button = (older, label) => `<button type="button" data-action="pageVowifiInbox" ${dataArgs(older)} class="px-2.5 py-1 rounded-lg bg-slate-800 text-cyan-300 text-xs">${label}</button>`;
+  if (!res.before && !res.next) return '';
+  return `<div class="flex items-center justify-center gap-2 py-2">${res.before ? button(false, '返回最新') : ''}${res.next ? button(true, '查看更早记录') : ''}</div>`;
+}
+
+function vowifiThreadMessages(thread, items) {
+  return Array.isArray(thread.message_indexes)
+    ? thread.message_indexes.filter(Number.isInteger).map(i => items[i]).filter(Boolean)
+    : (thread.messages || []);
 }
 
 function inboxCount(value) {
@@ -2282,9 +2399,7 @@ function renderVowifiInbox() {
     } else {
       // Old panels supply nested messages. Compact replies reference the
       // timeline, in oldest-first order, for just the selected conversation.
-      const messages = Array.isArray(activeTh.message_indexes)
-        ? activeTh.message_indexes.filter(Number.isInteger).map(i => items[i]).filter(Boolean)
-        : (activeTh.messages || []);
+      const messages = vowifiThreadMessages(activeTh, items);
       const bubbles = messages.map(m => {
         const isOut = m.direction === 'outbound';
         const alignCls = isOut ? 'ml-6 bg-cyan-950/45 border-cyan-700/50' : 'mr-6 bg-slate-900/90 border-slate-800';
@@ -2310,6 +2425,7 @@ function renderVowifiInbox() {
           <div class="font-mono font-bold text-white">${escapeHtml(activeTh.peer || '')}</div>
           <span class="text-[10px] text-slate-400">${escapeHtml(activeTh.card_label || '')}${activeTh.card_phone ? ` · <span class="font-mono text-emerald-300">${escapeHtml(activeTh.card_phone)}</span>` : ''} (${inboxCount(activeTh.total_count)} 条)</span>
         </div>
+        ${vowifiPageButtons(res)}
         <div class="space-y-2">${bubbles}</div>
       `);
     }
@@ -2347,23 +2463,42 @@ function renderVowifiInbox() {
             ${_voiceMetaHtml(m)}
           </div>
         `;
-      }).join(''));
+      }).join('') + vowifiPageButtons(res));
     }
   }
 }
 
 async function selectVowifiThread(threadId) {
+  if (vowifiInboxView !== 'threads' || vowifiInboxScope !== JSON.stringify([_getVowifiInboxFilters(), vowifiInboxView])) return;
+  // A slow fetch for the previous click must not replace the conversation
+  // when the user changes their mind and returns to the displayed page.
+  if (vowifiInboxData?.thread_id === threadId && vowifiActiveThreadId !== threadId) ++_vowifiInboxReqSeq;
+  if (vowifiInboxData?.item_keys && vowifiInboxData.thread_id !== threadId) {
+    vowifiActiveThreadId = threadId;
+    await loadVowifiMessages(false, '');
+    if (vowifiActiveThreadId !== threadId || !isVowifiInboxVisible()) return;
+    if (vowifiInboxData?.thread_id !== threadId) {
+      vowifiActiveThreadId = vowifiInboxData?.thread_id || '';
+      return;
+    }
+  }
+  const th = vowifiInboxData?.threads?.find(t => t.thread_id === threadId);
+  if (!th || vowifiInboxView !== 'threads') return;
   vowifiActiveThreadId = threadId;
-  const threads = (vowifiInboxData && vowifiInboxData.threads) || [];
-  const th = threads.find(t => t.thread_id === threadId);
   const toEl = document.getElementById('vowifi-sms-to');
-  if (th && toEl && /^\+?[0-9]{3,20}$/.test(String(th.peer || '').trim())) {
+  if (toEl && /^\+?[0-9]{3,20}$/.test(String(th.peer || '').trim())) {
     toEl.value = th.peer.trim();
   }
   renderVowifiInbox();
-  if (th && th.unread_count > 0) {
-    await apiCall('vowifi.mark_read', { peer: th.peer, iccid_masked: th.iccid_masked || '' });
-    loadVowifiMessages(false);
+  if (th.unread_count > 0) {
+    const unread = vowifiThreadMessages(th, vowifiInboxData.items || []).filter(m => m.unread && m.channel !== 'cellular');
+    if (!unread.length) return;
+    const req = unread.every(m => m.read_key)
+      ? { read_keys: unread.map(m => m.read_key) }
+      : { ids: unread.map(m => m.id).filter(Boolean) };
+    const marked = await apiCall('vowifi.mark_read', req);
+    if (!marked?.ok) return showToast(marked?.error || '标记已读失败', false);
+    await loadVowifiMessages(false);
   }
 }
 
@@ -2421,6 +2556,7 @@ function initEsimQrDropzoneEvents() {
 initEsimQrDropzoneEvents();
 
 window.registerActions({
+  exportVowifiDiagnostics,
   getSelectedEsimSlot,
   jumpToEsimTab,
   onEsimSlotChange,
@@ -2493,6 +2629,7 @@ window.registerActions({
   setVowifiInboxView,
   onVowifiInboxFilterChange,
   loadVowifiMessages,
+  pageVowifiInbox,
   renderVowifiInbox,
   selectVowifiThread,
   markAllVowifiRead,

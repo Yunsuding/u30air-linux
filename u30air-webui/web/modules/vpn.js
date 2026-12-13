@@ -669,6 +669,7 @@ async function loadVpnEngines() {
     `;
     }).join('');
   }
+  return res;
 }
 
 function renderMihomoUpdaterCard(res) {
@@ -891,11 +892,31 @@ async function startMihomoUpdate(mode = 'all') {
 
 async function installVpnEngine(name) {
   return withBusy(null, async () => {
-    showToast(`正在下载并安装引擎: ${name} (需要网络)...`);
-    await apiCall('vpn.engine_install', { name }, { timeout: 120000 });
-    showToast('安装任务已下发');
-    setTimeout(loadVpnEngines, 4000);
-  }, '安装中...', `vpn.engine_install:${name}`);
+    const started = await apiCall('vpn.engine_install', { name }, { timeout: 120000 });
+    if (!started?.ok || started.job !== 'vpn-engine' || !started.job_revision) {
+      if (started?.error === 'busy') return showToast('已有安装或维护任务运行中，请稍后再试', false);
+      return showToast('未能确认安装任务已受理。' + (started?.detail || started?.error || '请刷新引擎列表'), false);
+    }
+    showToast(`${name} 安装任务已受理`);
+    let jobStart;
+    for (let attempt = 0; attempt < 240; attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 5000));
+      const status = await apiCall('job.status');
+      const job = status?.job;
+      if (!status?.ok || status.job_revision !== started.job_revision || job?.kind !== started.job ||
+          !job.started || (jobStart != null && job.started !== jobStart)) break;
+      jobStart = job.started;
+      if (job.state === 'running') continue;
+      if (job.state !== 'done' || job.rc == null) break;
+      if (job.rc !== 0) return showToast(`${name} 安装失败，退出码 ${job.rc}`, false);
+      const engines = await loadVpnEngines();
+      if (engines?.ok && engines.engines?.some(e => e.name === name && e.installed)) {
+        return showToast(`${name} 已安装并核实`);
+      }
+      break;
+    }
+    showToast('安装结果待确认，请刷新引擎列表核对', false);
+  }, '安装中…', 'vpn.engine_install');
 }
 
 async function fetchVpnLogs() {

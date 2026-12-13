@@ -118,6 +118,7 @@ func simOverview(refresh bool) M {
 			v = obj(voice[i])
 		}
 		p := M{"nickname": str(profile["nickname"]), "phone": simFirst(profile["phone"], phones[cid], phones[masked], phones[simSuffix(cid)]),
+			"traffic_pending": arr(profile["traffic_pending"]), "traffic_archive_pending": truth(profile["traffic_archive_pending"]),
 			"carrier_custom": str(profile["carrier_custom"]), "notes": str(profile["notes"]), "reset_day": num(profile["reset_day"], 1), "warn_pct": num(profile["warn_pct"], 90),
 			"over_limit_action": simFirst(profile["over_limit_action"], "none")}
 		for _, field := range []string{"cap_gb", "daily_gb"} {
@@ -144,6 +145,14 @@ type simQuota struct {
 }
 
 func simQuotaPeriod(usage, profile M, now time.Time) string {
+	if truth(profile["traffic_archive_pending"]) {
+		return "pending"
+	}
+	for _, field := range arr(profile["traffic_pending"]) {
+		if field != "PLAN" {
+			return "pending"
+		}
+	}
 	if !truth(usage["trusted"]) {
 		return ""
 	}
@@ -203,7 +212,7 @@ func (q *simQuota) check(now time.Time) {
 	}
 	usage := simActiveSummary(true)
 	period := simQuotaPeriod(usage, profile, now)
-	if period == "" || period == "year:unknown" {
+	if period == "" || period == "year:unknown" || period == "pending" {
 		return
 	}
 	key := cid + "/" + period
@@ -246,6 +255,7 @@ func simStart(ctx context.Context) {
 	if testRoot != "" {
 		return
 	}
+	euRecoverDownload()
 	simState.Lock()
 	simState.ctx = ctx
 	simState.Unlock()

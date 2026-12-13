@@ -12,6 +12,15 @@ service does not invoke a Python launcher or download code at runtime.
   carrier or auto profile. Existing `/etc/mu300/vowifi.json` settings and card
   profiles remain usable. Restart the service after changing settings. Never
   start a second instance. The previous `engine` value is ignored by the unit.
+- The service registers one number on one standby slot. The other SIM can
+  supply mobile data. Saving several SIM policies or eSIM profiles does not
+  create simultaneous IMS registrations. Multiple enabled profiles and
+  independent authentication channels have not been verified on this device.
+- The diagnostics download contains only service state, registration counts,
+  timestamps and a failure category. The counters reset on service restart.
+  Browser audio shows negotiated codec, packet counts, arrival jitter and gaps
+  in decoded audio sequence numbers. A gap can also reflect a change of RTP
+  payload type. It does not measure end-to-end packet loss.
 - SMS submit, SMSC acceptance and confirmed delivery are separate outcomes.
   Requests with an operation ID can be queried for ten minutes in memory.
   A restart loses this cache. Check history before retrying an uncertain send.

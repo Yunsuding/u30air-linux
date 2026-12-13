@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"regexp"
 	"slices"
@@ -15,10 +16,15 @@ import (
 )
 
 func commDrainVoice() {
+	smsRestoreIMS()
 	name := pathFor(voEvents)
 	pending := name + ".draining"
+	const cursor = voEvents + ".draining.offset"
 	if _, err := os.Stat(pending); os.IsNotExist(err) {
 		if _, err = os.Stat(name); err != nil {
+			return
+		}
+		if err := os.Remove(pathFor(cursor)); err != nil && !os.IsNotExist(err) {
 			return
 		}
 		lock, err := os.OpenFile(name+".lock", os.O_CREATE|os.O_RDWR, 0600)
@@ -42,12 +48,18 @@ func commDrainVoice() {
 	cfg, live := voConfig(), voLive()
 	labels, phones := simCardLabels(), simCardPhones()
 	keep := false
+	start, line := num(readText(cursor), 0), 0
 	for scan.Scan() {
+		line++
+		if line <= start {
+			continue
+		}
 		var meta M
 		if json.Unmarshal(scan.Bytes(), &meta) != nil || meta == nil {
 			continue
 		}
 		category := cmp.Or(str(meta["category"]), "sms")
+		meta["category"] = category
 		if created := num(meta["created_at"], 0); created > 0 && str(meta["otp_code"]) != "" && int(time.Now().Unix())-created >= 300 {
 			continue
 		}
@@ -63,34 +75,204 @@ func commDrainVoice() {
 			continue
 		}
 		title, body := cmp.Or(str(meta["title"]), "VoWiFi 通知"), str(meta["body"])
-		commEvent(category, title, strings.SplitN(body, "\n", 2)[0], true)
 		slot := num(meta["slot"], 2)
 		id := str(meta["iccid_masked"])
-		if id == "" && slot == num(live["slot"], 2) {
+		durable := category == "sms" && str(meta["voice_msg_id"]) != ""
+		if !durable && id == "" && slot == num(live["slot"], 2) {
 			id = str(live["iccid_masked"])
 		}
 		meta["source"] = "vowifi"
 		meta["iccid_masked"] = id
 		meta["card_phone"] = cmp.Or(str(meta["card_phone"]), voPhone(phones, id))
 		meta["card_label"] = cmp.Or(str(meta["card_label"]), labels[id], labels[fmt.Sprintf("slot:%d", slot)])
-		if r := commPush(title, body, category, str(meta["otp_code"]), meta, true); truth(r["queue_error"]) {
+		var issue string
+		if durable {
+			if err := smsTrackIMS(meta); err != nil {
+				issue = pushQueueError(err)
+			}
+		} else if r := commPush(title, body, category, str(meta["otp_code"]), meta, true); truth(r["queue_error"]) {
+			issue = str(r["error"])
+		}
+		if issue != "" {
+			commEvent(category, issue, "已保留 VoWiFi 通知，等待重试", false)
 			keep = true
 			break
 		}
+		commEvent(category, title, strings.SplitN(body, "\n", 2)[0], true)
 	}
 	_ = file.Close()
 	if !keep && scan.Err() == nil {
 		_ = os.Remove(pending)
+		_ = os.Remove(pathFor(cursor))
+	} else if keep && line-1 > start {
+		// A full queue may remain blocked longer than the 90s dedup window.
+		// Resume at the first unaccepted event without replaying earlier ones.
+		_ = writeAtomic(cursor, []byte(fmt.Sprint(line-1)), 0600)
+	}
+}
+
+// Match only the immutable fields of an inbound IMS SMS. Reading the SMS
+// changes "unread", but replacing the card, sender or body invalidates it.
+func smsIMSKey(meta M) string {
+	fields := []string{str(meta["voice_msg_id"]), str(meta["slot"]), str(meta["iccid_masked"]),
+		str(meta["sender"]), str(meta["title"]), str(meta["body"]), str(meta["otp_code"])}
+	return "ims-" + commDigest(string(commJSON(fields)))[:24]
+}
+
+func smsIMSMeta(row M) M {
+	slot, sender, otp := num(row["slot"], 0), str(row["peer"]), str(row["otp_code"])
+	if row["direction"] != "inbound" || row["kind"] != "sms" || row["channel"] != "vowifi" ||
+		str(row["id"]) == "" || slot < 1 || slot > 2 || sender == "" || str(row["time"]) == "" {
+		return nil
+	}
+	title := fmt.Sprintf("[SIM %d VoWiFi 短信] 来自 %s", slot, sender)
+	if otp != "" {
+		title = fmt.Sprintf("[SIM %d VoWiFi 短信] 验证码 %s", slot, otp)
+	}
+	body := fmt.Sprintf("发件人: %s\n通道: VoWiFi IMS\n时间: %s\n内容: %s", sender, str(row["time"]), str(row["text"]))
+	return M{"source": "vowifi", "category": "sms", "voice_msg_id": row["id"], "slot": slot, "sender": sender,
+		"iccid_masked": str(row["iccid_masked"]), "otp_code": otp, "title": title, "body": body}
+}
+
+func smsIMSJob(meta M) pushJob {
+	return pushJob{Title: str(meta["title"]), Body: str(meta["body"]), OTP: str(meta["otp_code"]),
+		Category: "sms", Meta: meta, smsKey: smsIMSKey(meta)}
+}
+
+func smsTrackIMS(meta M) error {
+	job := smsIMSJob(meta)
+	event := commDigest(str(meta["voice_msg_id"]))[:24]
+	targets, _ := pushPlan(commConfig(), job)
+	created := min(num(meta["created_at"], 0), int(time.Now().Unix()))
+	if len(targets) == 0 || created <= 0 {
+		return nil
+	}
+	err := commEdit(commSeen, func(doc M) error {
+		pending, seen := obj(doc["sms_pending"]), commStrings(doc["ims_seen"])
+		if pending[job.smsKey] != nil || slices.Contains(seen, event) {
+			return commNoChange
+		}
+		if len(pending) >= 400 {
+			return errPushFull
+		}
+		pending[job.smsKey] = smsReference(job, targets, created)
+		doc["sms_pending"] = pending
+		seen = append(seen, event)
+		doc["ims_seen"] = seen[max(0, len(seen)-500):]
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	// Retries use the original inbox row even if /run is lost.
+	if err := smsActivate([]pushJob{job}); err != nil {
+		commEvent("sms", pushQueueError(err), "已保留 VoWiFi 短信待推送记录", false)
+	}
+	return nil
+}
+
+// On boot the RAM spool may have disappeared between the IMS inbox write
+// and admission to the panel outbox. Only new-format inbound rows qualify.
+// If either configuration changed meanwhile, the original recipients are
+// unknown. Never forward such a backlog using the new settings.
+func smsRecoverSpool() {
+	var cutoff int64
+	for _, name := range []string{commConf, voConf} {
+		info, err := os.Stat(pathFor(name))
+		if name == voConf && os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return
+		}
+		cutoff = max(cutoff, info.ModTime().UnixMilli())
+	}
+	if !truth(commConfig()["enabled"]) {
+		return
+	}
+	seen := commStrings(readJSON(commSeen)["ims_seen"])
+	rows, err := voRead()
+	if err != nil {
+		return
+	}
+	now := time.Now().UnixMilli()
+	labels, phones := simCardLabels(), simCardPhones()
+	for i := len(rows) - 1; i >= 0; i-- {
+		row := rows[i]
+		at := int64(num(row["push_at_ms"], 0))
+		if at <= cutoff || at > now || now-at >= 86400000 || str(row["otp_code"]) != "" && now-at >= 300000 || slices.Contains(seen, commDigest(str(row["id"]))[:24]) {
+			continue
+		}
+		meta := smsIMSMeta(row)
+		if meta == nil {
+			continue
+		}
+		id := str(meta["iccid_masked"])
+		meta["created_at"] = at / 1000
+		meta["card_phone"] = voPhone(phones, id)
+		meta["card_label"] = cmp.Or(labels[id], labels["slot:"+str(meta["slot"])])
+		if err := smsTrackIMS(meta); err != nil {
+			commEvent("sms", pushQueueError(err), "未能恢复尚未入队的 VoWiFi 通知", false)
+			return
+		}
+	}
+}
+
+func smsRestoreIMS() {
+	doc := readJSON(commSeen)
+	if len(obj(doc["sms_pending"])) == 0 {
+		return
+	}
+	waiting := smsWaiting(doc, commListOf(readJSON(commQueue)["items"]))
+	maps.DeleteFunc(waiting, func(key string, _ any) bool { return !strings.HasPrefix(key, "ims-") })
+	if len(waiting) == 0 {
+		return
+	}
+	rows, err := voRead()
+	if err != nil {
+		return // Temporary store error. Never infer deletion from a read failure.
+	}
+	now := int(time.Now().Unix())
+	labels, phones := simCardLabels(), simCardPhones()
+	var jobs []pushJob
+	for i := len(rows) - 1; i >= 0; i-- {
+		meta := smsIMSMeta(rows[i])
+		if meta == nil {
+			continue
+		}
+		key := smsIMSKey(meta)
+		ref := obj(waiting[key])
+		if now >= num(ref["expires"], 0) {
+			continue
+		}
+		id := str(meta["iccid_masked"])
+		meta["created_at"] = ref["created_at"]
+		meta["card_phone"] = voPhone(phones, id)
+		meta["card_label"] = cmp.Or(labels[id], labels["slot:"+str(meta["slot"])])
+		jobs = append(jobs, smsIMSJob(meta))
+		delete(waiting, key)
+	}
+	// Expired or removed originals cannot be forwarded or replaced.
+	if len(waiting) != 0 {
+		_ = commEdit(commSeen, func(doc M) error {
+			for key := range waiting {
+				delete(obj(doc["sms_pending"]), key)
+			}
+			return nil
+		})
+	}
+	if err := smsActivate(jobs); err != nil {
+		commEvent("sms", pushQueueError(err), "等待恢复 VoWiFi 短信推送", false)
 	}
 }
 
 var commCLIP = regexp.MustCompile(`\+CLIP:\s*"([^"]*)"`)
 
 type commWatcher struct {
-	clip              int
-	offsets           map[string]int64
-	rings             map[string]time.Time
-	lastSMS, lastKeep time.Time
+	clip                            int
+	offsets                         map[string]int64
+	rings                           map[string]time.Time
+	lastSMS, lastKeep, lastRecovery time.Time
 }
 
 func (w *commWatcher) ring(slot int, caller string, cfg M) {
@@ -185,7 +367,7 @@ func commSMSKey(card string, msg M) string {
 	return commDigest(string(commJSON(fields)))[:24]
 }
 
-func commQueueSMS(slot int, msg M, category, key string) bool {
+func commSMSJob(slot int, msg M, category, key string) pushJob {
 	sender := simFirst(msg["sender"], msg["number"], "未知号码")
 	otp := simFirst(msg["otp_code"], commOTP(str(msg["text"])))
 	title := fmt.Sprintf("[SIM %d 新短信] 来自 %s", slot, sender)
@@ -197,13 +379,83 @@ func commQueueSMS(slot int, msg M, category, key string) bool {
 		title = fmt.Sprintf("[SIM %d 闪切接码] %s", slot, label)
 	}
 	body := fmt.Sprintf("发件人: %s\n时间: %s\n内容: %s", sender, str(msg["time"]), str(msg["text"]))
-	job := pushJob{Title: title, Body: body, Category: category, OTP: otp, Meta: M{"slot": slot, "sender": sender}, cellularKey: key}
-	return !truth(pushDispatch(job, false, true)["queue_error"])
+	return pushJob{Title: title, Body: body, Category: category, OTP: otp, Meta: M{"slot": slot, "sender": sender}, smsKey: key}
+}
+
+func smsReference(job pushJob, targets []pushRecipient, created int) M {
+	ids := M{}
+	for _, t := range targets {
+		ids[t.id] = t.channel
+	}
+	expires := created + 86400
+	if job.OTP != "" {
+		expires = created + 300
+	}
+	return M{"slot": job.Meta["slot"], "created_at": created, "expires": expires, "category": job.Category, "targets": ids}
+}
+
+// The persistent outbox only contains fingerprints, not the SMS, OTP, sender
+// or destination address. A live batch always covers every outstanding target.
+func smsWaiting(doc M, rows []M) M {
+	waiting := maps.Clone(obj(doc["sms_pending"]))
+	for _, r := range rows {
+		if truth(r["sms_ref"]) {
+			delete(waiting, str(r["event_id"]))
+		}
+	}
+	return waiting
+}
+
+func smsSettle(key, target string) error {
+	return commEdit(commSeen, func(doc M) error {
+		pending := obj(doc["sms_pending"])
+		targets := obj(obj(pending[key])["targets"])
+		if targets[target] == nil {
+			return commNoChange
+		}
+		delete(targets, target)
+		if len(targets) == 0 {
+			delete(pending, key)
+		}
+		return nil
+	})
+}
+
+func smsActivate(jobs []pushJob) error {
+	if len(jobs) == 0 {
+		return nil
+	}
+	// Recheck under the same lock after the durable commit. Another observer
+	// may already have activated or completed some of the targets.
+	return commEdit(commSeen, func(doc M) error {
+		waiting := smsWaiting(doc, commListOf(readJSON(commQueue)["items"]))
+		for _, job := range jobs {
+			ref := obj(waiting[job.smsKey])
+			var targets []pushRecipient
+			for id, channel := range obj(ref["targets"]) {
+				targets = append(targets, pushRecipient{channel: str(channel), id: id})
+			}
+			if len(targets) == 0 {
+				continue
+			}
+			job.smsCreated = num(ref["created_at"], 0)
+			if _, err := pushPrepare(job, targets, true); err != nil {
+				return err
+			}
+			select {
+			case pushKick <- struct{}{}:
+			default:
+			}
+		}
+		return commNoChange
+	})
 }
 
 // A full snapshot (including an empty inbox) establishes a silent baseline.
 // A flash capture is a delta, so it must never initialize a card by itself.
 func commTrackSMS(slot int, card string, rows []M, category string) {
+	var jobs []pushJob
+	full := false
 	err := commEdit(commSeen, func(doc M) error {
 		cards := commListOf(doc["sms_cards"])
 		pos := slices.IndexFunc(cards, func(c M) bool { return c["card"] == card })
@@ -214,21 +466,54 @@ func commTrackSMS(slot int, card string, rows []M, category string) {
 		seen := commStrings(state["seen"])
 		baseline := category != "flash_sms" && !truth(state["ready"])
 		dirty := baseline
+		pending := obj(doc["sms_pending"])
+		doc["sms_pending"] = pending
+		waiting := smsWaiting(doc, commListOf(readJSON(commQueue)["items"]))
+		now := int(time.Now().Unix())
+		for key, value := range waiting {
+			if strings.HasPrefix(key, "ims-") {
+				delete(waiting, key)
+				continue
+			}
+			if now >= num(obj(value)["expires"], 0) {
+				delete(waiting, key)
+				delete(pending, key)
+				dirty = true
+			}
+		}
 		// Include older rows in the baseline so that deleting a recent message
 		// cannot turn the next row below the normal scan window into a new SMS.
+		limit := len(rows)
 		if category == "sms" && !baseline {
-			rows = rows[:min(100, len(rows))]
+			limit = min(100, limit)
 		} else if category != "flash_sms" {
-			rows = rows[:min(400, len(rows))]
+			limit = min(400, limit)
 		}
+		if len(waiting) == 0 {
+			rows = rows[:limit]
+		}
+		cfg := commConfig()
 		for i := len(rows) - 1; i >= 0; i-- {
 			msg := rows[i]
 			key := commSMSKey(card, msg)
-			if slices.Contains(seen, key) {
+			if ref := obj(waiting[key]); len(ref) > 0 {
+				jobs = append(jobs, commSMSJob(slot, msg, str(ref["category"]), key))
+				delete(waiting, key)
 				continue
 			}
-			if category != "" && !baseline && !commQueueSMS(slot, msg, category, key) {
-				continue // Retry on the next observation if the queue could not be written.
+			if i >= limit || pending[key] != nil || slices.Contains(seen, key) {
+				continue
+			}
+			if category != "" && !baseline {
+				job := commSMSJob(slot, msg, category, key)
+				if targets, _ := pushPlan(cfg, job); len(targets) != 0 {
+					if len(pending) >= 400 {
+						full = true
+						continue // No durable slot. Do not consume the source message.
+					}
+					pending[key] = smsReference(job, targets, now)
+					jobs = append(jobs, job)
+				}
 			}
 			dirty = true
 			seen = append(seen, key)
@@ -249,6 +534,11 @@ func commTrackSMS(slot int, card string, rows []M, category string) {
 	})
 	if err != nil {
 		commEvent("sms", "短信去重记录不可用", fmt.Sprintf("请检查 SIM %d 的通知记录", slot), false)
+	} else if err := smsActivate(jobs); err != nil {
+		commEvent("sms", pushQueueError(err), "已保留待推送记录，将在下次读取原短信时重试", false)
+	}
+	if full {
+		commEvent("sms", "短信待推送记录已满", "请保留原短信，清理积压后重新读取", false)
 	}
 }
 
@@ -288,9 +578,18 @@ func (w *commWatcher) round() {
 	}
 	enabled := truth(cfg["enabled"]) && truth(cfg["push_sms"])
 	prime := slot != 0 && w.lastSMS.IsZero()
+	recoverSlot := map[int]bool{}
+	if enabled && !prime && time.Since(w.lastRecovery) >= 35*time.Second {
+		for key, ref := range smsWaiting(readJSON(commSeen), commListOf(readJSON(commQueue)["items"])) {
+			if !strings.HasPrefix(key, "ims-") {
+				recoverSlot[num(obj(ref)["slot"], 0)] = true
+			}
+		}
+		w.lastRecovery = time.Now()
+	}
 	for i, path := range []string{"/run/mu300-at/urc/stty_nr0.log", "/run/mu300-at4/urc/stty_nr3.log"} {
 		target := i + 1
-		if w.scan(target, path, cfg) || enabled && (prime || target == slot && time.Since(w.lastSMS) >= 35*time.Second) {
+		if w.scan(target, path, cfg) || enabled && (prime || recoverSlot[target] || target == slot && time.Since(w.lastSMS) >= 35*time.Second) {
 			w.pollSMS(target, enabled)
 			if target == slot {
 				w.lastSMS = time.Now()
@@ -304,6 +603,7 @@ func commWatch(ctx context.Context) {
 		return
 	case <-time.After(8 * time.Second):
 	}
+	smsRecoverSpool()
 	w := commWatcher{offsets: map[string]int64{}, rings: map[string]time.Time{}}
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()

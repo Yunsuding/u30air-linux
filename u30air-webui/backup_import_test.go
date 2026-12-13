@@ -107,3 +107,33 @@ func TestPanelBackupJobReplacement(t *testing.T) {
 		t.Fatal("accepted a job replacement during preview")
 	}
 }
+
+func TestPanelEngineJobIdentity(t *testing.T) {
+	panelFixture(t, false)
+	marker := "/run/mu300-api/job/started"
+	change := true
+	commandMock = func(_ time.Duration, _ []byte, _ string, args ...string) (string, error) {
+		if args[0] == "job.status" {
+			return `{"ok":1,"job":{"kind":"vpn-engine","started":100,"rc":0,"state":"done"}}`, nil
+		}
+		if change {
+			simTestWrite(t, marker, "100")
+		}
+		return `{"ok":1,"job":"vpn-engine"}`, nil
+	}
+	start := muAPI("vpn.engine_install", M{"name": "mihomo"})
+	if start["job_revision"] == nil || muAPI("job.status", nil)["job_revision"] != start["job_revision"] {
+		t.Fatal(start)
+	}
+	change = false
+	if !truth(muAPI("vpn.engine_install", M{"name": "mihomo"})["needs_confirmation"]) {
+		t.Fatal("accepted a stale job")
+	}
+	when := time.Unix(100, 1)
+	if err := os.Chtimes(pathFor(marker), when, when); err != nil {
+		t.Fatal(err)
+	}
+	if muAPI("job.status", nil)["job_revision"] == start["job_revision"] {
+		t.Fatal("replaced job matched")
+	}
+}

@@ -73,7 +73,11 @@ func runTransaction(t *testing.T, dir, scenario, pre string) ([]byte, error) {
 		t.Skip("no bash")
 	}
 	// Execute only a translated transaction. No sudo, systemd, or absolute device paths.
+	if err := os.WriteFile(filepath.Join(dir, "uptime"), []byte("500.55 800.1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	script := strings.NewReplacer(
+		"/proc/uptime", "uptime",
 		"bin=/opt/mu300/bin/", "bin=$PWD/live/opt/mu300/bin/", "unit=/etc/systemd/system/", "unit=$PWD/live/",
 		"/run/u30air-deploy.lock", "$PWD/deploy.lock", "/run/mu300", "$PWD/run",
 		"/opt/u30air-webui", "$PWD/live/opt/u30air-webui", "\"/$p\"", "\"$PWD/live/$p\"",
@@ -96,7 +100,7 @@ func runTransaction(t *testing.T, dir, scenario, pre string) ([]byte, error) {
 }
 
 func TestTransactionInTemporaryRoot(t *testing.T) {
-	for _, scenario := range []string{"confirm", "reject", "busy", "changed", "ims-changed", "writing", "legacy-writing"} {
+	for _, scenario := range []string{"confirm", "reject", "timeout", "late-confirm", "busy", "changed", "ims-changed", "writing", "legacy-writing"} {
 		t.Run(scenario, func(t *testing.T) {
 			dir := t.TempDir()
 			pre := `
@@ -136,6 +140,13 @@ EOF
  case "$scenario" in
  confirm) touch confirmed;;
  reject) touch reject;;
+ late-confirm)
+  touch confirmed
+  # Simulate suspend or a delayed marker on the second uptime sample.
+  read(){
+   if test "${2:-}" = up && test -f ready; then up=$deadline; return 0; fi
+   builtin read "$@"
+  };;
  changed) echo concurrent > live/opt/mu300/bin/mu300-ims-go;;
  writing) exec 7>>deploy.lock; flock -n 7;;
  legacy-writing) mkdir -p run; exec 7>>run/euicc.lock; flock -n 7;;
@@ -182,7 +193,7 @@ EOF
 				t.Fatal("changed IMS must abort before any service operations")
 			}
 			restarts := strings.Count(string(calls), "restart mu300-vowifi")
-			if restarts != map[string]int{"confirm": 1, "reject": 2, "busy": 0, "changed": 0}[scenario] {
+			if restarts != map[string]int{"confirm": 1, "reject": 2, "timeout": 2, "late-confirm": 2}[scenario] {
 				t.Fatalf("unexpected restarts %d %s %s", restarts, calls, out)
 			}
 		})

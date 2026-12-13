@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
 	"flag"
@@ -373,14 +374,18 @@ func euStartDownload(slot int, q M, async bool) M {
 		parsed["accepted"] = false
 		return parsed
 	}
-	var request [sha256.Size]byte
-	if id != "" {
-		data, err := json.Marshal(q)
-		if err != nil {
-			return euRejectDownload("无效的写卡参数")
-		}
-		request = sha256.Sum256(data)
+	q = maps.Clone(q)
+	if id == "" {
+		var nonce [16]byte
+		rand.Read(nonce[:])
+		id = fmt.Sprintf("%x", nonce)
+		q["operation_id"] = id
 	}
+	data, err := json.Marshal(q)
+	if err != nil {
+		return euRejectDownload("无效的写卡参数")
+	}
+	request := sha256.Sum256(data)
 	// Check and reserve under the same lock. A retry can arrive while the
 	// initial HTTP response is still in flight, or after a different job.
 	euState.Lock()
@@ -401,14 +406,16 @@ func euStartDownload(slot int, q M, async bool) M {
 		euState.Unlock()
 		return euRejectDownload(err.Error())
 	}
-	q = maps.Clone(q)
 	now := time.Now()
-	if id != "" {
-		if euState.accepted == nil {
-			euState.accepted = make(map[string]bool)
-		}
-		euState.accepted[id] = true
+	if rejected := euReserveJournal(id, slot, int(now.Unix())); rejected != nil {
+		release()
+		euState.Unlock()
+		return rejected
 	}
+	if euState.accepted == nil {
+		euState.accepted = make(map[string]bool)
+	}
+	euState.accepted[id] = true
 	euState.request = request
 	euState.job = M{"running": true, "operation_id": id, "slot": slot, "smdp": parsed["smdp"], "phase": "starting", "msg": "正在连接运营商发起写卡会话",
 		"apdu_count": 0, "started_at": now.Unix(), "finished_at": 0, "ok": nil, "error": "", "new_iccid": "", "new_iccid_masked": "",
@@ -470,10 +477,10 @@ func euStartDownload(slot int, q M, async bool) M {
 		euState.Lock()
 		for _, key := range []string{"ok", "error", "new_iccid", "new_iccid_masked", "enable_result", "notification_sync", "warning", "needs_confirmation"} {
 			if v, ok := res[key]; ok {
-				if id != "" && key == "new_iccid" {
+				if key == "new_iccid" {
 					continue // Tracked browser jobs only need the masked ICCID.
 				}
-				if id != "" && key == "enable_result" {
+				if key == "enable_result" {
 					enable := maps.Clone(obj(v))
 					delete(enable, "iccid")
 					v = enable
@@ -483,8 +490,13 @@ func euStartDownload(slot int, q M, async bool) M {
 		}
 		euState.job["running"] = false
 		euState.job["finished_at"] = time.Now().Unix()
+		if !euFinishJournal(id, euState.job) {
+			euState.job["warning"] = "写卡结果未能保存，重启后请核对号码与回执"
+			res["warning"] = euState.job["warning"]
+		}
 		euState.Unlock()
 		commEvent("euicc", fmt.Sprintf("SIM %d eSIM 写卡", slot), msg, truth(res["ok"]))
+		res["operation_id"] = id
 		return res
 	}
 	if !async {
@@ -510,6 +522,8 @@ func euAPI(method string, q M) M {
 	}
 	verb := strings.TrimPrefix(method, "euicc.")
 	switch verb {
+	case "download_ack":
+		return euAcknowledge(str(q["operation_id"]), slot)
 	case "download_status":
 		id, valid := euDownloadID(q)
 		if !valid {
@@ -557,6 +571,9 @@ func euAPI(method string, q M) M {
 					}
 				}
 			}
+		}
+		if force {
+			euCheckRecovered(slot, view)
 		}
 		view["download"] = euJobStatus()
 		return view
@@ -631,7 +648,7 @@ func euCLI(args []string) int {
 	fs := flag.NewFlagSet("mu300-euicc", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fields := map[string]*string{}
-	for _, key := range []string{"slot", "iccid", "aid", "nickname", "lpa", "smdp", "matching-id", "confirmation-code", "imei", "seq", "eid"} {
+	for _, key := range []string{"slot", "iccid", "aid", "nickname", "lpa", "smdp", "matching-id", "confirmation-code", "imei", "seq", "eid", "operation-id"} {
 		fields[key] = fs.String(key, "", "")
 	}
 	enable := fs.Bool("auto-enable", false, "")
@@ -650,6 +667,9 @@ func euCLI(args []string) int {
 			key = "activation_code"
 		}
 		q[strings.ReplaceAll(key, "-", "_")] = *p
+	}
+	if verb == "download_status" || verb == "download_ack" {
+		euRecoverDownload()
 	}
 	var r M
 	if slot := simSlot(q, 2); slot != 0 && verb == "download" && (str(q["eid"]) == "" || euIDRE.MatchString(str(q["eid"]))) {

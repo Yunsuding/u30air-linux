@@ -272,7 +272,7 @@ func muAPI(method string, q M) M {
 			q = maps.Clone(q)
 			delete(q, "expected_job")
 		}
-	} else if method == "job.status" {
+	} else if method == "job.status" || method == "vpn.engine_install" {
 		revision = backupJobRevision()
 	}
 	b, e := json.Marshal(q)
@@ -306,7 +306,13 @@ func muAPI(method string, q M) M {
 					}
 					result["job_revision"] = after
 				}
-			} else if method == "job.status" && obj(result["job"])["kind"] == "backup-import" {
+			} else if method == "vpn.engine_install" && truth(result["ok"]) && result["job"] == "vpn-engine" {
+				after := backupJobRevision()
+				if revision == "" || after == "" || after == "none" || after == revision {
+					return M{"ok": 0, "needs_confirmation": true, "error": "unknown_job"}
+				}
+				result["job_revision"] = after
+			} else if kind := obj(result["job"])["kind"]; method == "job.status" && (kind == "backup-import" || kind == "vpn-engine") {
 				if revision != "" && revision != "none" && revision == backupJobRevision() {
 					result["job_revision"] = revision
 				}

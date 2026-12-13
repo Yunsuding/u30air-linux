@@ -33,10 +33,10 @@ echo '目标设备和依赖检查通过'
 `
 
 func (d *device) verifyWeb(root, port string, live bool) error {
-	return d.checkWeb(root, port, live, nil)
+	return d.checkWeb(context.Background(), root, port, live, nil)
 }
 
-func (d *device) checkWeb(root, port string, live bool, restored []byte) error {
+func (d *device) checkWeb(ctx context.Context, root, port string, live bool, restored []byte) error {
 	cfg, e := loadEnv(root)
 	if e != nil {
 		return e
@@ -54,7 +54,7 @@ func (d *device) checkWeb(root, port string, live bool, restored []byte) error {
 			method = "POST"
 			body, _ = json.Marshal(payload)
 		}
-		req, e := http.NewRequest(method, "http://127.0.0.1:"+port+route, bytes.NewReader(body))
+		req, e := http.NewRequestWithContext(ctx, method, "http://127.0.0.1:"+port+route, bytes.NewReader(body))
 		if e != nil {
 			return nil, e
 		}

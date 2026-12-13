@@ -62,6 +62,7 @@ type EntitlementSnapshot struct {
 }
 
 type StatusPayload struct {
+	Registration registrationStats    `json:"registration"`
 	VoiceUntil   int64                `json:"voice_otp_until"`
 	VoiceActive  bool                 `json:"voice_call_active"`
 	State        string               `json:"state"`
@@ -92,6 +93,7 @@ type StatusPayload struct {
 }
 
 type MessageRecord struct {
+	QueuedAtMS        int64   `json:"push_at_ms,omitempty"`
 	ASRStart          int64   `json:"asr_started_at,omitempty"`
 	AudioID           string  `json:"audio_id,omitempty"`
 	VoiceStatus       string  `json:"voice_status,omitempty"`
@@ -110,6 +112,7 @@ type MessageRecord struct {
 	Unread            bool    `json:"unread"`
 	DeliveryStatus    string  `json:"delivery_status"`
 	Parts             int     `json:"parts,omitempty"`
+	AckedParts        int     `json:"acked_parts,omitempty"`
 	DeliveredParts    int     `json:"delivered_parts,omitempty"`
 	DeliveryConfirmed bool    `json:"delivery_confirmed,omitempty"`
 	Error             string  `json:"error,omitempty"`
@@ -245,12 +248,16 @@ func loadMessages(path string) []MessageRecord {
 	return items
 }
 
+func newMessageID(direction string) string {
+	return fmt.Sprintf("%s-%d-%s", direction, time.Now().UnixMilli(), randomHex(3))
+}
+
 func appendMessage(path string, rec MessageRecord) error {
 	if rec.Time == "" {
 		rec.Time = time.Now().Format("2006-01-02 15:04:05")
 	}
 	if rec.ID == "" {
-		rec.ID = fmt.Sprintf("%s-%d-%s", rec.Direction, time.Now().UnixMilli(), randomHex(3))
+		rec.ID = newMessageID(rec.Direction)
 	}
 	if rec.Channel == "" {
 		rec.Channel = "vowifi"

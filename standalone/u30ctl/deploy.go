@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -340,6 +341,7 @@ provision_check(){
 const transaction = `#!/bin/bash
 set -eu
 cd "$1"
+` + stateWriter + `
 # Keep the installer lock through verification and the entire rollback trap.
 exec 9>>/run/u30air-deploy.lock
 flock -n 9 || { touch esim-busy; exit 4; }
@@ -384,7 +386,8 @@ copy_atomic(){
 rollback(){
  trap - EXIT
  set +e
- systemctl stop u30air-webui.service
+ write_state rolling-back
+ systemctl stop u30air-webui.service || touch rollback-error
  # Stop and disable only our additions while their unit files still exist.
  if test -f started.new; then while read -r unit; do systemctl stop "$unit" || touch rollback-error; done < started.new; fi
  if test -f enabled.new; then while read -r unit; do systemctl disable "$unit" || touch rollback-error; done < enabled.new; fi
@@ -399,7 +402,10 @@ rollback(){
    touch rollback-error
   fi
  fi
- if test "$was" = 1; then systemctl start u30air-webui.service || touch rollback-error; fi
+ if test "$was" = 1; then
+  systemctl start u30air-webui.service && systemctl is-active --quiet u30air-webui.service || touch rollback-error
+ fi
+ touch rollback-done
  echo "rollback attempted"
  exit 1
 }
@@ -436,13 +442,27 @@ if test "$2" = full; then
  provision_start > deferred
  provision_check > running
 fi
+read -r up _ < /proc/uptime
+deadline=$(( ${up%%.*} + 210 ))
 touch ready
+write_state "ready $deadline"
+accepted=0
 for i in $(seq 1 210); do
  if test -f reject; then exit 5; fi
- if test -f confirmed; then break; fi
+ # Sample device uptime after observing the marker. A delayed SSH write or
+ # a suspended process must not be able to commit an expired transaction.
+ if test -f confirmed; then
+  read -r up _ < /proc/uptime
+  test "${up%%.*}" -lt "$deadline"
+  accepted=1
+  break
+ fi
+ read -r up _ < /proc/uptime
+ test "${up%%.*}" -lt "$deadline"
  sleep 1
 done
-test -f confirmed
+test "$accepted" = 1
+write_state confirming
 "$tool" install-check http
 if test "$before" != inactive; then "$tool" install-check "$before"; fi
 if test "$2" = full; then
@@ -513,16 +533,25 @@ func (d *device) deploy(root string, files release, full, restoring bool) error 
 		mode = "full"
 	}
 	// systemd and the rollback deadline survive an interrupted SSH session.
-	script := "cd " + dir + "; if /bin/bash ./apply.sh " + dir + " " + mode + " " + reuseIMS + "; then touch success; else touch failed; fi; sleep 90; rm -rf -- " + dir
+	id := strings.TrimPrefix(filepath.Base(dir), "u30ctl.")
+	// Keep shell expressions out of systemd-run's environment expansion.
+	if e = d.upload(dir+"/launch.sh", []byte(launchTransaction(dir, id, mode, reuseIMS))); e != nil {
+		return e
+	}
+	if _, e = d.output("mkdir -m 700 /run/u30ctl-" + id); e != nil {
+		return fmt.Errorf("创建部署记录失败 %w", e)
+	}
+	fmt.Println("失联后可查询本次结果，运行 u30ctl deploy-status", id)
 	cleanup = false
-	if _, e = d.output("systemd-run --quiet --collect /bin/bash -c " + shellQuote(script)); e != nil {
+	if _, e = d.output("systemd-run --quiet --collect /bin/bash " + dir + "/launch.sh"); e != nil {
 		return e
 	}
 	var checkErr error
 	verified := false
 	deadline := time.Now().Add(9 * time.Minute)
 	for time.Now().Before(deadline) {
-		result, err := d.output("cd " + dir + "; if test -f esim-busy; then echo blocked; elif test -f rollback-error; then echo incomplete; elif test -f success; then echo success; if test -f deferred; then cat running deferred; fi; elif test -f failed; then echo failed; elif test -f ready; then echo ready; fi")
+		pollStart := time.Now()
+		result, err := d.output(readDeployState(id))
 		if err != nil {
 			return err
 		}
@@ -533,10 +562,13 @@ func (d *device) deploy(root string, files release, full, restoring bool) error 
 		if state == "incomplete" {
 			return errors.New("回滚未完全确认，请核对本地备份与服务")
 		}
-		if state == "failed" {
+		if state == "rolled-back" {
 			if checkErr != nil {
 				return fmt.Errorf("校验失败，已触发回滚 %w", checkErr)
 			}
+			return errors.New("设备未通过部署检查或未及时收到确认，已执行回滚，请核对服务")
+		}
+		if state == "failed" {
 			return errors.New("设备未通过部署检查，请核对服务和回滚记录")
 		}
 		if state == "success" {
@@ -553,16 +585,17 @@ func (d *device) deploy(root string, files release, full, restoring bool) error 
 		}
 		if state == "ready" && !verified {
 			verified = true
-			if restoring {
-				checkErr = d.verifyRestored(root, files)
-			} else {
-				checkErr = d.verifyWeb(root, "8080", true)
-			}
+			checkErr = verifyBefore(pollStart, deadline, report, func(ctx context.Context) error {
+				if restoring {
+					return d.verifyRestored(ctx, root, files)
+				}
+				return d.checkWeb(ctx, root, "8080", true, nil)
+			})
 			marker := "confirmed"
 			if checkErr != nil {
 				marker = "reject"
 			}
-			if _, e = d.output("touch " + dir + "/" + marker); e != nil {
+			if _, e = d.output(writeDecision(dir, id, marker)); e != nil {
 				return e
 			}
 		}

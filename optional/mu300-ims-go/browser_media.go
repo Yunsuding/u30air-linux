@@ -40,6 +40,7 @@ type browserMedia struct {
 	heartbeat, rxAt, txAt time.Time
 	rx, tx                []int16
 	rxPackets, txPackets  uint64
+	quality               audioStats
 }
 
 func (c *managedCall) closeAudioLocked() {
@@ -178,8 +179,13 @@ func (s *browserMedia) exchange(encoded string, allowTX bool) map[string]any {
 		binary.LittleEndian.PutUint16(out[2*i:], uint16(v))
 	}
 	s.rx = s.rx[:0]
-	return map[string]any{"ok": 1, "rate": s.codec.rate, "pcm": base64.StdEncoding.EncodeToString(out),
+	reply := map[string]any{"ok": 1, "rate": s.codec.rate, "pcm": base64.StdEncoding.EncodeToString(out),
+		"codec": string(s.codec.media.Codec), "rx_gaps": s.quality.gaps,
 		"rx_packets": s.rxPackets, "tx_packets": s.txPackets}
+	if s.quality.samples > 0 {
+		reply["jitter_ms"] = float64(int(s.quality.jitter*10+0.5)) / 10
+	}
+	return reply
 }
 
 func (s *browserMedia) receive(dialog rtpDialog) {
@@ -189,6 +195,7 @@ func (s *browserMedia) receive(dialog rtpDialog) {
 		if err != nil {
 			return
 		}
+		arrival := time.Now()
 		pcm, err := s.codec.decode(raw)
 		if err != nil || len(pcm) == 0 {
 			continue
@@ -201,6 +208,7 @@ func (s *browserMedia) receive(dialog rtpDialog) {
 		s.rx = newestSamples(s.rx, pcm, s.codec.rate/5)
 		s.rxAt = now
 		s.rxPackets++
+		s.quality.observe(arrival, s.codec.ssrc, s.codec.last, binary.BigEndian.Uint32(raw[4:8]), s.codec.rate)
 		s.mu.Unlock()
 	}
 }

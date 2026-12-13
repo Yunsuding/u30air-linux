@@ -175,7 +175,21 @@ func connectDevice(root, pin string) (*device, error) {
 	return nil, errors.New("设备 TCP 连接失败")
 }
 func shellQuote(v string) string { return "'" + strings.ReplaceAll(v, "'", "'\"'\"'") + "'" }
-func (d *device) run(script string, payload io.Reader, out io.Writer, timeout time.Duration) error {
+func (d *device) run(script string, payload io.Reader, out io.Writer, timeout time.Duration) (err error) {
+	// Opening and closing a channel can also hang if the TCP link goes
+	// silent. Close the entire stalled connection, then let Session.Run
+	// join its output writers before returning any buffer to the caller.
+	closed := make(chan struct{})
+	timer := time.AfterFunc(timeout, func() {
+		d.client.Close()
+		close(closed)
+	})
+	defer func() {
+		if !timer.Stop() {
+			<-closed
+			err = errors.New("设备操作超时，已关闭连接，请重新连接检查状态")
+		}
+	}()
 	s, e := d.client.NewSession()
 	if e != nil {
 		return e
@@ -188,14 +202,7 @@ func (d *device) run(script string, payload io.Reader, out io.Writer, timeout ti
 	s.Stdout = out
 	// Read exactly one password line even when sudo is configured with NOPASSWD.
 	cmd := "IFS= read -r pw; printf '%s\\n' \"$pw\" | sudo -S -p '' -v || exit 1; unset pw; sudo -n -- sh -c " + shellQuote("set -eu\n"+script) + "; exit $?"
-	done := make(chan error, 1)
-	go func() { done <- s.Run(cmd) }()
-	select {
-	case e := <-done:
-		return e
-	case <-time.After(timeout):
-		return errors.New("设备操作超时，请检查状态")
-	}
+	return s.Run(cmd)
 }
 func (d *device) output(script string) (string, error) {
 	var b bytes.Buffer

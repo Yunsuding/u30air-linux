@@ -310,7 +310,9 @@ async function loadCommPushConfig() {
   if (rqEl) {
     const rq = res.retry_queue || {};
     const metrics = res.watcher || {};
-    rqEl.innerText = `重试队列：待重试 ${rq.pending || 0} 条 · 最早 ${rq.oldest_age_s || 0}s · 上轮巡检 ${metrics.last_round_ms || 0}ms · 累计超时 ${metrics.timeouts || 0} 次${rq.last_error ? ` · 最近失败: ${rq.last_error}` : ''}`;
+    const retrying = Number(rq.retrying || 0);
+    const unsent = Math.max(0, Number(rq.pending || 0) - retrying);
+    rqEl.innerText = `按接收目标统计 · 待发送 ${unsent} · 待重试 ${retrying} · 等待从原短信恢复 ${rq.waiting_sms || 0} · 队列 ${rq.pending || 0}/${rq.max_items || 40} · 最早等待 ${rq.oldest_age_s || 0}s\n本次开机 · 重试耗尽 ${rq.failed || 0} · 队列内验证码过期 ${rq.expired || 0} · 上轮巡检 ${metrics.last_round_ms || 0}ms · 超时 ${metrics.timeouts || 0} 次${rq.last_error ? ` · 最近失败 ${rq.last_error}` : ''}`;
   }
 
   const evBox = document.getElementById('comm-events-box');

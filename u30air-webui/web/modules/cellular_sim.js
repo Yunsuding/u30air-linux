@@ -744,23 +744,31 @@ async function saveApnConfig() {
 // 流量统计 Tab 完整实现 (按 ICCID 独立账本 + 超额自动切备用 SIM 卡联动)
 // =========================================================================
 const GIB_BYTES = 1073741824;
+let trafficCard = null;
+let trafficLoadSeq = 0;
 
 async function loadTrafficStats() {
+  const seq = ++trafficLoadSeq;
+  trafficCard = null;
   const tbody = document.getElementById('traffic-history-tbody');
+  const badgeEl = document.getElementById('traffic-active-sim-badge');
+  if (badgeEl) badgeEl.innerText = '正在核对当前账本…';
   if (tbody) tbody.innerHTML = '<tr><td colspan="4" class="py-4 text-center text-slate-500 font-sans">正在读取流量记录...</td></tr>';
 
   const [res, simOv] = await Promise.all([apiCall('traffic.get'), apiCall('sim.overview')]);
+  if (seq !== trafficLoadSeq) return;
   let activeSlotObj = null;
   if (simOv && simOv.ok && Array.isArray(simOv.slots)) {
     simOverviewCache = simOv;
-    activeSlotObj = simOv.slots.find(x => x.active) || null;
-    const badgeEl = document.getElementById('traffic-active-sim-badge');
-    if (badgeEl && activeSlotObj) {
+    activeSlotObj = simOv.slots.find(x => x.active && x.slot === simOv.active_slot) || null;
+    if (activeSlotObj?.iccid && activeSlotObj.iface && res?.ok && res.traffic?.device === activeSlotObj.iface) {
+      trafficCard = { slot: activeSlotObj.slot, iccid: activeSlotObj.iccid };
       const nick = (activeSlotObj.profile && activeSlotObj.profile.nickname) || `SIM ${activeSlotObj.slot}`;
       const simId = (activeSlotObj.profile && activeSlotObj.profile.phone) || activeSlotObj.iccid_masked || 'ICCID未读';
-      badgeEl.innerText = `当前账本绑定: ${nick} · ${simId} (${activeSlotObj.iface})`;
+      if (badgeEl) badgeEl.innerText = `当前账本绑定: ${nick} · ${simId} (${activeSlotObj.iface})`;
     }
   }
+  if (!trafficCard && badgeEl) badgeEl.innerText = '当前卡片或账本无法确认，请刷新后再保存';
 
   if (res && res.traffic) {
     const t = res.traffic;
@@ -768,12 +776,12 @@ async function loadTrafficStats() {
     if (resetInput) resetInput.value = t.reset_day || 1;
 
     const capBytes = (t.cap && t.cap.bytes) ? Number(t.cap.bytes) : 0;
-    const capGb = capBytes > 0 ? +(capBytes / GIB_BYTES).toFixed(1) : 0;
+    const capGb = capBytes > 0 ? +(capBytes / GIB_BYTES).toFixed(2) : 0;
     const limitInput = document.getElementById('traffic-limit-gb');
     if (limitInput) limitInput.value = capGb;
 
     const dailyBytes = (t.daily && t.daily.bytes) ? Number(t.daily.bytes) : 0;
-    const dailyGb = dailyBytes > 0 ? +(dailyBytes / GIB_BYTES).toFixed(1) : ((activeSlotObj && activeSlotObj.profile && activeSlotObj.profile.daily_gb) || 0);
+    const dailyGb = dailyBytes > 0 ? +(dailyBytes / GIB_BYTES).toFixed(2) : 0;
     const dailyInput = document.getElementById('traffic-daily-gb');
     if (dailyInput) dailyInput.value = dailyGb;
 
@@ -783,11 +791,17 @@ async function loadTrafficStats() {
     const overSelect = document.getElementById('traffic-over-action');
     if (overSelect) {
       const profAct = activeSlotObj && activeSlotObj.profile && activeSlotObj.profile.over_limit_action;
-      if (profAct && profAct !== 'none') {
-        overSelect.value = profAct;
-      } else {
-        overSelect.value = (t.cap && t.cap.cut) ? 'cut_data' : 'none';
-      }
+      overSelect.value = t.cap?.cut || t.daily?.cut ? 'cut_data' : (profAct === 'switch_sim' ? profAct : 'none');
+    }
+    const profile = activeSlotObj?.profile;
+    const pending = (profile?.traffic_pending || []).filter(k => k !== 'PLAN');
+    if (trafficCard && (pending.length || profile?.traffic_archive_pending)) {
+      if (badgeEl) badgeEl.innerText += ' · 策略待同步，自动切卡暂停，请核对后重新保存';
+      if (pending.includes('RESET_DAY')) resetInput.value = profile.reset_day;
+      if (pending.includes('CAP')) limitInput.value = profile.cap_gb;
+      if (pending.includes('DAILY')) dailyInput.value = profile.daily_gb;
+      if (pending.includes('WARN')) warnInput.value = profile.warn_pct;
+      if (pending.includes('CUT') || pending.includes('DAILY_CUT')) overSelect.value = profile.over_limit_action;
     }
 
     if (tbody) {
@@ -816,37 +830,29 @@ async function loadTrafficStats() {
 }
 
 async function saveTrafficQuota() {
-  const resetDay = parseInt(document.getElementById('traffic-reset-day').value, 10) || 1;
-  const limitGb = parseFloat(document.getElementById('traffic-limit-gb').value) || 0;
-  const dailyGb = parseFloat((document.getElementById('traffic-daily-gb') && document.getElementById('traffic-daily-gb').value) || 0) || 0;
-  const warnPct = Math.min(99, Math.max(50, parseInt((document.getElementById('traffic-warn-pct') && document.getElementById('traffic-warn-pct').value) || 80, 10)));
-  const overAction = (document.getElementById('traffic-over-action') && document.getElementById('traffic-over-action').value) || 'none';
-  const cut = overAction === 'cut_data' ? 'on' : 'off';
-  const capBytes = String(Math.round(limitGb * GIB_BYTES));
-  const dailyBytes = String(Math.round(dailyGb * GIB_BYTES));
-
-  showToast('正在保存当前 SIM 卡独立流量配额与超额保护策略...');
-  await apiCall('traffic.set', { key: 'reset_day', value: resetDay });
-  await apiCall('traffic.set', { key: 'cap', value: capBytes });
-  await apiCall('traffic.set', { key: 'daily', value: dailyBytes });
-  await apiCall('traffic.set', { key: 'warn', value: warnPct });
-  await apiCall('traffic.set', { key: 'cut', value: cut });
-  await apiCall('traffic.set', { key: 'daily_cut', value: cut });
-
-  const activeSlotNum = (simOverviewCache && simOverviewCache.active_slot) || 1;
-  await apiCall('sim.card_save', {
-    slot: activeSlotNum,
-    reset_day: resetDay,
-    cap_gb: limitGb,
-    daily_gb: dailyGb,
-    warn_pct: warnPct,
-    over_limit_action: overAction,
-  });
-
-  const actLabel = overAction === 'switch_sim' ? '超额自动热切备用卡' : (overAction === 'cut_data' ? '超额断网' : '仅预警');
-  showToast(`已保存: 每月${resetDay}日重置，月限 ${limitGb} GB · 策略: ${actLabel}`);
-  loadTrafficStats();
-  fetchOverview(true);
+  if (!trafficCard) return showToast('请先刷新流量记录，确认当前 SIM 卡和账本', false);
+  const fields = ['reset-day', 'limit-gb', 'daily-gb', 'warn-pct'].map(k => document.getElementById('traffic-' + k));
+  for (const field of fields) {
+    if (!field?.value || !field.reportValidity()) return showToast('请检查重置日、限额和预警比例', false);
+  }
+  const [reset_day, cap_gb, daily_gb, warn_pct] = fields.map(field => Number(field.value));
+  const over_limit_action = document.getElementById('traffic-over-action').value;
+  const req = { ...trafficCard, require_active: true, reset_day, cap_gb, daily_gb, warn_pct, over_limit_action };
+  return withBusy(null, async () => {
+    const res = await apiCall('sim.card_save', req, { timeout: 200000 });
+    if (!res?.ok) {
+      const prefix = res?.partial ? '部分生效，请核对后重试。' : '未能确认保存。';
+      showToast(prefix + (res?.error || '请刷新当前卡片状态'), false);
+      if (res?.partial) {
+        const badge = document.getElementById('traffic-active-sim-badge');
+        if (badge) badge.innerText = '档案已保存，部分流量策略待同步，请重试';
+      }
+      return;
+    }
+    showToast(res.msg || '当前 SIM 卡的配额与保护策略已保存');
+    await loadTrafficStats();
+    fetchOverview(true);
+  }, '正在核对卡片并保存…', 'traffic.quota');
 }
 
 

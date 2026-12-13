@@ -288,6 +288,9 @@ func euDownload(s euSession, slot int, q, parsed M) M {
 	if notify {
 		pending = euNotifications(s)
 	}
+	if id := str(q["operation_id"]); id != "" && !euBeforeSubmit(id, eid, before) {
+		return failure("无法保存写卡前的校验记录，未提交激活码")
+	}
 	response := s.run(240, args...)
 	uncertain := "写卡结果待核实，请刷新号码和回执，勿重复提交激活码"
 	if _, err = euEID(s, eid); err != nil {

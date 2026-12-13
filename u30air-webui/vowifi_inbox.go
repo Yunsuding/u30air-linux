@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"crypto/sha256"
 	"encoding/csv"
 	"encoding/json"
 	"errors"
@@ -34,8 +35,12 @@ func commDoc(name string) (M, []byte, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	return decodeCommDoc(name, raw)
+}
+
+func decodeCommDoc(name string, raw []byte) (M, []byte, error) {
 	var v any
-	if err = json.Unmarshal(raw, &v); err != nil {
+	if err := json.Unmarshal(raw, &v); err != nil {
 		return nil, nil, err
 	}
 	if name == voMessages {
@@ -170,7 +175,7 @@ func voNormalize(r M, labels, phones map[string]string) M {
 	}
 	msgID := str(r["id"])
 	if msgID == "" {
-		msgID = channel + "-" + commDigest(id + peer + text + stamp)[:16]
+		msgID = channel + "-" + commDigest(string(commJSON([]any{slot, id, peer, text, stamp, kind, direction})))[:24]
 	}
 	status := str(r["delivery_status"])
 	if status == "" && direction == "inbound" {
@@ -184,6 +189,9 @@ func voNormalize(r M, labels, phones map[string]string) M {
 		n, delivered := num(r["parts"], 0), num(r["delivered_parts"], 0)
 		if n > 0 && n <= 255 && delivered >= 0 && delivered <= n {
 			out["parts"], out["delivered_parts"], out["delivery_confirmed"] = n, delivered, status == "ack" && r["delivery_confirmed"] == true && delivered == n
+			if acked := num(r["acked_parts"], 0); acked > 0 && acked <= n && acked >= delivered {
+				out["acked_parts"] = acked
+			}
 		}
 	}
 	if kind == "call" || r["voice_status"] != nil || r["audio_id"] != nil {
@@ -238,12 +246,19 @@ func voGroup(rows []M, q M, labels, phones map[string]string) M {
 	grouped := map[string]M{}
 	for index, item := range items {
 		base := cmp.Or(str(item["iccid_masked"]), "SIM "+str(item["slot"])) + "::"
+		paged := compact && num(q["page_size"], 0) > 0
+		if paged {
+			base = str(item["slot"]) + "::" + base
+		}
 		key := base + strings.ToLower(strings.TrimSpace(str(item["peer"])))
 		t := grouped[key]
 		if t == nil {
 			t = M{"thread_id": base + str(item["peer"]), "channels": []string{}, "total_count": 0, "unread_count": 0, "last_otp": item["otp_code"]}
 			if compact {
 				t["message_indexes"] = []int{}
+				if paged {
+					t["thread_id"] = key
+				}
 			} else {
 				t["messages"] = []M{}
 			}
@@ -288,6 +303,74 @@ func voGroup(rows []M, q M, labels, phones map[string]string) M {
 
 var voAudioName = regexp.MustCompile(`^[A-Za-z0-9_-]{4,80}\.(wav|amr|awb|mp3|ogg|flac)$`)
 
+// Unlike the transfer digest, a read receipt survives changes in delivery
+// state. Slot identity also disambiguates legacy records without an ICCID.
+func voReadKey(item M) string {
+	return commDigest(string(commJSON([]any{item["id"], item["channel"], item["slot"], item["iccid_masked"], item["peer"], item["time"], item["kind"], item["direction"]})))[:32]
+}
+
+// Retain the thread summaries but transfer only the selected conversation
+// or timeline page. A cursor anchored to a message survives newer arrivals.
+func voInboxPage(result, q M) {
+	items, threads := commListOf(result["items"]), commListOf(result["threads"])
+	var selected M
+	for _, th := range threads {
+		if th["thread_id"] == q["thread_id"] || selected == nil {
+			selected = th
+		}
+	}
+	var indexes []int
+	if q["view"] == "timeline" {
+		selected = nil
+		for i := range items {
+			indexes = append(indexes, i)
+		}
+	} else if selected != nil {
+		result["thread_id"] = selected["thread_id"]
+		indexes = selected["message_indexes"].([]int)
+		slices.Reverse(indexes)
+	}
+	for _, th := range threads {
+		delete(th, "message_indexes")
+	}
+	if cursor := str(q["before"]); cursor != "" {
+		for i, idx := range indexes {
+			if voReadKey(items[idx]) == cursor && i+1 < len(indexes) {
+				indexes = indexes[i+1:]
+				result["before"] = cursor
+				break
+			}
+		}
+	}
+	limit := min(num(q["page_size"], 40), 100)
+	if len(indexes) > limit {
+		indexes = indexes[:limit]
+		result["next"] = voReadKey(items[indexes[limit-1]])
+	}
+	known := map[string]bool{}
+	for _, key := range commStrings(q["known"]) {
+		known[key] = true
+	}
+	keys, changed := []string{}, []M{}
+	for _, idx := range indexes {
+		item := items[idx]
+		item["read_key"] = voReadKey(item)
+		key := commDigest(string(commJSON(item)))[:32]
+		keys = append(keys, key)
+		if !known[key] {
+			changed = append(changed, item)
+		}
+	}
+	if selected != nil {
+		local := make([]int, len(keys))
+		for i := range local {
+			local[i] = len(keys) - i - 1
+		}
+		selected["message_indexes"] = local
+	}
+	result["item_keys"], result["items"] = keys, changed
+}
+
 func voAudioPath(id string) string {
 	if !voAudioName.MatchString(id) {
 		return ""
@@ -304,6 +387,7 @@ func voInboxAPI(action string, q M) M {
 	if action == "messages_clear" || action == "mark_read" {
 		n := 0
 		ids := commStrings(q["ids"])
+		keys := commStrings(q["read_keys"])
 		peer, card := strings.TrimSpace(str(q["peer"])), str(q["iccid_masked"])
 		audio := map[string]bool{}
 		err := commEdit(voMessages, func(doc M) error {
@@ -314,8 +398,22 @@ func voInboxAPI(action string, q M) M {
 					}
 					continue
 				}
-				samePeer := peer != "" && strings.EqualFold(peer, cmp.Or(str(r["peer"]), str(r["sender"]))) && (card == "" || str(r["iccid_masked"]) == "" || card == r["iccid_masked"])
-				if truth(r["unread"]) && (truth(q["all"]) || slices.Contains(ids, str(r["id"])) || samePeer) {
+				if !truth(r["unread"]) {
+					continue
+				}
+				match := truth(q["all"])
+				if !match {
+					item := voNormalize(r, nil, nil)
+					switch {
+					case q["read_keys"] != nil:
+						match = slices.Contains(keys, voReadKey(item))
+					case q["ids"] != nil:
+						match = slices.Contains(ids, str(item["id"]))
+					case peer != "" && strings.EqualFold(peer, str(item["peer"])):
+						match = card == item["iccid_masked"] && (card != "" || simSlot(q, 0) == item["slot"])
+					}
+				}
+				if match {
 					r["unread"] = false
 					n++
 				}
@@ -344,18 +442,25 @@ func voInboxAPI(action string, q M) M {
 		}
 		return M{"ok": 1, "messages": []M{}, "msg": "已清空 VoWiFi 消息记录"}
 	}
-	rows, err := voRead()
-	if err != nil {
-		return bad
-	}
 	if action == "messages" {
+		rows, err := voRead()
+		if err != nil {
+			return bad
+		}
 		return M{"ok": 1, "messages": rows[:min(len(rows), max(1, num(q["limit"], 50)))]}
 	}
+	// Hash and then decode the same snapshot. An unchanged poll need not
+	// allocate a decoded copy of every message or hold any plaintext cache.
+	raw, err := os.ReadFile(pathFor(voMessages))
+	if os.IsNotExist(err) {
+		raw = []byte("[]")
+	} else if err != nil || len(raw) == 0 {
+		return bad
+	}
 	valid := true
+	var cell []M
 	if commBool(q, "include_cellular", true) {
-		cell, ok := voCellular(truth(q["force_cellular"]))
-		valid = ok
-		rows = append(rows, cell...)
+		cell, valid = voCellular(truth(q["force_cellular"]))
 	}
 	labels := maps.Clone(simCardLabels())
 	if labels == nil {
@@ -366,7 +471,26 @@ func voInboxAPI(action string, q M) M {
 			labels[simMaskICCID(id)] = label
 		}
 	}
-	result := voGroup(rows, q, labels, simCardPhones())
+	phones := simCardPhones()
+	revision := ""
+	if action == "inbox" && q["compact"] == true && num(q["page_size"], 0) > 0 {
+		// Skip sorting, normalization and delivery of unchanged history.
+		scope := []any{q["query"], q["card"], q["channel"], q["kind"], q["view"], q["thread_id"], q["page_size"], q["before"]}
+		revision = commDigest(string(commJSON([]any{sha256.Sum256(raw), cell, valid, labels, phones, scope})))
+		if revision == q["revision"] {
+			return M{"ok": 1, "unchanged": true, "cellular_ok": valid, "revision": revision}
+		}
+	}
+	doc, _, err := decodeCommDoc(voMessages, raw)
+	if err != nil {
+		return bad
+	}
+	rows := append(commListOf(doc["items"]), cell...)
+	result := voGroup(rows, q, labels, phones)
+	if revision != "" {
+		voInboxPage(result, q)
+		result["revision"] = revision
+	}
 	result["cellular_ok"] = valid
 	if action == "export_messages" {
 		return voExport(commListOf(result["items"]), cmp.Or(str(q["format"]), "html"))

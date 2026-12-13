@@ -104,6 +104,9 @@ func TestBrowserAudioRoundTrip(t *testing.T) {
 		}
 		out = append(out, data...)
 		if res["rx_packets"] == uint64(2) && res["tx_packets"] == uint64(2) {
+			if res["codec"] != string(voice.CodecPCMU) || res["rx_gaps"] != uint64(0) || res["jitter_ms"] == nil {
+				t.Fatal("missing audio diagnostics")
+			}
 			break
 		}
 		time.Sleep(time.Millisecond)

@@ -264,7 +264,7 @@ func simSwapLedger(cid string, slot int) error {
 	return simRemove(pending)
 }
 
-func simApplyChanges(cid string, slotHint int, profile M, changes map[string]string) M {
+func simApplyChanges(cid string, slotHint int, profile M, changes map[string]string, requireActive bool) M {
 	dir := simTrafficStore()
 	archive := filepath.Join(dir, "by-iccid", cid, "conf")
 	failed := M{}
@@ -282,6 +282,9 @@ func simApplyChanges(cid string, slotHint int, profile M, changes map[string]str
 	marker := filepath.Join(dir, "active-iccid")
 	if slot == 0 || euSwitchBusy(pathFor) {
 		return failAll("活动卡状态未知")
+	}
+	if requireActive && (slot != slotHint || active != cid) {
+		return failAll("活动卡已改变，请刷新后重新保存")
 	}
 	if active != cid {
 		if readText(marker) == cid {
@@ -340,13 +343,39 @@ func simApplyChanges(cid string, slotHint int, profile M, changes map[string]str
 	if err != nil || !still() || writeAtomic(archive, data, 0644) != nil {
 		failed["archive"] = "无法确认活动卡或归档失败"
 	}
+	if requireActive {
+		confirmed := simConf(livePath)
+		for k, want := range changes {
+			if key := strings.ToLower(k); confirmed[k] != want && failed[key] == nil {
+				failed[key] = "回读与设定值不一致"
+			}
+		}
+	}
 	return failed
+}
+
+// The quota form refers to the card shown when the form loaded. A normal
+// profile edit can still target an inactive card, but a quota edit must not.
+func simConfirmQuotaCard(slot int, cid string) bool {
+	dir := simTrafficStore()
+	marker := filepath.Join(dir, "active-iccid")
+	if simActiveCard(slot) != cid || euExists(pathFor(filepath.Join(dir, "swap-pending"))) ||
+		(euExists(pathFor(marker)) && readText(marker) != cid) {
+		return false
+	}
+	release, err := simATGuard(slot, 3)
+	if err != nil {
+		return false
+	}
+	defer release()
+	return simReadID(slot) == cid && simActiveCard(slot) == cid
 }
 
 func simSaveCard(q M) M {
 	cid := strings.ToUpper(strings.TrimSpace(str(q["iccid"])))
 	slot := simSlot(q, 0)
-	if cid == "" && slot != 0 {
+	requireActive := truth(q["require_active"])
+	if cid == "" && slot != 0 && !requireActive {
 		cid = str(obj(simSlotCache()[strconv.Itoa(slot-1)])["iccid"])
 	}
 	if !simCIDRE.MatchString(cid) {
@@ -358,13 +387,16 @@ func simSaveCard(q M) M {
 			requested[f[0]] = true
 		}
 	}
-	if len(requested) > 0 {
+	if len(requested) > 0 || requireActive {
 		if !simChangeLock.TryLock() {
 			return failure("正在切卡，请稍后再保存流量策略")
 		}
 		defer simChangeLock.Unlock()
 		simLedgerLock.Lock()
 		defer simLedgerLock.Unlock()
+		if requireActive && !simConfirmQuotaCard(slot, cid) {
+			return failure("无法确认当前 SIM 卡与账本归属，请重新检测卡槽后再保存")
+		}
 	}
 	simDBLock.Lock()
 	db := simCardDB()
@@ -408,6 +440,23 @@ func simSaveCard(q M) M {
 		}
 		p["over_limit_action"] = action
 	}
+	prior := simSettings(prev)
+	pending := map[string]bool{}
+	for _, v := range arr(prev["traffic_pending"]) {
+		pending[str(v)] = true
+	}
+	changes := map[string]string{}
+	for k, v := range simSettings(p) {
+		if requested[k] && (requireActive || v != prior[k] || pending[k] || k == "CUT" || k == "DAILY_CUT") {
+			changes[k] = v
+			pending[k] = true
+		}
+	}
+	// A crash after the profile commit must not authorize a failover using
+	// unconfirmed limits. The next save reconciles pending fields.
+	if len(changes) > 0 {
+		p["traffic_pending"] = slices.Sorted(maps.Keys(pending))
+	}
 	p["updated_at"] = time.Now().Unix()
 	cards[cid] = p
 	err := saveJSON(simCardsFile, db)
@@ -419,21 +468,10 @@ func simSaveCard(q M) M {
 	if len(requested) == 0 {
 		return result
 	}
-	prior := simSettings(prev)
-	pending := map[string]bool{}
-	for _, v := range arr(prev["traffic_pending"]) {
-		pending[str(v)] = true
-	}
-	changes := map[string]string{}
-	for k, v := range simSettings(p) {
-		if requested[k] && (v != prior[k] || pending[k] || k == "CUT" || k == "DAILY_CUT") {
-			changes[k] = v
-		}
-	}
 	if len(changes) == 0 && !truth(prev["traffic_archive_pending"]) {
 		return result
 	}
-	failed := simApplyChanges(cid, slot, p, changes)
+	failed := simApplyChanges(cid, slot, p, changes, requireActive)
 	for k := range changes {
 		if failed[strings.ToLower(k)] != nil {
 			pending[k] = true
