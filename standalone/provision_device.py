@@ -42,6 +42,12 @@ from standalone.runtime_files import IMS_BINARY, IMS_UNIT, runtime_files
 RUNTIME_DIR = HERE / "device-runtime"
 BUNDLES_DIR = ROOT / "device-backups" / "offline-bundles"
 PATCHED_VPN_TAR = BUNDLES_DIR / "u30air-patched-vpn-mihomo.tar.gz"
+LEGACY_GUARD = (HERE / "legacy-panel.sh").read_text(encoding="utf-8")
+
+
+def guarded_install(script):
+    # The parent holds the lock while the installer runs, not its daemons.
+    return LEGACY_GUARD + "\nlegacy_panel_lock\n(\n" + script + "\n) 9>&-"
 
 # The VPN directory is packed whole below. Never rely on an existing installation.
 CORE_RUNTIME_FILES = [
@@ -283,8 +289,8 @@ df -h /
         if not info.get("KERNEL", "").startswith("5.4."):
             raise SystemExit(f"拒绝执行：目标内核不是厂商 5.4 内核（实测: {info.get('KERNEL')}），SQC 0mA 硬件旁路仅支持 5.4 驱动栈！")
 
-        if not args.check and info.get("HAS_GO_PANEL") == "1":
-            raise SystemExit("该设备已使用 Go 面板，请运行 u30ctl provision，避免覆盖现有服务。")
+        if not args.check:
+            run_sudo(ssh, LEGACY_GUARD + "\nlegacy_panel_check", password, timeout=30)
         need_vpn_tar = (info.get("HAS_MIHOMO") != "1") or args.force_vpn_bundle
         vpn_bundle_path = Path(args.vpn_bundle).resolve()
         if need_vpn_tar and not vpn_bundle_path.exists():
@@ -330,7 +336,7 @@ tar -xzf /tmp/u30air-patched-vpn.tar.gz -C /mnt/mu300-disk/extra
 chown -R root:root /mnt/mu300-disk/extra/vpn /mnt/mu300-disk/extra/vpn-mihomo
 rm -f /tmp/u30air-patched-vpn.tar.gz
 """
-                run_sudo(ssh, install_vpn_cmd, password, timeout=180)
+                run_sudo(ssh, guarded_install(install_vpn_cmd), password, timeout=180)
                 print("[OK] 改版 VPN + Mihomo 引擎解压就绪。")
 
             # Step B: Build & upload stage-2 customization archive
@@ -423,7 +429,7 @@ if not ok:
 print("WEBUI_HEALTH=200_OK")
 PY
 """
-        res = run_sudo(ssh, apply_cmd, password, timeout=420)
+        res = run_sudo(ssh, guarded_install(apply_cmd), password, timeout=420)
         print(res.strip())
         print(f"\n[SUCCESS] U30 Air ({args.host}) 满血独立维护版注入完成！")
         print(f"  -> 管理面板地址: http://{args.host}:8080/")

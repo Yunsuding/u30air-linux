@@ -91,10 +91,12 @@ if [[ "${EUID}" -ne 0 ]]; then
   exit 1
 fi
 
-if [[ -x /opt/mu300/bin/u30air-panel ]]; then
-  echo "Go panel detected. Use u30ctl deploy or u30ctl provision from the computer."
-  exit 1
+GUARD="$SCRIPT_DIR/standalone/legacy-panel.sh"
+if [[ ! -f "$GUARD" && "${SCRIPT_DIR##*/}" == open-source ]]; then
+  GUARD="$SCRIPT_DIR/../standalone/legacy-panel.sh"
 fi
+source "$GUARD"
+legacy_panel_lock
 
 if [[ ! -d "${SRC_DIR}" ]]; then
   echo "[!] Source directory not found: ${SRC_DIR}"
@@ -268,7 +270,7 @@ mkdir -p /etc/modules-load.d
 printf 'i2c-dev\n' > /etc/modules-load.d/mu300-i2c.conf
 modprobe i2c-dev 2>/dev/null || true
 if [[ -x /opt/mu300/bin/mu300-nfc ]] && /opt/mu300/bin/mu300-nfc supported 2>/dev/null; then
-  /opt/mu300/bin/mu300-nfc sync >/dev/null 2>&1 || true
+  /opt/mu300/bin/mu300-nfc sync 9>&- >/dev/null 2>&1 || true
 fi
 cp -f "${SRC_DIR}/service/u30air-webui.service" /etc/systemd/system/u30air-webui.service
 systemctl daemon-reload
@@ -277,7 +279,7 @@ if [[ -d "$RT_DIR" ]] && systemctl is-active --quiet mu300-vpn-subscriptions.tim
 fi
 systemctl enable mu300-atd4.service mu300-atd5.service mu300-sim-prepare.service mu300-sim-warmup.service 2>/dev/null || true
 if [[ -x /opt/mu300/bin/mu300-sim-boot-prep ]]; then
-  /opt/mu300/bin/mu300-sim-boot-prep enable-live || true
+  /opt/mu300/bin/mu300-sim-boot-prep enable-live 9>&- || true
 fi
 systemctl enable u30air-webui.service
 systemctl restart u30air-webui.service

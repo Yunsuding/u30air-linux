@@ -2115,8 +2115,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 51807,
-      "sha256": "740c467dbbcadfdf6298ace75afaf268b66a4a8a1fb90d14243b78a41340b2dd"
+      "size": 54164,
+      "sha256": "90a1fba9a86d43c189ecd063f5c980edea2fb4807d2341a64445424b64e2901f"
     },
     {
       "device_path": "/opt/mu300/bin/mu300-ttl",
@@ -2970,8 +2970,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 347,
-      "sha256": "c631e7994e72d193cc1e8e74ba6f38c548b4a68262402348bec990e8e97aed68"
+      "size": 376,
+      "sha256": "b6597c8718fa87c855489b9fe7753fc9c678b59f121c9325e3320203641ef838"
     }
   ]
 }

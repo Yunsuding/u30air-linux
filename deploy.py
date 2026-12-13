@@ -134,6 +134,10 @@ def deploy(target_host: str = None, check_only: bool = False, with_runtime: bool
             print("[CHECK OK] Local syntax & remote read-only check passed.")
             return
 
+        guard_path = RUNTIME_BASE.parent / "legacy-panel.sh"
+        guard = guard_path.read_text(encoding="utf-8")
+        run_sudo(ssh, password, guard + "\nlegacy_panel_check")
+
         runtime_sync_list = []
         if with_runtime:
             if not RUNTIME_BASE.is_dir():
@@ -145,7 +149,7 @@ def deploy(target_host: str = None, check_only: bool = False, with_runtime: bool
         stage_out = run_sudo(
             ssh,
             password,
-            f"STAGE=$(mktemp -d {REMOTE_TMP_DIR}.XXXXXX) && mkdir -p \"$STAGE/runtime\" && "
+            f"STAGE=$(mktemp -d {REMOTE_TMP_DIR}.XXXXXX) && mkdir -p \"$STAGE/runtime\" \"$STAGE/standalone\" && "
             f"chown -R {shlex.quote(user)}:{shlex.quote(user)} \"$STAGE\" && echo \"STAGE_DIR=$STAGE\"",
         )
         remote_tmp = ""
@@ -158,6 +162,7 @@ def deploy(target_host: str = None, check_only: bool = False, with_runtime: bool
             sftp = ssh.open_sftp()
             try:
                 print(f"[*] Uploading WebUI package to {remote_tmp} ...")
+                upload_text_lf(sftp, guard_path, f"{remote_tmp}/standalone/legacy-panel.sh")
                 upload_text_lf(sftp, ROOT_DIR / "install.sh", f"{remote_tmp}/install.sh")
                 upload_text_lf(sftp, ROOT_DIR / "uninstall.sh", f"{remote_tmp}/uninstall.sh")
                 upload_tree(sftp, LOCAL_DIR, f"{remote_tmp}/u30air-webui")
@@ -218,9 +223,12 @@ def deploy(target_host: str = None, check_only: bool = False, with_runtime: bool
                 f"if [ -f {remote_tmp}/mu300-euicc ]; then install -o root -g root -m 755 {remote_tmp}/mu300-euicc /opt/mu300/bin/mu300-euicc && ln -sf /opt/mu300/bin/mu300-euicc /usr/local/bin/mu300-euicc; fi && "
                 f"if [ -f {remote_tmp}/lpac ]; then install -o root -g root -m 755 {remote_tmp}/lpac /opt/mu300/bin/lpac; fi && "
                 f"if [ -d {remote_tmp}/vowifi_lib ]; then for vf in {remote_tmp}/vowifi_lib/*.py; do install -o root -g root -m 644 \"$vf\" \"/opt/mu300/lib/vowifi/$(basename \"$vf\")\"; done; fi && "
-                f"if [ -f {remote_tmp}/mu300-vowifi ]; then install -o root -g root -m 755 {remote_tmp}/mu300-vowifi /opt/mu300/bin/mu300-vowifi && ln -sf /opt/mu300/bin/mu300-vowifi /usr/local/bin/mu300-vowifi; fi && "
+                f"if [ -f {remote_tmp}/mu300-vowifi ]; then install -o root -g root -m 755 {remote_tmp}/mu300-vowifi /opt/mu300/bin/mu300-vowifi && ln -sf /opt/mu300/bin/mu300-vowifi /usr/local/bin/mu300-vowifi; fi"
             )
-            run_sudo(ssh, password, f"{ims_install_cmd}{rt_install_cmds}{euicc_install_cmd}"
+            # Recheck under the shared lock after uploading and before replacing
+            # any IMS/CLI files. Only the final installer inherits the lock.
+            run_sudo(ssh, password, guard + "\nlegacy_panel_lock\n"
+                                    f"({ims_install_cmd}{rt_install_cmds}{euicc_install_cmd}) 9>&- && "
                                     f"bash {remote_tmp}/install.sh --all -y", timeout=420)
         finally:
             try:

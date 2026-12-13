@@ -25,7 +25,7 @@ test -f .env || cp .env.example .env
 
 后文的 `u30ctl` 在 Windows PowerShell 中写为 `.\dist\u30ctl.exe`，在 macOS / Linux 中写为 `./dist/u30ctl`。默认根目录是当前工作目录，可以在子命令前用 `-root` 指向仓库。电脑端应用读取仓库根目录的本地 .env 或环境变量 SSH_HOST、SSH_PORT、SSH_USER、SSH_PASSWORD，兼容 SSH_KEY_PASS。支持密码登录与 sudo。设备的面板和 SSH 使用同一系统账号。管理页面使用 HTTP，请仅限可信管理网络访问。
 
-已有指纹按 SSH_KNOWN_HOSTS_FILE 和 SSH_HOST_KEY_ALIAS 使用，默认是 .ssh_known_hosts 和 u30air-device。新机先在可信本地终端核对 SSH 主机公钥指纹，用 `u30ctl -pin SHA256:已核对的指纹 check` 记录。主机密钥冲突或认证失败立即停止，只有 TCP 无法连接时才回退至 USB 地址。更换设备请使用独立的指纹文件。
+已有指纹按 SSH_KNOWN_HOSTS_FILE 和 SSH_HOST_KEY_ALIAS 使用，默认是 .ssh_known_hosts 和 u30air-device。新机先在可信本地终端核对 SSH 主机公钥指纹，用 `u30ctl -pin SHA256:已核对的指纹 check` 记录。主机密钥冲突或认证失败立即停止，只有 TCP 无法连接时才回退至 USB 网卡地址。这不包括 ADB 端口转发。更换设备请使用独立的指纹文件。
 
 ## 日常管理和恢复
 
@@ -38,11 +38,16 @@ test -f .env || cp .env.example .env
 | `u30ctl -restore 路径/previous.tar.gz rollback-check` | 只在电脑检查配套摘要、文件清单、程序架构和服务兼容性。给出目标面板 SHA256，无需连接设备 |
 | `u30ctl -restore 路径/previous.tar.gz rollback` | 先检查原件，再备份设备当前版本并执行回退。验收失败时尝试恢复到操作前的版本 |
 | `u30ctl deploy` | 已装定制底座的升级。替换 Go 面板、CLI、订阅定时任务和需要更新的 IMS 文件。保留现有用户数据及本机私有配置 |
+| `u30ctl -keep-ims deploy` | 在部署锁内确认 IMS 与现行程序一致，拒绝需要重启通信端的更新。仍会短暂停止面板 |
 | `u30ctl deploy-status 任务号` | 使用安装前输出的八位任务号，只读查询本次升级、首装或回退进度及结果。设备重启后记录清除 |
-| `u30ctl verify` | 通过 SSH 隧道登录 8080，核对资源、只读接口和常用状态查询，最后注销测试会话 |
+| `u30ctl verify` | 核对磁盘文件、脚本执行位、运行进程和 SHA256，再经 SSH 登录 8080 验证资源与接口并注销。IMS 未启动时只核验其磁盘文件 |
 | `u30ctl offline-check` | 先按[离线准备说明](README.md#新机离线文件)准备 VPN 包。在电脑上校验该包、ARM64 文件和服务清单，并试组装完整包 |
 | `u30ctl provision` | 已启动到兼容 Ubuntu 的新机，安装定制运行时及离线 VPN，现有电源配置保持不变。缺少引擎时需预备本项目固定离线包 |
 | `u30ctl -restore 备份路径 provision` | 只按白名单恢复网络配置。兼容旧的 tar.gz 和带索引的快照。不会迁移 SSH 身份、Tailscale 身份、消息或会话 |
+
+正在使用通信功能时建议在备份和预验后使用 `-keep-ims`。该参数也可加在 `rollback` 前。已知两个版本之间仅修改 IMS 联网启动依赖时，更新和回退只重新加载服务定义。保护模式记录 IMS 的进程与启动实例，拒绝需要重启 IMS 或在通信期间长时间独占读卡通道的旧版回退。遇到保护提示请保留现场，核对已装版本和通信状态。此参数无法避免外部网络引发的注册变化。自启沿用用户已有选择，新版本使用带超时的 `u30air-uplink-ready.service`。
+
+普通升级不替换常驻流量脚本。维护底座时应先检查流量账本和断网策略，验证采样和文件发布成功才允许执行配额动作。原有 Python 安装、卸载和恢复流程遇到 Go 面板会中止。
 
 完整首装会分别报告当前已运行和需要重启后核验的服务。工具核对启动配置与实际运行状态，只有在通道空闲时才尝试启动缺失的副卡 AT 服务。SIM 准备和无线预热留给下次开机。为避免影响供电与联网，工具保留现有电源和 VPN 进程。已有订阅的设备如未启动订阅定时器，也会提示重启后再核验。首装工具不会替你重启设备。
 

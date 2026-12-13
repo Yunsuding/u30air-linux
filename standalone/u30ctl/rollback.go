@@ -103,6 +103,9 @@ func rollbackRelease(root, name string) (release, error) {
 				return nil, fmt.Errorf("部署原件中的 Go 程序不匹配 %s", p)
 			}
 		default:
+			if p == imsUnit && digest(allowed[p]) == readyUplinkUnit && digest(b) == oldUplinkUnit {
+				continue
+			}
 			if !bytes.Equal(allowed[p], b) {
 				return nil, fmt.Errorf("不兼容的命令或服务原件 %s", p)
 			}
@@ -139,21 +142,8 @@ func (d *device) snapshot(root string) error {
 }
 
 func (d *device) verifyRestored(ctx context.Context, root string, files release) error {
-	var script strings.Builder
-	for p, b := range files {
-		fmt.Fprintf(&script, "test \"$(sha256sum %s | cut -d ' ' -f1)\" = %s\n", shellQuote(p), digest(b))
-	}
-	script.WriteString("pid=$(systemctl show -p MainPID --value u30air-webui.service)\n")
-	fmt.Fprintf(&script, "test \"$(sha256sum /proc/$pid/exe | cut -d ' ' -f1)\" = %s\n", digest(files[panelBin]))
-	if b := files[imsBin]; b != nil {
-		fmt.Fprintf(&script, `if systemctl is-active --quiet mu300-vowifi.service; then
- pid=$(systemctl show -p MainPID --value mu300-vowifi.service)
- test "$(sha256sum /proc/$pid/exe | cut -d ' ' -f1)" = %s
-fi
-`, digest(b))
-	}
-	if _, err := d.output(script.String()); err != nil {
-		return fmt.Errorf("运行版本与回退包不一致 %w", err)
+	if err := d.verifyRuntime(files); err != nil {
+		return err
 	}
 	return d.checkWeb(ctx, root, "8080", true, files[panelBin])
 }

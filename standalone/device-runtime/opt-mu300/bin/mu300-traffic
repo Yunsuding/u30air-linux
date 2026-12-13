@@ -164,7 +164,8 @@ tzoff() {
 clock() {
     NOW=${MU300_TRAFFIC_NOW:-} OFF=${MU300_TRAFFIC_TZOFF:-}
     [ -n "$NOW" ] && [ -n "$OFF" ] && return 0
-    set -- $(date '+%s %z')
+    _stamp=$(date '+%s %z') || return 1
+    set -- $_stamp
     [ -n "$NOW" ] || NOW=${1:-0}
     [ -n "$OFF" ] && return 0
     case ${2:-} in
@@ -584,9 +585,18 @@ END {
 ledger_run() {
     _op=$1 _fmt=$2; shift 2
     counters
-    uptime_v; clock
-    clock_ok && _t=1 || _t=0
+    uptime_v; clock || return 1
     data_up && _du=1 || _du=0
+    if [ "$_op" = sample ]; then
+        [ -n "$BOOT" ] && [ -n "$UP" ] && [ -n "$NOW" ] && [ -n "${OFF#-}" ] || return 1
+        case $UP$NOW${OFF#-} in *[!0-9]*) return 1 ;; esac
+        # An absent bearer can be normal while a cap holds it down. A failed
+        # read on a present bearer must not consume a quota transition.
+        if [ "$_du" = 1 ] || [ -d "$R/sys/class/net/$DEV" ]; then
+            [ -n "$IDX" ] && [ -n "$RX" ] && [ -n "$TX" ] || return 1
+        fi
+    fi
+    clock_ok && _t=1 || _t=0
     _src=$LIVE; [ -s "$_src" ] || _src=$DISK; [ -s "$_src" ] || _src=/dev/null
     MU300_TRAFFIC_PLAN=$PLAN awk -v op="$_op" -v fmt="$_fmt" -v now="$NOW" -v off="$OFF" -v up="${UP:-0}" -v trusted="$_t" \
         -v cboot="$BOOT" -v cidx="$IDX" -v cdev="$DEV" -v crx="$RX" -v ctx="$TX" -v dev="$DEV" -v avail="$AVAIL" \
@@ -609,7 +619,7 @@ lock() {
         i=$((i + 1)); [ "$i" -le 50 ] || die "the ledger is locked ($LOCK)"
         sleep 1
     done
-    echo $$ > "$LOCK/pid"
+    echo $$ > "$LOCK/pid" || { unlock; die "cannot record ledger lock owner"; }
 }
 unlock() { rm -rf "$LOCK"; }
 
@@ -620,7 +630,11 @@ update() {
 # save: the live ledger onto the disk (a new file renamed over the old one)
 save() {
     [ -s "$LIVE" ] || return 0
-    mkdir -p "$STORE" && cp "$LIVE" "$DISK.new" && mv "$DISK.new" "$DISK"
+    [ ! -d "$DISK" ] && [ ! -d "$DISK.new" ] && mkdir -p "$STORE" || return 1
+    if ! cp "$LIVE" "$DISK.new" || ! mv "$DISK.new" "$DISK"; then
+        rm -f "$DISK.new"
+        return 1
+    fi
 }
 # change OP ...: a change made here, kept at once (live and on the disk)
 change() {
@@ -692,14 +706,12 @@ data_on() {
     if openwrt; then ifup "$(wan)"; else systemctl start mu300-mobile-data.service; fi
 }
 
-# one round: read, write the live ledger and the summary, act on what the summary says
-round() {
-    lock
-    SUMFILE=$SUMMARY.new update sample ledger && mv "$SUMMARY.new" "$SUMMARY"
-    unlock
+# Read only the candidate made in this lock directory. The published summary
+# may still describe a cut or restore from a previous interval.
+read_sample() {
     # the summary's lines, read by the shell (one sed per value used to be most of a round's processes)
     s_counted= s_alert= s_warn= s_used= s_cap= s_cut= s_cut_by= s_restore= s_daily_alert= s_daily_used= s_daily=
-    s_yearly_alert= s_yearly_used= s_yearly=
+    s_yearly_alert= s_yearly_used= s_yearly= s_yearly_cut=
     { while IFS= read -r _l; do
         case $_l in
             counted=*) s_counted=${_l#*=} ;; alert=*) s_alert=${_l#*=} ;; warn=*) s_warn=${_l#*=} ;;
@@ -707,10 +719,46 @@ round() {
             restore=*) s_restore=${_l#*=} ;; daily_alert=*) s_daily_alert=${_l#*=} ;;
             daily_used=*) s_daily_used=${_l#*=} ;; daily=*) s_daily=${_l#*=} ;;
             yearly_alert=*) s_yearly_alert=${_l#*=} ;; yearly_used=*) s_yearly_used=${_l#*=} ;;
-            yearly=*) s_yearly=${_l#*=} ;;
+            yearly=*) s_yearly=${_l#*=} ;; yearly_cut=*) s_yearly_cut=${_l#*=} ;;
         esac
-    done < "$SUMMARY"; } 2>/dev/null
-    case $s_counted in ''|*[!0-9]*) s_counted=0 ;; esac
+    done < "$LOCK/summary.new"; } 2>/dev/null || return 1
+    # yearly_cut is the final field. Reject short writes and conflicting actions.
+    case $s_yearly_cut in 0|1) ;; *) return 1 ;; esac
+    case $s_cut:$s_restore:$s_cut_by in 0:0:|0:1:|1:0:cap|1:0:daily|1:0:yearly) ;; *) return 1 ;; esac
+    case $s_counted in ''|*[!0-9]*) return 1 ;; esac
+}
+
+# The ledger records one-shot actions. Keep the previous files on the same
+# tmpfs until publication succeeds so a failed round can be sampled again.
+restore_sample_file() {
+    if [ -f "$LOCK/$1" ]; then mv "$LOCK/$1" "$RUN/$1"; else rm -f "$RUN/$1"; fi ||
+        die "could not restore $RUN/$1 after publication failure"
+}
+publish_sample() {
+    SUMFILE=$LOCK/summary.new ledger_run sample ledger > "$LOCK/ledger.new" || return 1
+    IFS= read -r _header < "$LOCK/ledger.new" && [ "$_header" = 'mu300-traffic 1' ] && read_sample || return 1
+    [ ! -d "$SUMMARY" ] && [ ! -d "$LIVE" ] || return 1
+    if [ -f "$SUMMARY" ]; then ln "$SUMMARY" "$LOCK/summary" || return 1; fi
+    if [ "$1" = save ] && [ -f "$LIVE" ]; then ln "$LIVE" "$LOCK/ledger" || return 1; fi
+    mv "$LOCK/summary.new" "$SUMMARY" || return 1
+    if ! mv "$LOCK/ledger.new" "$LIVE"; then
+        restore_sample_file summary
+        return 1
+    fi
+    if [ "$1" = save ] && ! save; then
+        restore_sample_file ledger
+        restore_sample_file summary
+        return 1
+    fi
+}
+round() {
+    lock
+    if ! publish_sample "${1:-}"; then
+        unlock
+        log "traffic sample or publication failed, skipping quota actions"
+        return 1
+    fi
+    unlock
     UNSAVED=$((UNSAVED + s_counted))
     case $s_alert in
         warn) log "$s_warn% of the monthly cap is used ($s_used of $s_cap bytes this cycle)" ;;
@@ -749,7 +797,17 @@ conf_changed() {
     [ "$_cf" != "$conf_seen" ] || return 1
     conf_seen=$_cf
 }
-checkpoint() { save && LAST_SAVE=$(uptime_s) && UNSAVED=0; }
+checkpoint() {
+    lock
+    if ! save; then
+        unlock
+        log "the ledger could not be saved to $STORE"
+        return 1
+    fi
+    unlock
+    LAST_SAVE=$(uptime_s)
+    UNSAVED=0
+}
 
 run() {
     conf_changed || :; load_conf
@@ -761,12 +819,10 @@ run() {
     p=$(cat "$RUN/pid" 2>/dev/null)
     if [ -n "$p" ] && [ "$p" != $$ ] && kill -0 "$p" 2>/dev/null; then die "already running (pid $p)"; fi
     echo $$ > "$RUN/pid"
-    # the live ledger of this boot, or the one on the disk
-    [ -s "$LIVE" ] || { [ -s "$DISK" ] && cp "$DISK" "$LIVE"; }
+    # ledger_run reads the disk copy directly when no live ledger exists.
     stop= UNSAVED=0 LAST_SAVE=$(uptime_s)
     trap 'stop=1' TERM INT HUP
-    round
-    checkpoint
+    round && checkpoint
     while :; do
         if [ -z "$stop" ]; then
             sleep "$INTERVAL" & pid=$!
@@ -774,8 +830,15 @@ run() {
             kill "$pid" 2>/dev/null
         fi
         if conf_changed; then load_conf; fi   # a setting changed meanwhile applies to this round
-        round
-        if [ -n "$stop" ]; then checkpoint; rm -f "$RUN/pid"; exit 0; fi
+        rc=0
+        round || rc=1
+        if [ -n "$stop" ]; then
+            # Flush previous good readings even if the last sample failed.
+            checkpoint || rc=1
+            rm -f "$RUN/pid"
+            exit "$rc"
+        fi
+        [ "$rc" = 0 ] || continue
         uptime_v
         if [ $((UP - LAST_SAVE)) -ge "$CHECKPOINT" ] ||
            { [ "$UNSAVED" -ge "$CHECKPOINT_BYTES" ] && [ $((UP - LAST_SAVE)) -ge 300 ]; }; then
@@ -856,9 +919,7 @@ case "${1:-status}" in
         change clear ledger
         echo "cleared" ;;
     save)   # a round of the service now, and the disk copy
-        mkdir -p "$RUN" || die "cannot create $RUN"
-        [ -s "$LIVE" ] || { [ -s "$DISK" ] && cp "$DISK" "$LIVE"; }
-        UNSAVED=0; round; save || die "the ledger could not be saved to $STORE" ;;
+        UNSAVED=0; round save || die "traffic sample or save to $STORE failed" ;;
     run) run ;;
     backup) [ -s "$CONF" ] || [ -s "$DISK" ] || [ -s "$LIVE" ] || die "nothing counted and nothing set yet"
             ledger_run view backup ;;

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -25,6 +26,11 @@ const sysdir = "/etc/systemd/system/"
 const vpnTimer = sysdir + "mu300-vpn-subscriptions.service.d/u30air-merge.conf"
 const panelUnit = sysdir + "u30air-webui.service"
 const imsUnit = sysdir + "mu300-vowifi.service"
+
+// Only these two reviewed units differ solely in boot ordering. Treat any
+// other unit change, or a different binary, as requiring an IMS restart.
+const oldUplinkUnit = "c631e7994e72d193cc1e8e74ba6f38c548b4a68262402348bec990e8e97aed68"
+const readyUplinkUnit = "b6597c8718fa87c855489b9fe7753fc9c678b59f121c9325e3320203641ef838"
 
 type release map[string][]byte
 
@@ -338,6 +344,8 @@ provision_check(){
 }
 `
 
+var errIMSProtected = errors.New("本次更新需要重启 IMS 或长时间锁定读卡，已在停面板前中止")
+
 const transaction = `#!/bin/bash
 set -eu
 cd "$1"
@@ -363,7 +371,22 @@ while read -r p; do
 done < existing
 while read -r p; do test ! -e "/$p" && test ! -L "/$p" || exit 3; done < missing
 test ! -e /run/mu300/sim-switching
+# A resumed registration is not evidence that the daemon stayed up.
+ims_identity(){
+ systemctl show -p MainPID -p InvocationID mu300-vowifi.service
+}
+same_ims(){
+ if test "${keep_ims:-0}" = 1; then
+  current=$(ims_identity) || return 1
+  test "$current" = "$initial_ims"
+ fi
+}
+if test "${keep_ims:-0}" = 1; then
+ initial_ims=$(ims_identity)
+ test -n "$initial_ims"
+fi
 before=$("$tool" install-check guard)
+same_ims
 was=0; systemctl is-active --quiet u30air-webui.service && was=1
 enabled=0; systemctl is-enabled --quiet u30air-webui.service && enabled=1
 if test "$2" = full; then
@@ -372,8 +395,35 @@ fi
 ims=0
 imsTouched=0
 for p in opt/mu300/bin/mu300-ims-go etc/systemd/system/mu300-vowifi.service; do
- if test -e "new/$p" && ! cmp -s "new/$p" "/$p"; then ims=1; fi
+ if test ! -e "new/$p" || cmp -s "new/$p" "/$p"; then continue; fi
+ if test "$p" = etc/systemd/system/mu300-vowifi.service && test -f "/$p" && test ! -L "/$p"; then
+  old=$(sha256sum "/$p")
+  next=$(sha256sum "new/$p")
+  case "${old%% *}:${next%% *}" in
+   ` + oldUplinkUnit + ":" + readyUplinkUnit + `|` + readyUplinkUnit + ":" + oldUplinkUnit + `) continue ;;
+  esac
+ fi
+ ims=1
 done
+# An unknown legacy panel may require holding the SIM lock for the
+# entire rollback verification window. Never do that with protected IMS.
+legacy_restore=0
+if test "$2" = restore && test "${known_lock:-0}" != 1; then legacy_restore=1; fi
+if test "${keep_ims:-0}" = 1; then
+ ims_state=$(systemctl show -p ActiveState --value mu300-vowifi.service)
+ if test "$before" = inactive; then
+  test "$ims_state" = inactive || ims=1
+ else
+  pid=$(systemctl show -p MainPID --value mu300-vowifi.service)
+  bin=/opt/mu300/bin/mu300-ims-go
+  test "$ims_state" = active && test "$pid" -gt 0 && cmp -s "/proc/$pid/exe" "$bin" || ims=1
+ fi
+fi
+if test "${keep_ims:-0}" = 1 && { test "$ims" = 1 || { test "$legacy_restore" = 1 && test "$before" != inactive; }; }; then
+ echo "IMS restart required, no files installed"
+ touch ims-restart-required
+ exit 5
+fi
 copy_atomic(){
  local src=$1 dest=$2 parent tmp
  parent=$(dirname "$dest") || return 1
@@ -407,28 +457,33 @@ rollback(){
  if test "$was" = 1; then
   systemctl start u30air-webui.service && systemctl is-active --quiet u30air-webui.service || touch rollback-error
  fi
+ if test "${keep_ims:-0}" = 1; then
+  same_ims || touch rollback-error
+  if test "$before" != inactive; then "$tool" install-check "$before" || touch rollback-error; fi
+ fi
  touch rollback-done
  echo "rollback attempted"
  exit 1
 }
 # Older panels may only know about the APDU lock. Exclude legacy writers
-# while stopping the old panel and replacing its files.
+# until the old panel has stopped. FD 9 continues to protect the update.
 # A busy card must abort before the rollback trap can stop any service.
 mkdir -p /run/mu300
 exec 8>>/run/mu300/euicc.lock
 flock -n 8 || { touch esim-busy; exit 4; }
+same_ims
 trap rollback EXIT
 systemctl stop u30air-webui.service || test "$was" = 0
 test "$before" = "$("$tool" install-check guard)"
+# FD 9 excludes new downloads throughout the transaction. IMS itself needs
+# the APDU lock to read the IMEI and authenticate, even on a later rekey.
+exec 8>&-
 mkdir -p /opt/u30air-webui
 while read -r p; do
  if ! test -L "new/$p" && ! test -L "/$p" && cmp -s "new/$p" "/$p" && test "$(stat -c %a "new/$p")" = "$(stat -c %a "/$p")"; then continue; fi
  copy_atomic "new/$p" "/$p"
 done < paths
 systemctl daemon-reload
-# FD 9 excludes new downloads throughout the transaction. IMS itself needs
-# the APDU lock to read the IMEI and authenticate, even on a later rekey.
-exec 8>&-
 if test "$ims" = 1 && test "$before" != inactive; then
  test "$before" = "$("$tool" install-check guard)"
  imsTouched=1
@@ -438,7 +493,7 @@ if test "$before" != inactive; then
  for i in $(seq 1 60); do "$tool" install-check "$before" >/dev/null && break; sleep 2; done
  "$tool" install-check "$before"
 fi
-if test "$2" = restore; then
+if test "$legacy_restore" = 1; then
  # A restored panel may predate the deployment lock. Protect verification
  # again only after the daemon has had a chance to register.
  exec 8>>/run/mu300/euicc.lock
@@ -455,6 +510,7 @@ if test "$2" = full; then
 fi
 read -r up _ < /proc/uptime
 deadline=$(( ${up%%.*} + 210 ))
+same_ims
 touch ready
 write_state "ready $deadline"
 accepted=0
@@ -480,11 +536,20 @@ if test "$2" = full; then
  provision_check > running
  systemctl disable --now cockpit.socket mu300-telnetd.service mu300-update-notice.timer 2>/dev/null || true
 fi
+same_ims
 trap - EXIT
 echo "panel ready"
 `
 
-func (d *device) deploy(root string, files release, full, restoring bool) error {
+func (d *device) deploy(root string, files release, full, restoring, keepIMS bool) error {
+	runtimeFiles := files
+	if full {
+		var err error
+		runtimeFiles, err = loadRelease(root, false, false, false, "")
+		if err != nil {
+			return err
+		}
+	}
 	var reuseIMS string
 	if !full && !restoring {
 		// Reuse both installed IMS files only when both match the release.
@@ -496,6 +561,7 @@ func (d *device) deploy(root string, files release, full, restoring bool) error 
 		if sums == expected {
 			if _, err := d.output("test -x " + imsBin + " && test ! -L " + imsBin + " && test ! -L " + imsUnit); err == nil {
 				reuseIMS = digest(files[imsBin]) + digest(files[imsUnit])
+				files = maps.Clone(files)
 				delete(files, imsBin)
 				delete(files, imsUnit)
 			}
@@ -548,7 +614,22 @@ func (d *device) deploy(root string, files release, full, restoring bool) error 
 	// systemd and the rollback deadline survive an interrupted SSH session.
 	id := strings.TrimPrefix(filepath.Base(dir), "u30ctl.")
 	// Keep shell expressions out of systemd-run's environment expansion.
-	if e = d.upload(dir+"/launch.sh", []byte(launchTransaction(dir, id, mode, reuseIMS))); e != nil {
+	launch := launchTransaction(dir, id, mode, reuseIMS)
+	if restoring {
+		// This release and the previous audited Go panel use the installer
+		// lock for writes, so no long-lived APDU lock is needed on rollback.
+		current, err := loadRelease(root, false, false, false, "")
+		if err != nil {
+			return err
+		}
+		if bytes.Equal(current[panelBin], files[panelBin]) || digest(files[panelBin]) == "acd777e028220270362122544c09ddaf9346433399392d31123dfb54261a38aa" {
+			launch = "export known_lock=1\n" + launch
+		}
+	}
+	if keepIMS {
+		launch = "export keep_ims=1\n" + launch
+	}
+	if e = d.upload(dir+"/launch.sh", []byte(launch)); e != nil {
 		return e
 	}
 	if _, e = d.output("mkdir -m 700 /run/u30ctl-" + id); e != nil {
@@ -569,6 +650,9 @@ func (d *device) deploy(root string, files release, full, restoring bool) error 
 			return err
 		}
 		state, report, _ := strings.Cut(result, "\n")
+		if state == "ims-protected" {
+			return errIMSProtected
+		}
 		if state == "blocked" {
 			return errors.New("部署、恢复或 eSIM 操作正在进行，本次未停止面板")
 		}
@@ -601,6 +685,9 @@ func (d *device) deploy(root string, files release, full, restoring bool) error 
 			checkErr = verifyBefore(pollStart, deadline, report, func(ctx context.Context) error {
 				if restoring {
 					return d.verifyRestored(ctx, root, files)
+				}
+				if err := d.verifyRuntime(runtimeFiles); err != nil {
+					return err
 				}
 				return d.checkWeb(ctx, root, "8080", true, nil)
 			})

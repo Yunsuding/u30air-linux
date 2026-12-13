@@ -1,7 +1,7 @@
 [Unit]
 Description=U30 Air VoWiFi (ims-go SWu, IMS, SMS and voice)
-After=network-online.target u30air-wait-uplink.service mu300-atd4.service
-Wants=network-online.target
+After=network-online.target u30air-uplink-ready.service mu300-atd4.service
+Wants=network-online.target u30air-uplink-ready.service
 
 [Service]
 Type=simple

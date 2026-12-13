@@ -13,8 +13,8 @@ import (
 // Only the short state and provision checks survive cleanup of /tmp. A
 // per-job file avoids confusing a later deploy with a disconnected one.
 const stateWriter = `
-state=${deploy_state:-job-state}
 write_state(){
+ local state=${deploy_state:-job-state}
  {
   echo "$1"
   if test "$1" = success && test -f deferred; then cat running deferred; fi
@@ -30,6 +30,8 @@ export deploy_state=/run/u30ctl-` + id + `/state
 write_state installing
 if /bin/bash ./apply.sh ` + dir + " " + mode + " " + reuseIMS + `; then
  write_state success
+elif test -f ims-restart-required; then
+ write_state ims-protected
 elif test -f esim-busy; then
  write_state blocked
 elif test -f rollback-error; then
@@ -118,6 +120,8 @@ func (d *device) deployStatus(id string) error {
 		fmt.Println("设备正在回滚")
 	case "success":
 		fmt.Println("部署成功", report)
+	case "ims-protected":
+		return errIMSProtected
 	case "blocked":
 		return errors.New("设备忙，本次未停止面板")
 	case "rolled-back":

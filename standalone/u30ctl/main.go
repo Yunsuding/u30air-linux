@@ -13,6 +13,7 @@ var projectRoot string
 
 func run() error {
 	root := flag.String("root", ".", "仓库根目录")
+	keepIMS := flag.Bool("keep-ims", false, "若升级或回退需要重启 IMS 则在停止面板前中止")
 	pin := flag.String("pin", "", "首次连接时已核对的 SSH SHA256 指纹")
 	personal := flag.String("restore", "", "网络配置备份或部署原件，取决于子命令")
 	flag.Parse()
@@ -22,6 +23,9 @@ func run() error {
 		return err
 	}
 	command := flag.Arg(0)
+	if *keepIMS && command != "deploy" && command != "rollback" {
+		return errors.New("-keep-ims 仅适用于 deploy 或 rollback")
+	}
 	if command == "nv" {
 		return nvCommand(flag.Args()[1:])
 	}
@@ -93,12 +97,19 @@ func run() error {
 		return d.snapshot(projectRoot)
 	}
 	if command == "rollback" {
-		return d.deploy(projectRoot, originals, false, true)
+		return d.deploy(projectRoot, originals, false, true, *keepIMS)
 	}
 	if command == "backup" {
 		return d.networkBackup(projectRoot)
 	}
 	if command == "verify" {
+		files, err := loadRelease(projectRoot, false, false, false, "")
+		if err != nil {
+			return err
+		}
+		if err := d.verifyRuntime(files); err != nil {
+			return err
+		}
 		return d.verifyWeb(projectRoot, "8080", true)
 	}
 	full := command == "provision"
@@ -113,7 +124,7 @@ func run() error {
 	if command == "shadow" {
 		return d.shadow(projectRoot, files)
 	}
-	return d.deploy(projectRoot, files, full, false)
+	return d.deploy(projectRoot, files, full, false, *keepIMS)
 }
 func main() {
 	if err := run(); err != nil {

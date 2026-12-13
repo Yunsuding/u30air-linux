@@ -9,6 +9,14 @@ if [[ "${EUID}" -ne 0 ]]; then
   exit 1
 fi
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+GUARD="$SCRIPT_DIR/standalone/legacy-panel.sh"
+if [[ ! -f "$GUARD" && "${SCRIPT_DIR##*/}" == open-source ]]; then
+  GUARD="$SCRIPT_DIR/../standalone/legacy-panel.sh"
+fi
+source "$GUARD"
+legacy_panel_lock
+
 echo "[1/3] Stopping and disabling u30air-webui.service ..."
 systemctl stop u30air-webui.service 2>/dev/null || true
 systemctl disable u30air-webui.service 2>/dev/null || true
@@ -32,4 +40,4 @@ rm -rf -- modules web bin service __pycache__
 rm -f -- server.py .sessions.json
 echo "Settings, blocklist and notification destinations are retained. Review them before reinstalling."
 
-echo "[✓] Uninstall complete. To re-enable Cockpit (9090): sudo systemctl enable --now cockpit.socket"
+echo "[✓] Legacy WebUI uninstall complete."

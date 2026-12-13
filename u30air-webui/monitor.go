@@ -24,12 +24,6 @@ func firstNonempty(args ...any) string {
 	}
 	return ""
 }
-func dataNIC(slot int) string {
-	if slot == 2 {
-		return "sipa_eth8"
-	}
-	return "sipa_eth0"
-}
 
 type snapshot struct {
 	mu    sync.Mutex
@@ -69,7 +63,7 @@ func (rate *trafficRate) sample() M {
 	rate.Lock()
 	defer rate.Unlock()
 	slot := activeSlot()
-	dev := dataNIC(slot)
+	dev := simInterface(slot)
 	all := map[string][]string{}
 	for _, line := range strings.Split(readText("/proc/net/dev"), "\n") {
 		if k, v, ok := strings.Cut(line, ":"); ok {
@@ -121,7 +115,7 @@ func publicAddress(slot int) string {
 		go func() {
 			ip := ""
 			for _, url := range []string{"https://api.ipify.org", "https://myip.ipip.net"} {
-				out, err := runCmd(4*time.Second, "curl", "-fsS", "--max-time", "3", "--max-filesize", "4096", "-4", "--interface", dataNIC(slot), url)
+				out, err := runCmd(4*time.Second, "curl", "-fsS", "--max-time", "3", "--max-filesize", "4096", "-4", "--interface", simInterface(slot), url)
 				if err != nil {
 					continue
 				}
@@ -147,7 +141,7 @@ func publicAddress(slot int) string {
 }
 func cellIP() M {
 	slot := activeSlot()
-	dev := dataNIC(slot)
+	dev := simInterface(slot)
 	info := M{"sim_slot": slot, "iface": dev, "ipv4": "", "ipv6": "", "public_ipv4": publicAddress(slot)}
 	names := []string{"sipa_eth0", "sipa_eth8", "sipa_eth1", "br-lan"}
 	if slot == 2 {
@@ -205,7 +199,7 @@ func speedText(v int) string {
 	return str(v) + " kbps"
 }
 func carrierData(slot int) M {
-	data := M{"sim_slot": slot, "iface": dataNIC(slot)}
+	data := M{"sim_slot": slot, "iface": simInterface(slot)}
 	for _, tag := range []string{"+C5GQOSRDP", "+CGEQOSRDP"} {
 		a := atFields(monitorAT(slot, "AT"+tag+"=1"), tag)
 		if len(a) >= 8 {
@@ -278,7 +272,7 @@ func panelOverview(slot int) M {
 	home.mu.Lock()
 	age := time.Since(home.at)
 	base := home.value
-	valid := slot > 0 && home.slot == slot && age < 30*time.Second
+	valid := slot >= 1 && slot <= 2 && home.slot == slot && age < 30*time.Second
 	home.mu.Unlock()
 	if !valid || base == nil || filePresent("/run/mu300/sim-switching") {
 		return nil
@@ -299,7 +293,8 @@ func panelOverview(slot int) M {
 	}
 	raw := simLiveTraffic(false)
 	tr := obj(raw["traffic"])
-	if !truth(raw["ok"]) || len(obj(tr["today"])) == 0 || len(obj(tr["cycle"])) == 0 || len(obj(tr["cap"])) == 0 {
+	if !truth(raw["ok"]) || tr["device"] != simInterface(slot) ||
+		len(obj(tr["today"])) == 0 || len(obj(tr["cycle"])) == 0 || len(obj(tr["cap"])) == 0 {
 		return nil
 	}
 	if activeSlot() != slot || filePresent("/run/mu300/sim-switching") {

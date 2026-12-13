@@ -77,7 +77,7 @@ func runTransaction(t *testing.T, dir, scenario, pre string) ([]byte, error) {
 		t.Fatal(err)
 	}
 	script := strings.NewReplacer(
-		"/proc/uptime", "uptime",
+		"/proc/uptime", "uptime", "/proc/$pid/exe", "$PWD/proc/$pid/exe",
 		"bin=/opt/mu300/bin/", "bin=$PWD/live/opt/mu300/bin/", "unit=/etc/systemd/system/", "unit=$PWD/live/",
 		"/run/u30air-deploy.lock", "$PWD/deploy.lock", "/run/mu300", "$PWD/run",
 		"/opt/u30air-webui", "$PWD/live/opt/u30air-webui", "\"/$p\"", "\"$PWD/live/$p\"",

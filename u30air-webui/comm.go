@@ -74,9 +74,7 @@ func commAPI(method string, q M) M {
 			return commSMS(q, slot, false)
 		case "sms.delete":
 			res := commDelete(q, slot)
-			voCellCache.Lock()
-			voCellCache.at = time.Time{}
-			voCellCache.Unlock()
+			voCellInvalidate(slot)
 			return res
 		case "ussd.send", "ussd.cancel":
 			p := maps.Clone(q)

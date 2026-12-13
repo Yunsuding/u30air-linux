@@ -553,7 +553,7 @@ func commTrackSMS(slot int, card string, rows []M, category string) {
 
 func (w *commWatcher) pollSMS(slot int, send bool) {
 	card := commSMSCard(slot)
-	r := commList(slot)
+	r := voCellWatchList(slot)
 	if !truth(r["ok"]) || commSMSCard(slot) != card {
 		return
 	}

@@ -114,40 +114,6 @@ func voRead() ([]M, error) {
 	return commListOf(doc["items"]), nil
 }
 
-var voCellCache = struct {
-	sync.Mutex
-	at    time.Time
-	slot  int
-	id    string
-	items []M
-}{}
-
-func voCellular(force bool) ([]M, bool) {
-	slot := simActive()
-	if slot == 0 || commBusy(slot) {
-		return nil, false
-	}
-	iccid := str(obj(simSlotCache()[strconv.Itoa(slot-1)])["iccid"])
-	voCellCache.Lock()
-	defer voCellCache.Unlock()
-	if !force && voCellCache.id == iccid && voCellCache.slot == slot && time.Since(voCellCache.at) < 20*time.Second {
-		return voCellCache.items, true
-	}
-	reply := commList(slot)
-	if !truth(reply["ok"]) || slot != simActive() {
-		return nil, false
-	}
-	rows := commListOf(reply["messages"])
-	for _, r := range rows {
-		r["channel"], r["slot"] = "cellular", slot
-		if str(r["iccid_masked"]) == "" && iccid != "" {
-			r["iccid_masked"] = simMaskICCID(iccid)
-		}
-	}
-	voCellCache.at, voCellCache.slot, voCellCache.id, voCellCache.items = time.Now(), slot, iccid, rows
-	return rows, true
-}
-
 func voNormalize(r M, labels, phones map[string]string) M {
 	channel, peer, kind, direction := "vowifi", cmp.Or(str(r["peer"]), str(r["sender"]), str(r["number"]), "未知号码"), "sms", "inbound"
 	slot := 2

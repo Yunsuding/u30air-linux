@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 )
@@ -27,6 +28,7 @@ func TestOverviewPanelPoll(t *testing.T) {
 	simTestWrite(t, "/proc/meminfo", "MemTotal:    2048000 kB\nMemAvailable:  12345 kB\n")
 	var full, traffic int
 	fail := false
+	device := "sipa_eth0"
 	commandMock = func(_ time.Duration, body []byte, bin string, args ...string) (string, error) {
 		if bin != "/usr/local/bin/mu300-api" || len(args) != 1 {
 			t.Fatalf("unexpected %s %v", bin, args)
@@ -43,7 +45,7 @@ func TestOverviewPanelPoll(t *testing.T) {
 			if fail {
 				return "", errors.New("unavailable")
 			}
-			return `{"ok":1,"traffic":{"today":{"rx":123},"cycle":{"used":456},"cap":{"bytes":789},"history":[1]}}`, nil
+			return fmt.Sprintf(`{"ok":1,"traffic":{"device":%q,"today":{"rx":123},"cycle":{"used":456},"cap":{"bytes":789},"history":[1]}}`, device), nil
 		case "traffic.set":
 			return `{"ok":1}`, nil
 		}
@@ -96,6 +98,7 @@ func TestOverviewPanelPoll(t *testing.T) {
 	}
 	age(6)
 	simTestWrite(t, "/run/mu300/sim-slot", "1")
+	device = "sipa_eth8"
 	overview(panel)
 	if full != 5 {
 		t.Fatal("reused facts across SIM slots")
@@ -123,10 +126,26 @@ func TestOverviewPanelPoll(t *testing.T) {
 		t.Fatal("invalid memory sample must fall back")
 	}
 	simTestWrite(t, "/proc/meminfo", "MemTotal: 4096 kB\nMemAvailable: 1234 kB\n")
+	for _, nic := range []string{"sipa_eth0", "", "sipa_eth8"} {
+		device = nic
+		simClearTraffic()
+		age(6)
+		before := full
+		r := overview(panel)
+		rx := num(obj(obj(r["traffic"])["today"])["rx"], 0)
+		if nic == "sipa_eth8" {
+			if full != before || rx != 123 {
+				t.Fatal("SIM 2 did not reuse its own traffic sample")
+			}
+		} else if full != before+1 || rx != 1 {
+			t.Fatalf("did not reject unconfirmed SIM 2 traffic on %q", nic)
+		}
+	}
 	simTestWrite(t, "/run/mu300/sim-switching", "1")
 	age(6)
+	before := full
 	overview(panel)
-	if full != 9 {
+	if full != before+1 {
 		t.Fatal("SIM transition must bypass panel shortcut")
 	}
 }

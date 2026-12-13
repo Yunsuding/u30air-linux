@@ -20,14 +20,14 @@ func commSandbox(t *testing.T) {
 	oldVersion := simVoiceVersion
 	testRoot, commandMock = t.TempDir(), nil
 	commOperations.items = map[string]*commOperation{}
-	voCellCache.at = time.Time{}
+	voCellInvalidate(0)
 	voCatalog.at = time.Time{}
 	voDial = func(time.Duration) (net.Conn, error) { return nil, net.ErrClosed }
 	t.Cleanup(func() {
+		voCellInvalidate(0)
 		testRoot, commandMock, commHTTP, voDial = oldRoot, oldMock, oldHTTP, oldDial
 		commOperations.items = oldOps
 		simVoiceVersion = oldVersion
-		voCellCache.at = time.Time{}
 		voCatalog.at = time.Time{}
 	})
 }
