@@ -119,8 +119,8 @@ func TestStandbyRegistrationNeedsCompleteSolicitedReply(t *testing.T) {
 		data       string
 		registered bool
 	}{
-		{"+CEREG: 2,5,\"cafe\",\"abcd\"\nOK", true}, {"+CEREG: 0,6\nOK", true},
-		{"+CEREG: 0,7\nOK", true}, {"+CEREG: 1,3\nOK", false}, {"+CEREG: 1\nOK", false},
+		{"+CEREG: 2,5,\"cafe\",\"abcd\"\nOK", true}, {"+CEREG: 0,6\nOK", false},
+		{"+CEREG: 0,7\nOK", false}, {"+CEREG: 1,3\nOK", false}, {"+CEREG: 1\nOK", false},
 		{"+CEREG: 1,5\nERROR", false}, {"+CEREG: 1,5", false}, {"+CEREG: 1,50\nOK", false},
 		{"+CEREG: 1,5\n+CEREG: 1,3\nOK", false}, {"+CEREG: 1,5\nERROR\nOK", false},
 	} {
@@ -230,6 +230,116 @@ func TestStandbyPollExpiresAndDoesNotBlockUI(t *testing.T) {
 	standbyReading.sample.at = time.Now().Add(-time.Minute)
 	standbyReading.Unlock()
 	if r := simStandbyStatus(); truth(r["registered"]) || r["radio"] != "unknown" {
+		t.Fatal(r)
+	}
+}
+
+func TestStandbyLimitedService(t *testing.T) {
+	for _, tc := range []struct {
+		lte, nr, cs string
+		want        string
+		registered  bool
+	}{
+		{"8", "4", "8", "仅限紧急服务", false},
+		{"8", "4", "0", "仅限紧急服务", false},
+		{"0", "4", "0", "未驻网", false},
+		{"0", "4", "8", "仅限紧急服务", false},
+		{"4", "4", "4", "注册状态未知", false},
+		{"3", "4", "8", "注册被拒绝", false},
+		{"8", "4", "3", "注册被拒绝", false},
+		{"8", "4", "5", "已驻网（漫游）", true},
+		{"1", "4", "8", "已驻网（本地）", true},
+		{"2", "4", "8", "正在搜网", false},
+	} {
+		r := standbyRead(func(cmd string) string {
+			switch cmd {
+			case "AT+CFUN?":
+				return "+CFUN: 1\nOK"
+			case "AT+CEREG?":
+				return "+CEREG: 2," + tc.lte + "\nOK"
+			case "AT+C5GREG?":
+				return "+C5GREG: 0," + tc.nr + "\nOK"
+			case "AT+CREG?":
+				return "+CREG: 2," + tc.cs + "\nOK"
+			}
+			return ""
+		})
+		if r.registration != tc.want || r.registered != tc.registered || r.radio != "on" {
+			t.Errorf("domains %+v: %+v", tc, r)
+		}
+	}
+}
+
+func TestStandbyCSRequiresLTEForSMSOnly(t *testing.T) {
+	for _, tc := range []struct {
+		line  string
+		label string
+	}{
+		{"+CREG: 2,6,\"1234\",\"12AB\",7", "已驻网（仅短信）"},
+		{"+CREG: 2,7,,,7", "已驻网（漫游，仅短信）"},
+		{"+CREG: 2,9,,,13", "已驻网（本地）"},
+		{"+CREG: 2,10,,,7", "已驻网（漫游）"},
+		{"+CREG: 2,6", ""},
+		{"+CREG: 2,7,,,0", ""},
+		{"+CREG: 2,7,,,70", ""},
+		{"+CREG: 2,7,,,7\n+CREG: 2,3", ""},
+		{"+CREG: 2,10,,,11", ""},
+	} {
+		got := standbyRead(func(cmd string) string {
+			switch cmd {
+			case "AT+CFUN?":
+				return "+CFUN: 1\nOK"
+			case "AT+CREG?":
+				return tc.line + "\nOK"
+			}
+			return ""
+		})
+		if got.registered != (tc.label != "") || got.registered && got.registration != tc.label {
+			t.Errorf("%q: %+v", tc.line, got)
+		}
+	}
+}
+
+func TestStandbyRejectHistory(t *testing.T) {
+	standbyFixture(t)
+	const log = "/run/mu300-at4/urc/stty_nr3.log"
+	simTestWrite(t, "/run/mu300-at/urc/stty_nr0.log", "+SPERROR: 1,11,00101\n")
+	if got := standbyRejections(); got != "" {
+		t.Fatal(got)
+	}
+	simTestWrite(t, log, "+SPERROR: 2,11,00101\n+SPERROR: 1,15,00101\r\n+SPERROR: 1, 14, 001002\n+SPERROR: 1,15,00101\n+SPERROR: 1,11,00101,private\n+SPERROR: 1,11,00101")
+	if got := standbyRejections(); got != "14、15" {
+		t.Fatal(got)
+	}
+	simTestWrite(t, standbyMode, "1")
+	simTestWrite(t, standbyState, "ready")
+	simTestWrite(t, cellBrokerDir(2)+"/cmd", "")
+	standbyReading.Lock()
+	old := standbyReading.sample
+	standbyReading.sample = standbySample{}
+	standbyReading.Unlock()
+	t.Cleanup(func() { standbyReading.Lock(); standbyReading.sample = old; standbyReading.Unlock() })
+	reg := "0"
+	commandMock = func(_ time.Duration, _ []byte, bin string, args ...string) (string, error) {
+		if bin == "/opt/mu300/bin/mu300-device" {
+			return "u30air", nil
+		}
+		switch args[len(args)-1] {
+		case "AT+CFUN?":
+			return "+CFUN: 1\nOK", nil
+		case "AT+CEREG?":
+			return "+CEREG: 2," + reg + "\nOK", nil
+		default:
+			return "ERROR", nil
+		}
+	}
+	standbyPoll()
+	if r := simStandbyStatus(); truth(r["registered"]) || r["registration"] != "未驻网（本次开机曾收到网络拒绝，原因码 14、15）" {
+		t.Fatal(r)
+	}
+	reg = "5"
+	standbyPoll()
+	if r := simStandbyStatus(); !truth(r["registered"]) || r["registration"] != "已驻网（漫游）" {
 		t.Fatal(r)
 	}
 }

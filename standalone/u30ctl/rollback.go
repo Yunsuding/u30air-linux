@@ -48,6 +48,24 @@ func updatePaths(files release) string {
 	return strings.Join(paths, "\n") + "\n"
 }
 
+// The first Ubuntu standby release predates the watchdog reboot guard.
+// Trust its dialler only as part of the audited, complete 23-file set.
+// A tar digest cannot be used here: owner and timestamp metadata vary.
+const firstStandbySet = "65bab227e83b765692a7fb54dded8570f8402bc7b796bb501578db3346ee6529"
+
+func runtimeSetDigest(files release) string {
+	lines := make([]string, 0, len(files))
+	for path := range files {
+		lines = append(lines, path)
+	}
+	sort.Strings(lines)
+	var sums strings.Builder
+	for _, path := range lines {
+		fmt.Fprintf(&sums, "%s  %s\n", digest(files[path]), path)
+	}
+	return digest([]byte(sums.String()))
+}
+
 // Only the regular Go update set is reversible here. A full installation
 // includes mutable personal data and is deliberately outside this contract.
 func rollbackRelease(root, name string) (release, error) {
@@ -120,6 +138,9 @@ func rollbackRelease(root, name string) (release, error) {
 			}
 		default:
 			if _, ok := priorStandby[p]; ok && legacy == len(priorStandby) {
+				continue
+			}
+			if p == "/opt/mu300/bin/mobile-data" && !bytes.Equal(allowed[p], b) && runtimeSetDigest(files) == firstStandbySet {
 				continue
 			}
 			if p == imsUnit && digest(allowed[p]) == readyUplinkUnit && (digest(b) == oldUplinkUnit || digest(b) == priorUplinkUnit) {

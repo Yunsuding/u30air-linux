@@ -334,3 +334,46 @@ printf 'OK\r\n'
 		}
 	}
 }
+
+func TestStandbyRejectedInboxBackoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		standbySMSFixture(t)
+		standbyReading.Lock()
+		old := standbyReading.sample
+		standbyReading.Unlock()
+		defer func() { standbyReading.Lock(); standbyReading.sample = old; standbyReading.Unlock() }()
+		set := func(s standbySample) { standbyReading.Lock(); standbyReading.sample = s; standbyReading.Unlock() }
+		rejected := func() { set(standbySample{at: time.Now(), rejectCodes: "11"}) }
+		var reads atomic.Int32
+		commandMock = func(_ time.Duration, _ []byte, _ string, args ...string) (string, error) {
+			if len(args) != 1 || args[0] != "sms.list" {
+				t.Error(args)
+			}
+			reads.Add(1)
+			return string(commJSON(standbySMSResult(euTestA))), nil
+		}
+		w := commWatcher{}
+		poll := func(event bool, want int32) {
+			w.pollStandby(event, true)
+			synctest.Wait()
+			if reads.Load() != want {
+				t.Fatalf("got %d reads, want %d", reads.Load(), want)
+			}
+		}
+		rejected()
+		poll(false, 1)
+		time.Sleep(36 * time.Second)
+		poll(false, 1)
+		poll(true, 2)
+		time.Sleep(36 * time.Second)
+		poll(false, 3) // stale rejection cannot suppress a read
+		time.Sleep(36 * time.Second)
+		rejected()
+		poll(false, 3)
+		set(standbySample{at: time.Now(), registered: true})
+		poll(false, 4)
+		time.Sleep(2 * time.Minute)
+		rejected()
+		poll(false, 5)
+	})
+}

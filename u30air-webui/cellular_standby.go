@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"io"
+	"os"
 	"regexp"
 	"strings"
 	"sync"
@@ -78,6 +80,7 @@ type standbySample struct {
 	at                  time.Time
 	radio, registration string
 	registered          bool
+	rejectCodes         string
 }
 
 var standbyReading struct {
@@ -108,13 +111,51 @@ func simStandbyStatus() M {
 			standbyReading.RUnlock()
 		}
 	}
+	if s.rejectCodes != "" {
+		s.registration += "（本次开机曾收到网络拒绝，原因码 " + s.rejectCodes + "）"
+	}
 	return M{"supported": simStandbySupported(), "enabled": enabled, "active": active, "protected": enabled || active,
 		"ims_held": active && !euExists(pathFor(standbyIMS)), "state": state, "radio": s.radio, "registration": s.registration, "registered": s.registered}
+}
+
+// The modem can report limited service, then "not registered" after
+// exhausting several networks. Type 1 is a PS reject, not a slot number.
+// Only expose recognised numeric causes. Never keep the PLMN or raw URCs.
+var standbyRejectRE = regexp.MustCompile("(?m)^\\+SPERROR:[ \\t]*1,[ \\t]*(11|14|15),[ \\t]*[0-9]{5,6}[ \\t]*\\r?$")
+
+func standbyRejections() string {
+	f, err := os.Open(pathFor("/run/mu300-at4/urc/stty_nr3.log"))
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, 65536))
+	if err != nil {
+		return ""
+	}
+	// Ignore a partial final line while the broker is appending to the log.
+	text := string(data)
+	text = text[:strings.LastIndexByte(text, '\n')+1]
+	seen := map[string]bool{}
+	for _, fields := range standbyRejectRE.FindAllStringSubmatch(text, -1) {
+		seen[fields[1]] = true
+	}
+	var result []string
+	for _, cause := range []string{"11", "14", "15"} {
+		if seen[cause] {
+			result = append(result, cause)
+		}
+	}
+	return strings.Join(result, "、")
 }
 
 // Accept solicited <n>,<stat> replies only. Do not retain location, cell ID,
 // IMSI or any raw modem output. RF on and CPIN READY alone prove no service.
 var standbyRegRE = regexp.MustCompile("(?m)^\\+(CEREG|C5GREG|CREG):[ \\t]*[0-5],[ \\t]*([0-9]+)[ \\t]*(?:,|$)")
+
+// TS 27.007 §7.2 restricts these +CREG states to E-UTRAN. Never infer
+// service from a bare status, a URC, or another registration domain.
+var standbyLTECS = regexp.MustCompile("(?m)^\\+CREG:[ \\t]*[0-5],[ \\t]*(?:6|7|9|10),[ \\t]*(?:\"[[:xdigit:]]*\"|),[ \\t]*(?:\"[[:xdigit:]]*\"|),[ \\t]*(?:7|9|13)[ \\t]*(?:,|$)")
 var standbyCFUNRE = regexp.MustCompile("(?m)^\\+CFUN:[ \\t]*([0124])[ \\t]*$")
 
 func standbyReply(raw, prefix string) bool {
@@ -134,6 +175,14 @@ func standbyRead(query func(string) string) standbySample {
 		return s
 	}
 	s.radio = "on"
+	// Preserve the most informative non-service state across domains.
+	// A limited circuit-switched network can coexist with working LTE.
+	best := 0
+	note := func(rank int, label string) {
+		if rank > best {
+			best, s.registration = rank, label
+		}
+	}
 	for _, domain := range []string{"CEREG", "C5GREG", "CREG"} {
 		out = query("AT+" + domain + "?")
 		if !standbyReply(out, "+"+domain+":") {
@@ -144,23 +193,27 @@ func standbyRead(query func(string) string) standbySample {
 			continue
 		}
 		switch m[2] {
-		case "1", "5", "6", "7":
-			if (m[2] == "6" || m[2] == "7") && domain != "CEREG" {
+		case "1", "5", "6", "7", "9", "10":
+			if m[2] != "1" && m[2] != "5" && (domain != "CREG" || !standbyLTECS.MatchString(out)) {
 				continue
 			}
 			s.registered = true
-			s.registration = map[string]string{"1": "已驻网（本地）", "5": "已驻网（漫游）", "6": "已驻网（仅短信）", "7": "已驻网（漫游，仅短信）"}[m[2]]
+			s.registration = map[string]string{
+				"1": "已驻网（本地）", "5": "已驻网（漫游）",
+				"6": "已驻网（仅短信）", "7": "已驻网（漫游，仅短信）",
+				"9": "已驻网（本地）", "10": "已驻网（漫游）",
+			}[m[2]]
 			return s
 		case "3":
-			s.registration = "注册被拒绝"
+			note(5, "注册被拒绝")
 		case "2":
-			if s.registration != "注册被拒绝" {
-				s.registration = "正在搜网"
-			}
+			note(4, "正在搜网")
+		case "8":
+			note(3, "仅限紧急服务")
 		case "0":
-			if s.registration == "未检测" {
-				s.registration = "未驻网"
-			}
+			note(2, "未驻网")
+		case "4":
+			note(1, "注册状态未知")
 		}
 	}
 	return s
@@ -181,6 +234,12 @@ func standbyPoll() {
 		}
 		return raw
 	})
+	if s.radio == "on" && !s.registered {
+		switch s.registration {
+		case "未驻网", "注册被拒绝", "仅限紧急服务":
+			s.rejectCodes = standbyRejections()
+		}
+	}
 	s.at = time.Now()
 	standbyReading.Lock()
 	standbyReading.sample = s

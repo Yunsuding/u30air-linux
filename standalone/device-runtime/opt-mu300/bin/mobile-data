@@ -1705,6 +1705,8 @@ dl_reboots_clear() {
 # dl_reboot_allowed: may step 4 reboot now? Says why not on stderr.
 dl_reboot_allowed() {
     local n rx
+    # A scheduled or active standby boot must never be triggered by a stalled downlink.
+    if standby_protected; then echo "no reboot: SIM 2 standby is scheduled or active" >&2; return 1; fi
     [ "$(dl_reboot_setting)" = 1 ] || { echo "step 4 (a reboot) is switched off" >&2; return 1; }
     rx=$(dl_count rx_packets || echo 0)
     [ "$rx" -lt "${MU300_DL_REBOOT_RX:-200}" ] ||

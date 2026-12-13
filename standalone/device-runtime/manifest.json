@@ -1745,8 +1745,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 125543,
-      "sha256": "4148fd3421d44b624ed4ba0d1623886dfe393a4dda8f62be0b2d9ab492b97ede"
+      "size": 125735,
+      "sha256": "29080afd1a8531079ade2d4723c08e7e57fcce8bb8fdd7b80224f607d551f385"
     },
     {
       "device_path": "/opt/mu300/bin/modem-log-drain",

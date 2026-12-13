@@ -659,7 +659,7 @@ func (d *device) deploy(root string, files release, full, restoring, keepIMS boo
 		if err != nil {
 			return err
 		}
-		if bytes.Equal(current[panelBin], files[panelBin]) || digest(files[panelBin]) == "e3429781316fcf3c76ef5f4bda532f86eef04d222399f4422060764e298f5a94" || digest(files[panelBin]) == "acd777e028220270362122544c09ddaf9346433399392d31123dfb54261a38aa" {
+		if bytes.Equal(current[panelBin], files[panelBin]) || runtimeSetDigest(files) == firstStandbySet || digest(files[panelBin]) == "e3429781316fcf3c76ef5f4bda532f86eef04d222399f4422060764e298f5a94" || digest(files[panelBin]) == "acd777e028220270362122544c09ddaf9346433399392d31123dfb54261a38aa" {
 			launch = "export known_lock=1\n" + launch
 		}
 	}

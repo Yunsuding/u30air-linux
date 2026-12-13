@@ -610,8 +610,19 @@ func (w *commWatcher) pollStandby(event, enabled bool) {
 		voCellInvalidate(2)
 		return
 	}
-	if !w.standbyDirty && !w.lastStandby.IsZero() && (!enabled || time.Since(w.lastStandby) < 35*time.Second) {
-		return
+	if !w.standbyDirty && !w.lastStandby.IsZero() {
+		// Back off only speculative SIM storage reads after a confirmed
+		// network rejection. Keep the baseline, CMTI and retries immediate.
+		interval := 35 * time.Second
+		standbyReading.RLock()
+		s := standbyReading.sample
+		standbyReading.RUnlock()
+		if !s.registered && s.rejectCodes != "" && time.Since(s.at) < 45*time.Second {
+			interval = 2 * time.Minute
+		}
+		if !enabled || time.Since(w.lastStandby) < interval {
+			return
+		}
 	}
 	done := make(chan bool, 1)
 	w.standbyDirty, w.lastStandby, w.standbyPoll = false, time.Now(), done

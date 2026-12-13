@@ -114,3 +114,22 @@ func TestNetworkBackupChecksum(t *testing.T) {
 		}
 	}
 }
+
+func TestRuntimeSetDigestBindsPathsAndContents(t *testing.T) {
+	a, b := []byte("first"), []byte("second")
+	files := release{"/z": b, "/a": a}
+	want := digest([]byte(digest(a) + "  /a\n" + digest(b) + "  /z\n"))
+	if got := runtimeSetDigest(files); got != want {
+		t.Fatalf("unstable release fingerprint %s", got)
+	}
+	for _, invalid := range []release{
+		{"/z": a, "/a": b},
+		{"/z": b},
+		{"/z": b, "/b": a},
+		{"/z": b, "/a": a, "/x": b},
+	} {
+		if runtimeSetDigest(invalid) == want {
+			t.Fatal("snapshot member change not detected")
+		}
+	}
+}
