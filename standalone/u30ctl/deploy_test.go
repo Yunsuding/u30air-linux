@@ -100,7 +100,7 @@ func runTransaction(t *testing.T, dir, scenario, pre string) ([]byte, error) {
 }
 
 func TestTransactionInTemporaryRoot(t *testing.T) {
-	for _, scenario := range []string{"confirm", "reject", "timeout", "late-confirm", "busy", "changed", "ims-changed", "writing", "legacy-writing"} {
+	for _, scenario := range []string{"confirm", "restore-confirm", "restore-reject", "reject", "timeout", "late-confirm", "busy", "changed", "ims-changed", "writing", "legacy-writing"} {
 		t.Run(scenario, func(t *testing.T) {
 			dir := t.TempDir()
 			pre := `
@@ -113,12 +113,23 @@ func TestTransactionInTemporaryRoot(t *testing.T) {
  fi
  fake_service(){
   echo "$*" >> calls
+  # FD 9 always protects the installer. A legacy panel may only use FD 8.
   if test -n "${real_flock:-}"; then
    if flock -n "$PWD/deploy.lock" true; then touch unsafe; fi
-   case "$1" in
-    stop|start|restart) if flock -n "$PWD/run/euicc.lock" true; then touch unsafe; fi;;
-   esac
   fi
+  case "$1:${2:-}" in
+   stop:u30air-webui.service)
+    if ! test -f stopped; then
+     if test -n "${real_flock:-}" && flock -n "$PWD/run/euicc.lock" true; then touch unsafe; fi
+     touch stopped
+    fi;;
+   restart:mu300-vowifi.service)
+    # Model a real IMS daemon taking the APDU lock on both install and rollback.
+    if ( : <&8 ) 2>/dev/null; then touch unsafe; fi
+    if test -n "${real_flock:-}" && ! flock -n "$PWD/run/euicc.lock" true; then touch unsafe; fi;;
+   start:u30air-webui.service)
+    if test -n "${real_flock:-}" && test "$scenario" = restore-confirm && flock -n "$PWD/run/euicc.lock" true; then touch unsafe; fi;;
+  esac
   return 0
  }
  mkdir -p live/opt/mu300/bin new/opt/mu300/bin
@@ -138,8 +149,8 @@ echo registered
 EOF
  chmod +x new/opt/mu300/bin/u30air-panel
  case "$scenario" in
- confirm) touch confirmed;;
- reject) touch reject;;
+ confirm|restore-confirm) touch confirmed;;
+ reject|restore-reject) touch reject;;
  late-confirm)
   touch confirmed
   # Simulate suspend or a delayed marker on the second uptime sample.
@@ -152,6 +163,7 @@ EOF
  legacy-writing) mkdir -p run; exec 7>>run/euicc.lock; flock -n 7;;
  esac
  set -- "$PWD" update
+ case "$scenario" in restore-*) set -- "$PWD" restore;; esac
  if test "$scenario" = ims-changed; then
   chmod +x live/opt/mu300/bin/mu300-ims-go
   echo current > live/mu300-vowifi.service
@@ -161,7 +173,8 @@ EOF
  fi
  `
 			out, e := runTransaction(t, dir, scenario, pre)
-			if (e == nil) != (scenario == "confirm") {
+			success := scenario == "confirm" || scenario == "restore-confirm"
+			if (e == nil) != success {
 				t.Fatalf("exit %v %s", e, out)
 			}
 			b, e := os.ReadFile(filepath.Join(dir, "live/opt/mu300/bin/mu300-ims-go"))
@@ -169,7 +182,7 @@ EOF
 				t.Fatal(e)
 			}
 			want := "old"
-			if scenario == "confirm" {
+			if success {
 				want = "new"
 			} else if scenario == "changed" {
 				want = "concurrent"
@@ -182,7 +195,7 @@ EOF
 				t.Fatal("ordinary update touched provision services")
 			}
 			if _, err := os.Stat(filepath.Join(dir, "unsafe")); !os.IsNotExist(err) {
-				t.Fatal("installer lock not held throughout transaction")
+				t.Fatal("wrong installer or APDU lock ownership")
 			}
 			if scenario == "writing" || scenario == "legacy-writing" {
 				if _, err := os.Stat(filepath.Join(dir, "esim-busy")); err != nil || strings.Contains(string(calls), "stop ") {
@@ -193,7 +206,7 @@ EOF
 				t.Fatal("changed IMS must abort before any service operations")
 			}
 			restarts := strings.Count(string(calls), "restart mu300-vowifi")
-			if restarts != map[string]int{"confirm": 1, "reject": 2, "timeout": 2, "late-confirm": 2}[scenario] {
+			if restarts != map[string]int{"confirm": 1, "restore-confirm": 1, "restore-reject": 2, "reject": 2, "timeout": 2, "late-confirm": 2}[scenario] {
 				t.Fatalf("unexpected restarts %d %s %s", restarts, calls, out)
 			}
 		})

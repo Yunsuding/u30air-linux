@@ -395,6 +395,8 @@ rollback(){
  while read -r p; do copy_atomic "previous/$p" "/$p" || touch rollback-error; done < existing
  while read -r p; do rm -f -- "/$p" || touch rollback-error; done < missing
  systemctl daemon-reload || touch rollback-error
+ # The original IMS daemon needs to read the SIM during rollback too.
+ exec 8>&-
  if test "$imsTouched" = 1; then
   if "$tool" install-check guard >/dev/null || ! systemctl is-active --quiet mu300-vowifi.service; then
    systemctl restart mu300-vowifi.service || touch rollback-error
@@ -409,8 +411,8 @@ rollback(){
  echo "rollback attempted"
  exit 1
 }
-# Older panels hold only the APDU session lock. Keep it even while verifying
-# a restored version, which may not yet know about the installer lock.
+# Older panels may only know about the APDU lock. Exclude legacy writers
+# while stopping the old panel and replacing its files.
 # A busy card must abort before the rollback trap can stop any service.
 mkdir -p /run/mu300
 exec 8>>/run/mu300/euicc.lock
@@ -424,6 +426,9 @@ while read -r p; do
  copy_atomic "new/$p" "/$p"
 done < paths
 systemctl daemon-reload
+# FD 9 excludes new downloads throughout the transaction. IMS itself needs
+# the APDU lock to read the IMEI and authenticate, even on a later rekey.
+exec 8>&-
 if test "$ims" = 1 && test "$before" != inactive; then
  test "$before" = "$("$tool" install-check guard)"
  imsTouched=1
@@ -432,6 +437,12 @@ fi
 if test "$before" != inactive; then
  for i in $(seq 1 60); do "$tool" install-check "$before" >/dev/null && break; sleep 2; done
  "$tool" install-check "$before"
+fi
+if test "$2" = restore; then
+ # A restored panel may predate the deployment lock. Protect verification
+ # again only after the daemon has had a chance to register.
+ exec 8>>/run/mu300/euicc.lock
+ flock -w 12 8
 fi
 if test "$enabled" = 0; then touch panel-enable; fi
 systemctl enable u30air-webui.service
@@ -531,6 +542,8 @@ func (d *device) deploy(root string, files release, full, restoring bool) error 
 	mode := "update"
 	if full {
 		mode = "full"
+	} else if restoring {
+		mode = "restore"
 	}
 	// systemd and the rollback deadline survive an interrupted SSH session.
 	id := strings.TrimPrefix(filepath.Base(dir), "u30ctl.")
