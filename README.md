@@ -14,7 +14,7 @@
 | Component | What it does |
 |---|---|
 | [`u30air-panel`](u30air-webui/) | Serves the embedded web interface and API, manages network and power settings, handles notifications and runs subscription updates. Browser assets load locally. |
-| [`mu300-ims-go`](optional/mu300-ims-go/) | Maintains one IMS registration for the selected SIM. SMS and calls share that session. The console uses a local socket, with no engine selector or separate plugin to install. |
+| [`mu300-ims-go`](optional/mu300-ims-go/) | Manages SMS and calls on the selected SIM, with optional independent IMS clients for multiple profiles. The console uses a local socket, with no engine selector or separate plugin to install. |
 | [`u30ctl`](standalone/u30ctl/) | Checks the device and SSH host key, backs up network settings, deploys the runtime, verifies the console and handles Android partition backup and installation checks. |
 
 The console and IMS daemon run as separate systemd services. A console update skips the IMS daemon when its executable and unit are unchanged. Updating IMS itself may require re-registration. End any call and close temporary answer windows before deploying.
@@ -83,6 +83,7 @@ The Go console and IMS service run without Python. The platform still uses syste
 ## What you can manage
 
 - **Wi-Fi Calling and SMS** — Open **eSIM / VoWiFi → 通话** (Calls) to check the SIM in use and IMS registration. Expand **来电策略与运营商配置** to set the calling SIM, carrier and incoming call policy. The SIM selector on the Numbers and Provisioning tabs only controls eSIM management. Browser audio needs trusted HTTPS or a loopback connection over SSH. Disconnecting audio leaves the call active until you hang up. Carrier support varies.
+- **Experimental multi-line standby** — Select 2–8 installed profiles on SIM 2, with SIM 1 providing data. A shared reader switches profiles for authentication. Carrier acceptance and simultaneous delivery require live testing. Other lines can optionally answer and record locally during one active browser call. See [setup and limitations](optional/mu300-ims-go/README.md#experimental-multi-line-standby).
 - **Dual SIM and eSIM** — Switch the data SIM, track quotas by ICCID, manage profiles with `lpac` and decode QR codes locally. Profile downloads require network access to the provider. SMS notifications support Bark, Telegram and webhooks.
 - **Routing and Wi-Fi** — Combine Mihomo subscriptions, assign per-client IPv4 and IPv6 policies, manage hotspots and inspect connected devices.
 - **Power and system** — Set charging thresholds and plug-in discharge policies, inspect thermal sensors and adjust CPU, LED and Wi-Fi idle settings.

@@ -8,12 +8,13 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"sync"
 	"time"
 
 	voice "github.com/damonto/ims-go/ims/voice"
 )
 
-func (m *DaemonManager) waitForAudio(ctx context.Context, id string) *voice.Call {
+func (m *DaemonManager) waitForAudio(ctx context.Context, id string) audioDialog {
 	timer := time.NewTimer(12 * time.Second)
 	defer timer.Stop()
 	tick := time.NewTicker(50 * time.Millisecond)
@@ -39,12 +40,15 @@ func (m *DaemonManager) waitForAudio(ctx context.Context, id string) *voice.Call
 }
 
 func (m *DaemonManager) answerRecording(ctx context.Context, id, caller string, p voicePlan) {
-	rec := MessageRecord{ID: fmt.Sprintf("voice-%d-%s", time.Now().UnixMilli(), randomHex(4)),
+	rec := MessageRecord{ID: fmt.Sprintf("voice-%d-%s", time.Now().UnixMilli(), randomHex(8)), LineID: m.lineID,
 		Direction: "inbound", Kind: "call", Slot: p.slot, ICCIDMasked: p.iccid, Channel: "vowifi", Unread: true,
 		Peer: caller, Time: time.Now().Format("2006-01-02 15:04:05"), DeliveryStatus: "delivered",
 		VoiceStatus: "no_audio", EndReason: "unsupported_codec"}
-	var c *voice.Call
-	if m.handleCallControl("record", "", "", id)["ok"] == 1 {
+	if p.localOnly {
+		rec.ID = "busy-" + rec.ID
+	}
+	var c audioDialog
+	if ctx.Err() == nil && m.handleCallControl("record", "", "", id)["ok"] == 1 {
 		c = m.waitForAudio(ctx, id)
 	}
 	if c == nil {
@@ -94,17 +98,20 @@ func (m *DaemonManager) answerRecording(ctx context.Context, id, caller string, 
 		} else {
 			rec.AudioID, rec.VoiceStatus = name, "recorded"
 			rec.Text = fmt.Sprintf("VoWiFi 来电录音（%.1f 秒 · %s）", rec.Duration, rec.Codec)
+			if p.localOnly {
+				rec.Text = fmt.Sprintf("忙时本机录音（%.1f 秒 · %s）", rec.Duration, rec.Codec)
+			}
 		}
 	}
 	m.persistRecording(ctx, p, rec, data)
 }
 
-func captureVoice(parent context.Context, c *voice.Call, codec *audioCodec, p voicePlan) ([]int16, string) {
+func captureVoice(parent context.Context, c audioDialog, codec *audioCodec, p voicePlan) ([]int16, string) {
 	limit := max(10, min(p.VoiceMaxDuration, 90))
 	ctx, cancel := context.WithTimeout(parent, time.Duration(limit)*time.Second)
 	defer cancel()
 	earliest := time.Now()
-	if dtmfDigits.MatchString(p.AutoDTMF) {
+	if !p.localOnly && dtmfDigits.MatchString(p.AutoDTMF) {
 		earliest = earliest.Add(time.Duration(max(1, min(15, p.DTMFDelay)))*time.Second + time.Duration(len(p.AutoDTMF))*250*time.Millisecond)
 		go func() {
 			select {
@@ -118,6 +125,9 @@ func captureVoice(parent context.Context, c *voice.Call, codec *audioCodec, p vo
 	maxSamples := codec.rate * limit
 	pcm := make([]int16, 0, maxSamples)
 	var quietBy time.Time
+	if p.localOnly && p.Silence > 0 {
+		quietBy = earliest.Add(time.Duration(min(15, p.Silence)) * time.Second)
+	}
 	for len(pcm) < maxSamples {
 		readCtx := ctx
 		var stop context.CancelFunc
@@ -130,6 +140,9 @@ func captureVoice(parent context.Context, c *voice.Call, codec *audioCodec, p vo
 		}
 		if ctx.Err() == nil && !quietBy.IsZero() && !time.Now().Before(quietBy) {
 			return pcm, "silence"
+		}
+		if parent.Err() != nil {
+			return pcm, "closed"
 		}
 		if ctx.Err() != nil {
 			return pcm, "timeout"
@@ -179,11 +192,16 @@ func wavePCM(samples []int16, rate int) []byte {
 }
 
 var recordingName = regexp.MustCompile("^[A-Za-z0-9_-]{4,80}\\.(wav|amr|awb)$")
+var recordingMu sync.Mutex
 
 func saveRecording(dir, name string, data []byte) error {
 	if !recordingName.MatchString(name) || len(data) > 8<<20 {
 		return os.ErrInvalid
 	}
+	// All lines share one tmpfs quota. Serialize the entire accounting,
+	// write and eviction sequence when multiple calls finish together.
+	recordingMu.Lock()
+	defer recordingMu.Unlock()
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}

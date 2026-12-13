@@ -150,6 +150,9 @@ func simContactIndex(live M, preferPolicy bool) (labels, phones, owners map[stri
 		if !simCIDRE.MatchString(cid) {
 			return
 		}
+		if id := voLineID(cid); id != "" {
+			owners[id] = cid
+		}
 		for _, key := range []string{simMaskICCID(cid), simSuffix(cid)} {
 			if old, found := owners[key]; found && old != cid {
 				owners[key] = ""
@@ -185,7 +188,11 @@ func simContactIndex(live M, preferPolicy bool) (labels, phones, owners map[stri
 			phones[cid] = ph
 		}
 	}
-	for key, raw := range obj(readJSON(voConf)["card_policies"]) {
+	config := readJSON(voConf)
+	for _, cid := range commStrings(config["multi_profiles"]) {
+		claim(cid)
+	}
+	for key, raw := range obj(config["card_policies"]) {
 		cid, _, _ := strings.Cut(key, "#")
 		if cid == "" {
 			continue
@@ -229,6 +236,16 @@ func simContactIndex(live M, preferPolicy bool) (labels, phones, owners map[stri
 		}
 		if phones[cid] != "" {
 			phones[alias] = phones[cid]
+		}
+	}
+	// Never write a per-line registration into the physical slot or
+	// infer its owner from a masked ICCID. A manual contact takes priority.
+	for _, line := range commListOf(live["lines"]) {
+		id := str(line["line_id"])
+		if voLinePattern.MatchString(id) && simRegistered(line) && phones[id] == "" {
+			if ph := simPhone(str(line["msisdn"])); ph != "" {
+				phones[id] = ph
+			}
 		}
 	}
 	return labels, phones, owners

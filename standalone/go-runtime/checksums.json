@@ -1,6 +1,6 @@
 {
-  "/opt/mu300/bin/u30air-panel": "4539c80c3f6d63ddc3daec84cd394d5e834566a0b321cbafde9c7e8265d1592e",
-  "/opt/mu300/bin/mu300-ims-go": "4b0c89a1c27daec194773e939120f18189d8125aeef52fca05d4f14b00ec17aa",
+  "/opt/mu300/bin/u30air-panel": "ccd1a482839692625c91a579a064d7e331e72b7f38cc74c016b9c83efb6c0aa0",
+  "/opt/mu300/bin/mu300-ims-go": "c1a6c6fc86b3e72abc7725e1935e8727e14e5dd2df6c2852fc5d12e2199dad47",
   "/etc/systemd/system/mu300-vowifi.service": "b6597c8718fa87c855489b9fe7753fc9c678b59f121c9325e3320203641ef838",
   "/etc/systemd/system/u30air-webui.service": "b69e415789791a4b624bf76ffaf854e48541e3b1364dbe601be4167bc0bb74ba",
   "/etc/systemd/system/mu300-vpn-subscriptions.service.d/u30air-merge.conf": "428c5f0059114f49df9effcc3e1ca856f08a6b81b333a67f7eb6b7e50213e6e0"

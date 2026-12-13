@@ -229,10 +229,16 @@ func newDaemonManager(opts RunOptions) (*DaemonManager, error) {
 	if err := m.applySessionIdentity(simIdentity{}); err != nil {
 		return nil, err
 	}
+	if err := m.configureLines(); err != nil {
+		return nil, err
+	}
 	return m, nil
 }
 
 func (m *DaemonManager) applySessionIdentity(sim simIdentity) error {
+	if m.lineICCID != "" && sim.iccid != m.lineICCID {
+		return errors.New("副卡与待机号码不匹配")
+	}
 	cfg, carrier, err := m.startup.resolve(sim, m.opts)
 	if err != nil {
 		return err
@@ -277,6 +283,9 @@ func (m *DaemonManager) prepareSessionConfig(ctx context.Context, reader *atFifo
 	defer card.Close()
 	if blankSIM(card.ICCID(), card.IMSI()) {
 		return errors.New("SIM 尚未启用有效号码，等待重试")
+	}
+	if m.lineICCID != "" && m.lineICCID != card.ICCID() {
+		return errors.New("副卡与待机号码不匹配")
 	}
 	reader.expectedICCID = card.ICCID()
 	return m.applySessionIdentity(cardIdentity(card))

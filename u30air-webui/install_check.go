@@ -15,6 +15,12 @@ func liveStatus(pid int, st M, guard bool, requireRegistered bool) error {
 	if pid <= 0 || num(st["pid"], 0) != pid || str(st["state"]) == "" || st["state"] == "stopped" {
 		return fmt.Errorf("IMS 状态无法确认")
 	}
+	// A multi-profile bootstrap may have to switch SIM 2. The installer
+	// holds the same exclusion lock until verification, so a live restart
+	// could neither switch nor prove which registrations were restored.
+	if guard && (len(arr(st["lines"])) > 0 || truth(st["multi_blocked"])) {
+		return fmt.Errorf("多号码待机运行中或切换结果待核对，请先停止待机并核对副卡")
+	}
 	if guard && (truth(st["voice_call_active"]) || truth(st["active_call"]) || num(st["voice_otp_until"], 0) > int(time.Now().Unix())) {
 		return fmt.Errorf("通话或自动接听窗口尚未结束")
 	}
@@ -39,6 +45,10 @@ func deploymentCheck(args []string) int {
 			return 1
 		}
 		return 0
+	}
+	if args[0] == "guard" && (voPending() || truth(voConfig()["multi_enabled"]) && num(voLive()["pid"], 0) > 0) {
+		fmt.Fprintln(os.Stderr, "请先停止多号码待机并核对副卡状态")
+		return 1
 	}
 	if filePresent("/run/mu300/sim-switching") || filePresent("/run/mu300/sim-flash-pending.json") {
 		return 1

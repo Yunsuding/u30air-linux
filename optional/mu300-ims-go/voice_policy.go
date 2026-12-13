@@ -8,6 +8,7 @@ import (
 
 type VoiceConfig struct {
 	CallMode         string `json:"call_mode"`
+	BusyCallMode     string `json:"busy_call_mode"`
 	VoiceMaxDuration int    `json:"voice_max_duration"`
 	Silence          int    `json:"voice_silence_hangup"`
 	AutoDTMF         string `json:"voice_auto_dtmf"`
@@ -22,12 +23,13 @@ type VoiceConfig struct {
 }
 
 func defaultVoiceConfig() VoiceConfig {
-	return VoiceConfig{VoiceMaxDuration: 35, Silence: 5, AutoDisarm: true, DTMFDelay: 3}
+	return VoiceConfig{BusyCallMode: "reject", VoiceMaxDuration: 35, Silence: 5, AutoDisarm: true, DTMFDelay: 3}
 }
 
 type voicePlan struct {
 	VoiceConfig
 	reject, record bool
+	localOnly      bool
 	slot           int
 	iccid          string
 	armedUntil     int64
@@ -46,15 +48,46 @@ func (m *DaemonManager) armVoice(seconds int) map[string]any {
 }
 
 func callerAllowed(list, caller string) bool {
+	return matchCaller(list, caller, false)
+}
+
+func matchCaller(list, caller string, exact bool) bool {
 	if strings.TrimSpace(list) == "" {
 		return true
 	}
 	// Match the subscriber part only, never the operator domain.
 	caller, _, _ = strings.Cut(caller, "@")
-	if _, user, ok := strings.Cut(caller, ":"); ok {
+	if scheme, user, ok := strings.Cut(caller, ":"); ok {
+		if exact {
+			switch strings.ToLower(scheme) {
+			case "tel", "sip", "sips":
+			default:
+				return false
+			}
+		}
 		caller = user
 	}
 	caller, _, _ = strings.Cut(caller, ";")
+	if exact {
+		// Busy recording may remain enabled outside an OTP window. A
+		// partial match must not authorize recording another caller.
+		normalize := func(s string) string {
+			s = strings.Map(func(r rune) rune {
+				if r == '(' || r == ')' || r == '-' || r == '.' || unicode.IsSpace(r) {
+					return -1
+				}
+				return r
+			}, strings.TrimPrefix(strings.TrimSpace(s), "+"))
+			return s
+		}
+		number := normalize(caller)
+		for _, pat := range strings.FieldsFunc(list, func(r rune) bool { return r == ',' || r == ';' || r == '，' || r == '；' }) {
+			if number != "" && strings.EqualFold(number, normalize(pat)) {
+				return true
+			}
+		}
+		return false
+	}
 	digits := func(s string) string {
 		return strings.Map(func(r rune) rune {
 			if r >= '0' && r <= '9' {

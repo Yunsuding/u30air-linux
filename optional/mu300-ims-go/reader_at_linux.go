@@ -23,12 +23,11 @@ import (
 )
 
 var (
-	reCCHO        = regexp.MustCompile(`\+CCHO:\s*(\d+)`)
-	reCCHOLine    = regexp.MustCompile(`(?m)^([1-9]\d*)\s*$`)
-	reCGLA        = regexp.MustCompile(`\+CGLA:\s*\d+\s*,\s*"?([0-9A-Fa-f]+)"?`)
-	reCRSM        = regexp.MustCompile(`\+CRSM:\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*"?([0-9A-Fa-f]*)"?)?`)
-	reCGSN        = regexp.MustCompile(`(?:^|[^0-9])([0-9]{14,16})(?:[^0-9]|$)`)
-	euiccLockFile = "/run/mu300/euicc.lock"
+	reCCHO     = regexp.MustCompile(`\+CCHO:\s*(\d+)`)
+	reCCHOLine = regexp.MustCompile(`(?m)^([1-9]\d*)\s*$`)
+	reCGLA     = regexp.MustCompile(`\+CGLA:\s*\d+\s*,\s*"?([0-9A-Fa-f]+)"?`)
+	reCRSM     = regexp.MustCompile(`\+CRSM:\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*"?([0-9A-Fa-f]*)"?)?`)
+	reCGSN     = regexp.MustCompile(`(?:^|[^0-9])([0-9]{14,16})(?:[^0-9]|$)`)
 )
 
 // atFifoReader implements damonto/wwan-go/sim/card.Reader using U30 Air's
@@ -36,6 +35,8 @@ var (
 // It acquires locks strictly per short command and releases immediately so
 // SIM 1 WAN traffic and on-demand euicc actions never collide or deadlock.
 type atFifoReader struct {
+	root          string // empty on the device; isolated filesystem in FIFO tests
+	selector      *profileSelector
 	expectedICCID string
 	slot          int
 	atDir         string
@@ -47,11 +48,17 @@ type atFifoReader struct {
 var _ simcard.Reader = (*atFifoReader)(nil)
 
 func newATFIFOReader(slot int) *atFifoReader {
+	return newATFIFOReaderAt(slot, "")
+}
+
+func newATFIFOReaderAt(slot int, root string) *atFifoReader {
 	atDir := "/run/mu300-at4"
 	if slot == 1 {
 		atDir = "/run/mu300-at"
 	}
+	atDir = filepath.Join(root, atDir)
 	return &atFifoReader{
+		root:      root,
 		slot:      slot,
 		atDir:     atDir,
 		cmdFIFO:   filepath.Join(atDir, "cmd"),
@@ -121,7 +128,7 @@ func forceRemoveLockDir(lockDir string) {
 	_ = os.Remove(lockDir)
 }
 
-func acquireEuiccFlock(ctx context.Context, wait time.Duration) (*os.File, error) {
+func acquireEuiccFlock(ctx context.Context, euiccLockFile string, wait time.Duration) (*os.File, error) {
 	if err := os.MkdirAll(filepath.Dir(euiccLockFile), 0o755); err != nil {
 		return nil, err
 	}
@@ -148,10 +155,22 @@ func acquireEuiccFlock(ctx context.Context, wait time.Duration) (*os.File, error
 }
 
 func (r *atFifoReader) withLocks(ctx context.Context, imeiOnly bool, fn func() error) error {
+	if r.selector != nil {
+		if imeiOnly {
+			// The modem IMEI does not require selecting a profile, but
+			// still respect deployment, SIM control and recovery locks.
+			return r.exclusiveProfile(ctx, fn)
+		}
+		return r.selector.withProfile(ctx, r.slot, r.expectedICCID, r, fn)
+	}
+	return r.withATLocks(ctx, imeiOnly, fn)
+}
+
+func (r *atFifoReader) withATLocks(ctx context.Context, imeiOnly bool, fn func() error) error {
 	r.seqMu.Lock()
 	defer r.seqMu.Unlock()
 
-	ef, err := acquireEuiccFlock(ctx, 20*time.Second)
+	ef, err := acquireEuiccFlock(ctx, filepath.Join(r.root, "/run/mu300/euicc.lock"), 20*time.Second)
 	if err != nil {
 		return err
 	}
@@ -160,12 +179,26 @@ func (r *atFifoReader) withLocks(ctx context.Context, imeiOnly bool, fn func() e
 		_ = ef.Close()
 	}()
 
-	if err := r.acquireLockDir(ctx, r.atLockDir, 20*time.Second); err != nil {
-		return err
+	if r.selector != nil {
+		release, err := r.profileLease(ctx)
+		if err != nil {
+			return err
+		}
+		defer release()
+	} else {
+		if err := r.acquireLockDir(ctx, r.atLockDir, 20*time.Second); err != nil {
+			return err
+		}
+		defer forceRemoveLockDir(r.atLockDir)
 	}
-	defer forceRemoveLockDir(r.atLockDir)
 
-	if err := checkATSlot(r.slot, activeSimSlotNum(), imeiOnly); err != nil {
+	// Multi-line mode holds sim-control.lock and reads the runtime slot
+	// directly. Unlike mu300-sim active, it must not create a missing pin.
+	if r.selector != nil {
+		if !r.profileSlotReady() {
+			return errProfileGuard
+		}
+	} else if err := checkATSlot(r.slot, activeSimSlotNum(), imeiOnly); err != nil {
 		return err
 	}
 	return fn()
@@ -191,15 +224,23 @@ func (r *atFifoReader) sendATLocked(ctx context.Context, cmd string, timeoutSec 
 		_ = os.Remove(ansPath + ".part")
 	}()
 
-	fd, err := os.OpenFile(r.cmdFIFO, os.O_RDWR, 0)
-	if err != nil {
-		return "", fmt.Errorf("opening AT FIFO %s: %w", r.cmdFIFO, err)
-	}
-	defer fd.Close()
-
 	reqLine := fmt.Sprintf("%d %s %s\n", timeoutSec, ansPath, cmd)
-	if _, err := fd.WriteString(reqLine); err != nil {
-		return "", fmt.Errorf("writing AT FIFO: %w", err)
+	if r.selector != nil {
+		if !r.ownsProfileLease() || !r.profileSlotReady() {
+			return "", errProfileGuard
+		}
+		if err := writeProfileFIFO(ctx, r.cmdFIFO, reqLine); err != nil {
+			return "", err
+		}
+	} else {
+		fd, err := os.OpenFile(r.cmdFIFO, os.O_RDWR, 0)
+		if err != nil {
+			return "", fmt.Errorf("opening AT FIFO %s: %w", r.cmdFIFO, err)
+		}
+		defer fd.Close()
+		if _, err := fd.WriteString(reqLine); err != nil {
+			return "", fmt.Errorf("writing AT FIFO: %w", err)
+		}
 	}
 
 	deadline := time.Now().Add(time.Duration(timeoutSec+10) * time.Second)
@@ -211,7 +252,7 @@ func (r *atFifoReader) sendATLocked(ctx context.Context, cmd string, timeoutSec 
 			return strings.TrimSpace(strings.ReplaceAll(string(raw), "\r", "")), nil
 		}
 		if time.Now().After(deadline) {
-			return "", fmt.Errorf("AT command timeout: %s", cmd)
+			return "", errors.New("AT command timeout")
 		}
 		time.Sleep(8 * time.Millisecond)
 	}
@@ -230,6 +271,9 @@ func (r *atFifoReader) ensureSimReadyLocked(ctx context.Context) error {
 	out, err := r.sendATLocked(ctx, "AT+CPIN?", 4)
 	if err == nil && strings.Contains(out, "+CPIN: READY") {
 		return nil
+	}
+	if r.selector != nil {
+		return errProfileGuard
 	}
 	if err := checkATSlot(r.slot, activeSimSlotNum(), false); err != nil {
 		return err
@@ -269,6 +313,9 @@ func (r *atFifoReader) crsmLocked(ctx context.Context, cmd int, fid, p1, p2, p3 
 	if err != nil {
 		return nil, 0, 0, err
 	}
+	if r.selector != nil && (strings.Contains(out, "ERROR") || len(reCRSM.FindAllStringSubmatch(out, 2)) != 1) {
+		return nil, 0, 0, errProfileGuard
+	}
 	m := reCRSM.FindStringSubmatch(out)
 	if len(m) < 3 {
 		return nil, 0, 0, fmt.Errorf("CRSM failed (%s): %s", at, out)
@@ -294,6 +341,9 @@ func (r *atFifoReader) openChannelLocked(ctx context.Context, aid []byte) (int, 
 	if err != nil {
 		return -1, err
 	}
+	if r.selector != nil {
+		return parseProfileChannel(out)
+	}
 	ch := parseCCHO(out)
 	if ch <= 0 {
 		for _, stale := range []int{1, 2, 3, 4} {
@@ -313,6 +363,11 @@ func (r *atFifoReader) openChannelLocked(ctx context.Context, aid []byte) (int, 
 
 func (r *atFifoReader) closeChannelLocked(ctx context.Context, ch int) {
 	if ch > 0 {
+		if r.selector != nil {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+		}
 		_, _ = r.sendATLocked(ctx, fmt.Sprintf("AT+CCHC=%d", ch), 4)
 	}
 }
@@ -347,11 +402,11 @@ func (r *atFifoReader) txAPDULocked(ctx context.Context, ch int, baseCLA, ins, p
 	}
 	m := reCGLA.FindStringSubmatch(out)
 	if len(m) < 2 {
-		return nil, 0, fmt.Errorf("CGLA error (%02X %02X): %s", ins, p1, out)
+		return nil, 0, fmt.Errorf("CGLA error (%02X %02X)", ins, p1)
 	}
 	raw, err := hex.DecodeString(m[1])
 	if err != nil || len(raw) < 2 {
-		return nil, 0, fmt.Errorf("invalid CGLA hex response: %q", m[1])
+		return nil, 0, errors.New("invalid CGLA hex response")
 	}
 	sw := uint16(raw[len(raw)-2])<<8 | uint16(raw[len(raw)-1])
 	body := raw[:len(raw)-2]
@@ -370,7 +425,7 @@ func (r *atFifoReader) txAPDULocked(ctx context.Context, ch int, baseCLA, ins, p
 		}
 		gm := reCGLA.FindStringSubmatch(grOut)
 		if len(gm) < 2 {
-			return body, sw, fmt.Errorf("GET RESPONSE failed: %s", grOut)
+			return body, sw, errors.New("GET RESPONSE failed")
 		}
 		gRaw, err := hex.DecodeString(gm[1])
 		if err != nil || len(gRaw) < 2 {

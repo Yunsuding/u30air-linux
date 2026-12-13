@@ -117,6 +117,7 @@ func euEnrich(raw M) M {
 			ph := phones[identity]
 			row["phone"] = ph
 			if key == "profiles" {
+				row["line_id"] = voLineID(cid)
 				row["msisdn"] = ph
 				if owner, known := owners[im]; known && (owner == "" || owner != cid) {
 					row["iccid_ambiguous"] = true
@@ -410,6 +411,11 @@ func euStartDownload(slot int, q M, async bool) M {
 		euState.Unlock()
 		return euRejectDownload(err.Error())
 	}
+	if slot == 2 && (voPending() || len(arr(voLive()["lines"])) > 0) {
+		release()
+		euState.Unlock()
+		return euRejectDownload("请先停止多号码待机并核实副卡状态")
+	}
 	now := time.Now()
 	if rejected := euReserveJournal(id, slot, int(now.Unix())); rejected != nil {
 		release()
@@ -547,9 +553,12 @@ func euAPI(method string, q M) M {
 	case "download":
 		return euStartDownload(slot, q, true)
 	case "overview":
+		if q["no_reset"] == true || slot == 2 && (voPending() || len(arr(voLive()["lines"])) > 0) {
+			return voQuietOverview(slot)
+		}
 		force := truth(q["force"])
 		view := euView(slot, force)
-		if force && !truth(view["ok"]) && truth(view["can_reset"]) && simActive() == 3-slot {
+		if force && !voPending() && !truth(voConfig()["multi_enabled"]) && !truth(view["ok"]) && truth(view["can_reset"]) && simActive() == 3-slot {
 			release, err := euBeginWrite()
 			if err != nil {
 				view["error"] = err.Error()
@@ -598,6 +607,9 @@ func euAPI(method string, q M) M {
 		return failure(err.Error())
 	}
 	defer release()
+	if slot == 2 && (voPending() || len(arr(voLive()["lines"])) > 0) {
+		return failure("请先停止多号码待机并核实副卡状态")
+	}
 	switch verb {
 	case "enable", "disable", "delete", "sim_reset":
 		return euChange(slot, verb, q, false, false)

@@ -23,39 +23,62 @@ type callSignal interface {
 	SendDTMF(context.Context, voice.DTMFRequest) error
 }
 
+type audioDialog interface {
+	callSignal
+	rtpDialog
+}
+
+var _ audioDialog = (*voice.Call)(nil)
+
 // m.mu protects both the public snapshot and its matching SIP dialog. Never
 // hold it over an IMS operation: a Dial may wait for a final response.
 type managedCall struct {
 	CallSnapshot
-	created    time.Time
-	signal     callSignal
-	cancelDial context.CancelFunc
-	cancelDTMF context.CancelFunc
-	mediaSend  sync.Mutex
-	busy       string
-	ending     bool
-	recording  bool
-	audio      *browserMedia
+	created         time.Time
+	signal          callSignal
+	cancelDial      context.CancelFunc
+	cancelDTMF      context.CancelFunc
+	cancelRecording context.CancelFunc
+	mediaSend       sync.Mutex
+	busy            string
+	ending          bool
+	recording       bool
+	localOnly       bool
+	audio           *browserMedia
 }
 
 func (c *managedCall) stopMediaLocked() {
 	if c.cancelDTMF != nil {
 		c.cancelDTMF()
 	}
+	if c.cancelRecording != nil {
+		c.cancelRecording()
+	}
 	c.closeAudioLocked()
 }
 
 func (m *DaemonManager) startCallLocked(direction, peer string, signal callSignal) *managedCall {
+	return m.startPlannedCallLocked(direction, peer, signal, nil)
+}
+
+func (m *DaemonManager) startPlannedCallLocked(direction, peer string, signal callSignal, plan *voicePlan) *managedCall {
 	now := time.Now()
 	c := &managedCall{created: now, signal: signal}
 	// The control ID exists before INVITE and never depends on a remote SIP ID.
 	c.CallID = randomHex(16)
+	c.LineID = m.lineID
 	c.Direction = direction
 	c.StartedAt = now.Format("2006-01-02 15:04:05")
 	if direction == "outgoing" {
 		c.To, c.State = peer, string(voice.CallStateDialing)
 	} else {
 		c.From, c.State = peer, string(voice.CallStateRinging)
+	}
+	if !m.voiceHub.reserve(c, plan) {
+		return nil
+	}
+	if plan != nil {
+		c.recording, c.localOnly = plan.record, plan.localOnly
 	}
 	m.call, m.activeCall = c, &c.CallSnapshot
 	return c
@@ -80,9 +103,11 @@ func (m *DaemonManager) syncCallLocked(c *managedCall) {
 		c.stopMediaLocked()
 	}
 	if terminalCall(state) {
+		m.voiceHub.release(c)
 		m.call, m.activeCall = nil, nil
 		return
 	}
+	m.voiceHub.markConnected(c, !c.ending && establishedCall(state))
 	c.State = string(state)
 	if !c.ending {
 		return
@@ -117,15 +142,15 @@ func (m *DaemonManager) onCallSignal(signal callSignal, at time.Time) {
 	m.writeStatus()
 }
 
-func (m *DaemonManager) mediaCall(callID string) (*voice.Call, error) {
+func (m *DaemonManager) mediaCall(callID string) (audioDialog, error) {
 	return m.confirmedCall(callID, false)
 }
 
-func (m *DaemonManager) recordingCall(callID string) (*voice.Call, error) {
+func (m *DaemonManager) recordingCall(callID string) (audioDialog, error) {
 	return m.confirmedCall(callID, true)
 }
 
-func (m *DaemonManager) confirmedCall(callID string, recording bool) (*voice.Call, error) {
+func (m *DaemonManager) confirmedCall(callID string, recording bool) (audioDialog, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	c := m.call
@@ -135,7 +160,7 @@ func (m *DaemonManager) confirmedCall(callID string, recording bool) (*voice.Cal
 	if c.recording != recording {
 		return nil, errors.New("当前通话由其他音频会话占用")
 	}
-	if dialog, ok := c.signal.(*voice.Call); ok && establishedCall(dialog.State()) {
+	if dialog, ok := c.signal.(audioDialog); ok && establishedCall(dialog.State()) {
 		return dialog, nil
 	}
 	return nil, errors.New("通话尚未确认")
@@ -181,6 +206,10 @@ func (m *DaemonManager) handleCallControl(action, to, digits, callID string) map
 		}
 		client := m.client
 		c = m.startCallLocked("outgoing", to, nil)
+		if c == nil {
+			m.mu.Unlock()
+			return callError("其他号码正在通话或卡片正在切换，无法拨号")
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		c.cancelDial = cancel
 		m.mu.Unlock()
@@ -208,6 +237,7 @@ func (m *DaemonManager) handleCallControl(action, to, digits, callID string) map
 			return callResult(c, true, "正在等待通话结束")
 		}
 		c.ending, c.State = true, string(voice.CallStateEnding)
+		m.voiceHub.markConnected(c, false)
 		c.stopMediaLocked()
 		if c.signal == nil || c.busy != "" || state == voice.CallStateAnswering {
 			m.mu.Unlock()
@@ -218,7 +248,7 @@ func (m *DaemonManager) handleCallControl(action, to, digits, callID string) map
 		canAnswer := (action == "answer" && !c.recording) || (action == "record" && c.recording)
 		allowed := (canAnswer || action == "reject") && c.Direction == "incoming" && state == voice.CallStateRinging
 		if action == "dtmf" {
-			allowed = establishedCall(state) && dtmfDigits.MatchString(digits)
+			allowed = !c.localOnly && establishedCall(state) && dtmfDigits.MatchString(digits)
 		}
 		if !allowed || c.busy != "" || c.ending {
 			m.mu.Unlock()
@@ -266,6 +296,7 @@ func (m *DaemonManager) finishDial(c *managedCall, signal callSignal, err error)
 		cancelled := c.ending
 		if m.call == c && (c.signal == nil || c.signal.State() != voice.CallStateEnding) {
 			c.stopMediaLocked()
+			m.voiceHub.release(c)
 			m.call, m.activeCall = nil, nil
 		}
 		m.mu.Unlock()
@@ -363,6 +394,8 @@ func (m *DaemonManager) hangupActiveCall(ctx context.Context) {
 	shouldHangup := c != nil && c.signal != nil && c.busy != "hangup" && c.busy != "reject"
 	if c != nil {
 		c.stopMediaLocked()
+		m.voiceHub.markConnected(c, false)
+		defer m.voiceHub.release(c)
 	}
 	m.call, m.activeCall = nil, nil
 	m.mu.Unlock()
@@ -412,11 +445,19 @@ func (m *DaemonManager) receiveCall(ctx context.Context, signal callSignal, call
 	busy := m.call != nil
 	var c *managedCall
 	if !busy && signal != nil && signal.State() == voice.CallStateRinging {
-		c = m.startCallLocked("incoming", caller, signal)
-		c.StartedAt = tsStr
-		c.recording = plan.record
-		if plan.reject {
-			c.busy = "reject"
+		c = m.startPlannedCallLocked("incoming", caller, signal, &plan)
+		if c == nil {
+			busy = !plan.reject
+		} else {
+			c.StartedAt = tsStr
+			if c.localOnly {
+				// Cancel a pending RTP read immediately on local hangup or
+				// a terminal event, even if the endpoint sends no more media.
+				ctx, c.cancelRecording = context.WithCancel(ctx)
+			}
+			if plan.reject {
+				c.busy = "reject"
+			}
 		}
 	}
 	m.mu.Unlock()
@@ -449,12 +490,14 @@ func (m *DaemonManager) receiveCall(ctx context.Context, signal callSignal, call
 		detail = "来电振铃中（可在 WebUI 接听或挂断）"
 	}
 	_ = appendMessage(m.opts.MessagesPath, MessageRecord{
+		LineID:    m.lineID,
 		Direction: "inbound", Kind: "call", Slot: slot, ICCIDMasked: iccid,
 		Channel: "vowifi", Unread: true, DeliveryStatus: "delivered",
 		Peer: caller, Text: "VoWiFi " + detail, Time: tsStr,
 	})
 	m.logEvent(level, fmt.Sprintf("收到 VoWiFi 来电 %s，%s", maskedPeer(caller), detail))
 	if err := appendEventJSONL(m.opts.EventsPath, PushEventRecord{
+		LineID:   m.lineID,
 		Category: "call",
 		Title:    fmt.Sprintf("[SIM %d VoWiFi 来电提醒] %s", slot, caller),
 		Body:     fmt.Sprintf("来电号码: %s\n处理状态: %s\n时间: %s", caller, detail, tsStr),

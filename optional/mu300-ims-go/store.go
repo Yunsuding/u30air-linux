@@ -40,6 +40,7 @@ type StatusEvent struct {
 }
 
 type CallSnapshot struct {
+	LineID    string `json:"line_id,omitempty"`
 	CallID    string `json:"call_id,omitempty"`
 	From      string `json:"from,omitempty"`
 	To        string `json:"to,omitempty"`
@@ -62,6 +63,9 @@ type EntitlementSnapshot struct {
 }
 
 type StatusPayload struct {
+	Lines        []StatusPayload      `json:"lines,omitempty"`
+	MultiBlocked bool                 `json:"multi_blocked,omitempty"`
+	LineID       string               `json:"line_id,omitempty"`
 	Registration registrationStats    `json:"registration"`
 	VoiceUntil   int64                `json:"voice_otp_until"`
 	VoiceActive  bool                 `json:"voice_call_active"`
@@ -93,6 +97,7 @@ type StatusPayload struct {
 }
 
 type MessageRecord struct {
+	LineID            string  `json:"line_id,omitempty"`
 	QueuedAtMS        int64   `json:"push_at_ms,omitempty"`
 	ASRStart          int64   `json:"asr_started_at,omitempty"`
 	AudioID           string  `json:"audio_id,omitempty"`
@@ -123,6 +128,7 @@ type MessageRecord struct {
 }
 
 type PushEventRecord struct {
+	LineID      string `json:"line_id,omitempty"`
 	CreatedAt   int64  `json:"created_at"`
 	VoiceID     string `json:"voice_msg_id,omitempty"`
 	Category    string `json:"category"`
@@ -285,7 +291,7 @@ func loadMessages(path string) []MessageRecord {
 }
 
 func newMessageID(direction string) string {
-	return fmt.Sprintf("%s-%d-%s", direction, time.Now().UnixMilli(), randomHex(3))
+	return fmt.Sprintf("%s-%d-%s", direction, time.Now().UnixMilli(), randomHex(8))
 }
 
 func appendMessage(path string, rec MessageRecord) error {

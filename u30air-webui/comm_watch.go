@@ -83,6 +83,7 @@ func commDrainVoice() {
 		}
 		meta["source"] = "vowifi"
 		meta["iccid_masked"] = id
+		id = cmp.Or(str(meta["line_id"]), id)
 		meta["card_phone"] = cmp.Or(str(meta["card_phone"]), voPhone(phones, id))
 		meta["card_label"] = cmp.Or(str(meta["card_label"]), labels[id], labels[fmt.Sprintf("slot:%d", slot)])
 		var issue string
@@ -116,6 +117,9 @@ func commDrainVoice() {
 func smsIMSKey(meta M) string {
 	fields := []string{str(meta["voice_msg_id"]), str(meta["slot"]), str(meta["iccid_masked"]),
 		str(meta["sender"]), str(meta["title"]), str(meta["body"]), str(meta["otp_code"])}
+	if line := str(meta["line_id"]); line != "" {
+		fields = append(fields, line)
+	}
 	return "ims-" + commDigest(string(commJSON(fields)))[:24]
 }
 
@@ -130,7 +134,7 @@ func smsIMSMeta(row M) M {
 		title = fmt.Sprintf("[SIM %d VoWiFi 短信] 验证码 %s", slot, otp)
 	}
 	body := fmt.Sprintf("发件人: %s\n通道: VoWiFi IMS\n时间: %s\n内容: %s", sender, str(row["time"]), str(row["text"]))
-	return M{"source": "vowifi", "category": "sms", "voice_msg_id": row["id"], "slot": slot, "sender": sender,
+	return M{"line_id": str(row["line_id"]), "source": "vowifi", "category": "sms", "voice_msg_id": row["id"], "slot": slot, "sender": sender,
 		"iccid_masked": str(row["iccid_masked"]), "otp_code": otp, "title": title, "body": body}
 }
 
@@ -217,7 +221,7 @@ func smsRecoverSpool() {
 		if meta == nil {
 			continue
 		}
-		id := str(meta["iccid_masked"])
+		id := cmp.Or(str(meta["line_id"]), str(meta["iccid_masked"]))
 		meta["card_phone"] = voPhone(phones, id)
 		meta["card_label"] = cmp.Or(labels[id], labels["slot:"+str(meta["slot"])])
 		if err := smsTrackIMS(meta, at); err != nil {
@@ -254,7 +258,7 @@ func smsRestoreIMS() {
 		if now >= num(ref["expires"], 0) {
 			continue
 		}
-		id := str(meta["iccid_masked"])
+		id := cmp.Or(str(meta["line_id"]), str(meta["iccid_masked"]))
 		meta["created_at"] = ref["created_at"]
 		meta["card_phone"] = voPhone(phones, id)
 		meta["card_label"] = cmp.Or(labels[id], labels["slot:"+str(meta["slot"])])

@@ -120,7 +120,7 @@ func voPreset(id string) M {
 }
 
 func voDefaults() M {
-	return M{"engine": "ims-go", "slot": 2, "preset": "vodafone_nl", "route_mode": "auto", "epdg_host": "epdg.epc.mnc004.mcc204.pub.3gppnetwork.org", "ims_domain": "ims.mnc004.mcc204.3gppnetwork.org", "apn": "ims", "smsc": "", "epdg_port": 500, "force_natt": true, "ip_family": "ipv4", "dh_group": 14, "ipsec_3gpp": "auto", "sip_transport": "udp", "dpd_interval": 120, "nat_keepalive": 25, "reg_expires": 3600, "subscribe_reg": true, "reject_calls": true, "reject_code": 486, "call_mode": "reject", "voice_max_duration": 35, "voice_silence_hangup": 5, "voice_auto_dtmf": "", "voice_auto_dtmf_delay": 3, "voice_whitelist": "", "voice_auto_disarm": true, "gemini_enabled": false, "gemini_api_key": "", "gemini_model": voGeminiModel, "gemini_api_base": voGeminiURL, "gemini_target_lang": "简体中文", "push_sms": true, "push_calls": true, "socks5_host": "", "socks5_port": 1080, "socks5_user": "", "socks5_pass": "", "auto_start_on_switch": false, "card_policies": M{}}
+	return M{"multi_enabled": false, "multi_profiles": []string{}, "busy_call_mode": "reject", "engine": "ims-go", "slot": 2, "preset": "vodafone_nl", "route_mode": "auto", "epdg_host": "epdg.epc.mnc004.mcc204.pub.3gppnetwork.org", "ims_domain": "ims.mnc004.mcc204.3gppnetwork.org", "apn": "ims", "smsc": "", "epdg_port": 500, "force_natt": true, "ip_family": "ipv4", "dh_group": 14, "ipsec_3gpp": "auto", "sip_transport": "udp", "dpd_interval": 120, "nat_keepalive": 25, "reg_expires": 3600, "subscribe_reg": true, "reject_calls": true, "reject_code": 486, "call_mode": "reject", "voice_max_duration": 35, "voice_silence_hangup": 5, "voice_auto_dtmf": "", "voice_auto_dtmf_delay": 3, "voice_whitelist": "", "voice_auto_disarm": true, "gemini_enabled": false, "gemini_api_key": "", "gemini_model": voGeminiModel, "gemini_api_base": voGeminiURL, "gemini_target_lang": "简体中文", "push_sms": true, "push_calls": true, "socks5_host": "", "socks5_port": 1080, "socks5_user": "", "socks5_pass": "", "auto_start_on_switch": false, "card_policies": M{}}
 }
 
 func voConfig() M {
@@ -167,6 +167,7 @@ func voMaskedPolicies(policies M) map[string]string {
 }
 func voPublic(cfg M) M {
 	out := maps.Clone(cfg)
+	out["multi_profiles"] = voPublicLines(cfg)
 	for _, k := range []string{"socks5_pass", "gemini_api_key"} {
 		out[k+"_set"] = str(out[k]) != ""
 		delete(out, k)
@@ -183,6 +184,7 @@ func voPublic(cfg M) M {
 	dest := M{}
 	for masked, k := range voMaskedPolicies(src) {
 		p := maps.Clone(obj(src[k]))
+		delete(p, "multi_profiles")
 		delete(p, "socks5_pass")
 		delete(p, "gemini_api_key")
 		p["iccid_suffix"] = voTail(k)
@@ -310,6 +312,9 @@ func voPatch(cfg, q M) error {
 			cfg[k] = commCut(v, n)
 		}
 	}
+	if err := voPatchLines(cfg, q); err != nil {
+		return err
+	}
 	if v := str(q["save_for_iccid"]); v != "" {
 		return voPolicy(cfg, v, str(q["policy_label"]), false)
 	}
@@ -350,6 +355,18 @@ func voChange(action string, q M) M {
 	simVoiceLock.Lock()
 	defer simVoiceLock.Unlock()
 	if action == "start" || action == "stop" || action == "restart" {
+		if action != "start" && simVoiceBusy() {
+			return failure("请先结束通话并关闭接听窗口")
+		}
+		if action != "stop" && truth(voConfig()["multi_enabled"]) {
+			if voPending() {
+				return failure("上次切换结果待核实，请先核对副卡并解除锁定")
+			}
+			info, _ := voProfiles()
+			if !slices.Contains(commStrings(info["features"]), "multi_standby") {
+				return failure("当前通信引擎尚未支持多号码待机，请先更新")
+			}
+		}
 		if action != "stop" && truth(obj(callBackend("sim", "euicc.download_status", M{})["download"])["running"]) {
 			return failure("正在写入 eSIM，请稍后重试")
 		}
@@ -376,6 +393,9 @@ func voChange(action string, q M) M {
 		} else {
 			msg = "已保存当前卡专属 VoWiFi 策略"
 			if id == "" {
+				if len(arr(voLive()["lines"])) > 0 {
+					return failure("多号码正在调度副卡，请停止服务后再保存当前卡策略")
+				}
 				slot := simSlot(q, simSlot(patch, simSlot(voConfig(), 0)))
 				if slot == 0 {
 					return failure("SIM 卡槽无效")

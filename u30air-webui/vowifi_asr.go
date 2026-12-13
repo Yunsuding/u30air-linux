@@ -63,6 +63,9 @@ func voRecognize(action string, q M) M {
 			break
 		}
 	}
+	if strings.HasPrefix(audioID, "busy-voice-") {
+		return failure("忙时录音仅保存在本机，不支持上传转写")
+	}
 	path := voAudioPath(audioID)
 	if path == "" {
 		return failure("未找到录音，文件可能已过期或已清理")

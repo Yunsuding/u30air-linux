@@ -29,6 +29,8 @@ import (
 )
 
 type RuntimeConfig struct {
+	MultiEnabled  bool     `json:"multi_enabled"`
+	MultiProfiles []string `json:"multi_profiles"`
 	VoiceConfig
 	Engine            string `json:"engine"`
 	Enabled           bool   `json:"enabled"`
@@ -81,6 +83,8 @@ type RunOptions struct {
 }
 
 var stateLabels = map[string]string{
+	"waiting_line":         "排队等待鉴权",
+	"profile_blocked":      "切换结果待核实",
 	"stopped":              "已停止 (0 MB 零占内存)",
 	"starting":             "正在启动 ims-go 引擎预检...",
 	"waiting_sim":          "等待副卡写入/启用有效 eSIM",
@@ -95,12 +99,16 @@ var stateLabels = map[string]string{
 }
 
 type DaemonManager struct {
-	startup    *startupSettings
-	statusMu   sync.Mutex
-	voiceUntil int64
-	opts       RunOptions
-	cfg        RuntimeConfig
-	startedAt  string
+	group             *standbyGroup
+	lineID, lineICCID string
+	voiceHub          *voiceHub
+	selector          *profileSelector
+	startup           *startupSettings
+	statusMu          sync.Mutex
+	voiceUntil        int64
+	opts              RunOptions
+	cfg               RuntimeConfig
+	startedAt         string
 
 	mu           sync.Mutex
 	state        string
@@ -158,7 +166,7 @@ func loadCarrierConfigs(carrierDir string) (*ims.CarrierProfiles, *ts43.WFCConfi
 	return profiles, wfc, hasIMS, hasWFC
 }
 
-func (m *DaemonManager) statusSnapshot() StatusPayload {
+func (m *DaemonManager) lineSnapshot() StatusPayload {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	lbl := stateLabels[m.state]
@@ -178,6 +186,7 @@ func (m *DaemonManager) statusSnapshot() StatusPayload {
 		entCopy = &ep
 	}
 	return StatusPayload{
+		LineID:       m.lineID,
 		State:        m.state,
 		StateLabel:   lbl,
 		Engine:       "ims-go",
@@ -210,6 +219,7 @@ func (m *DaemonManager) statusSnapshot() StatusPayload {
 }
 
 func (m *DaemonManager) writeStatus() {
+	m = m.owner()
 	m.statusMu.Lock()
 	defer m.statusMu.Unlock()
 	_ = atomicWriteJSON(m.opts.StatusPath, m.statusSnapshot(), 0o600, nil)
@@ -291,18 +301,40 @@ func (m *DaemonManager) Run(ctx context.Context) error {
 	defer os.Remove(m.opts.PIDPath)
 
 	m.logEvent("info", fmt.Sprintf("已启动 Wi-Fi Calling 服务 (SIM %d, 路由=%s)", m.cfg.Slot, m.routeMode))
-	defer func() {
-		m.setStopped()
-	}()
+	if m.group == nil {
+		m.runLine(ctx, func() {})
+	} else {
+		m.group.run(ctx, func(ctx context.Context, l *DaemonManager, next func()) { l.runLine(ctx, next) })
+	}
+	return nil
+}
+
+func (m *DaemonManager) slotAvailable() bool {
+	if m.selector != nil {
+		return m.newReader(2).profileSlotReady()
+	}
+	return activeSimSlotNum() == 3-m.cfg.Slot
+}
+
+func (m *DaemonManager) runLine(ctx context.Context, next func()) {
+	defer m.setStopped()
 
 	backoffSteps := []time.Duration{5 * time.Second, 15 * time.Second, 30 * time.Second, 60 * time.Second, 120 * time.Second}
 	backoffIdx := 0
 
 	for {
 		if ctx.Err() != nil {
-			return nil
+			return
 		}
-		if _, err := os.Stat("/run/mu300/sim-switching"); err == nil || activeSimSlotNum() == m.cfg.Slot {
+		if m.selector != nil && m.selector.blocked() {
+			next()
+			if !m.waitForProfile(ctx) {
+				return
+			}
+			continue
+		}
+		if !m.slotAvailable() {
+			next()
 			m.mu.Lock()
 			m.state = "suspended_sim_active"
 			m.setRegisteredLocked(false)
@@ -310,7 +342,7 @@ func (m *DaemonManager) Run(ctx context.Context) error {
 			m.mu.Unlock()
 			m.writeStatus()
 			if !waitInterruptible(ctx, m.reregCh, 25*time.Second) {
-				return nil
+				return
 			}
 			continue
 		}
@@ -318,9 +350,10 @@ func (m *DaemonManager) Run(ctx context.Context) error {
 		m.mu.Lock()
 		m.registration.Attempts++
 		m.mu.Unlock()
-		sessErr := m.runSingleSession(ctx)
+		sessErr := m.runSingleSession(ctx, next)
+		next()
 		if ctx.Err() != nil {
-			return nil
+			return
 		}
 		if sessErr == nil {
 			backoffIdx = 0
@@ -340,8 +373,11 @@ func (m *DaemonManager) Run(ctx context.Context) error {
 
 		waitDur := backoffSteps[min(backoffIdx, len(backoffSteps)-1)]
 		backoffIdx++
+		if m.group != nil {
+			waitDur = max(waitDur, 30*time.Second)
+		}
 		if !waitInterruptible(ctx, m.reregCh, waitDur) {
-			return nil
+			return
 		}
 	}
 }
@@ -381,14 +417,14 @@ func (m *DaemonManager) resolveIMEI(ctx context.Context) string {
 	m.mu.Lock()
 	slot := m.cfg.Slot
 	m.mu.Unlock()
-	reader := newATFIFOReader(slot)
+	reader := m.newReader(slot)
 	qCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	if imei, err := reader.ReadIMEI(qCtx); err == nil && imei != "" {
 		return imei
 	}
 	// Fallback from slot 1 if secondary slot AT returns empty IMEI
-	if slot == 2 {
+	if slot == 2 && m.selector == nil {
 		r1 := newATFIFOReader(1)
 		if imei, err := r1.ReadIMEI(qCtx); err == nil && imei != "" {
 			return imei
@@ -441,14 +477,19 @@ func (m *DaemonManager) buildIMSConfig(imei string, profiles *ims.CarrierProfile
 	}
 }
 
-func (m *DaemonManager) runSingleSession(ctx context.Context) error {
+func (m *DaemonManager) runSingleSession(ctx context.Context, next func()) error {
+	release, err := m.registrationLease(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
 	imei := m.resolveIMEI(ctx)
 	if imei == "" {
 		return errors.New("无法读取设备 IMEI（请检查 SIM 通道或传入 --imei）")
 	}
 
 	profiles, wfc, hasIMS, _ := loadCarrierConfigs(m.opts.CarrierDir)
-	reader := newATFIFOReader(m.cfg.Slot)
+	reader := m.newReader(m.cfg.Slot)
 	if err := m.prepareSessionConfig(ctx, reader); err != nil {
 		return err
 	}
@@ -510,6 +551,8 @@ func (m *DaemonManager) runSingleSession(ctx context.Context) error {
 
 	m.syncTunnelAndReg(client)
 	m.logEvent("info", "ims-go VoWiFi 隧道与 IMS 注册已就绪")
+	release()
+	next()
 
 	var retErr error
 	select {
@@ -688,6 +731,7 @@ func (m *DaemonManager) handleInboundSMS(s ims.SMS) {
 	m.mu.Unlock()
 
 	rec := MessageRecord{
+		LineID:         m.lineID,
 		ID:             newMessageID("inbound"),
 		QueuedAtMS:     time.Now().UnixMilli(),
 		Direction:      "inbound",
@@ -718,6 +762,7 @@ func (m *DaemonManager) handleInboundSMS(s ims.SMS) {
 		title = fmt.Sprintf("[SIM %d VoWiFi 短信] 验证码 %s", slot, otp)
 	}
 	if err := appendEventJSONL(m.opts.EventsPath, PushEventRecord{
+		LineID:      m.lineID,
 		VoiceID:     rec.ID,
 		Category:    "sms",
 		Title:       title,
@@ -776,13 +821,17 @@ func smsUnknown(reason string) map[string]any {
 
 // Keep only a fingerprint and the redacted response. Never send on a status request.
 func (m *DaemonManager) smsOnce(id, to, text string, queryOnly bool, send func(string, string) map[string]any) map[string]any {
+	return m.smsOnceForLine("", id, to, text, queryOnly, send)
+}
+
+func (m *DaemonManager) smsOnceForLine(lineID, id, to, text string, queryOnly bool, send func(string, string) map[string]any) map[string]any {
 	if id == "" && !queryOnly {
 		return send(to, text)
 	}
 	if !smsOperationID.MatchString(id) {
 		return map[string]any{"ok": 0, "error": "短信操作编号无效"}
 	}
-	fp := sha256.Sum256([]byte(to + "\x00" + text))
+	fp := sha256.Sum256([]byte(lineID + "\x00" + to + "\x00" + text))
 	now := time.Now()
 	m.smsMu.Lock()
 	for key, op := range m.smsOps {
@@ -841,6 +890,7 @@ func (m *DaemonManager) handleSendSMS(to, text string) map[string]any {
 	waitCtx, cancelWait := context.WithTimeout(ctx, 8*time.Second)
 	defer cancelWait()
 	return m.finishSendSMS(waitCtx, MessageRecord{
+		LineID:      m.lineID,
 		Direction:   "outbound",
 		Kind:        "sms",
 		Slot:        slot,
@@ -1022,7 +1072,12 @@ func (m *DaemonManager) handleEntitlement() map[string]any {
 	m.mu.Lock()
 	slot, sessionID := m.cfg.Slot, m.sessionID
 	m.mu.Unlock()
-	reader := newATFIFOReader(slot)
+	release, err := m.registrationLease(ctx)
+	if err != nil {
+		return ctlFailure("卡片忙，未能完成资格检查")
+	}
+	defer release()
+	reader := m.newReader(slot)
 	logger := imsLogger()
 	card, err := usim.New(ctx, reader, logger)
 	if err != nil {
@@ -1030,6 +1085,9 @@ func (m *DaemonManager) handleEntitlement() map[string]any {
 	}
 	defer card.Close()
 
+	if m.lineICCID != "" && m.lineICCID != card.ICCID() {
+		return ctlFailure("副卡身份不匹配")
+	}
 	reader.expectedICCID = card.ICCID()
 	cfg, _, err := m.startup.resolve(cardIdentity(card), m.opts)
 	if err != nil {

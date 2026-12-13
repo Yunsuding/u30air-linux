@@ -136,9 +136,16 @@ func voNormalize(r M, labels, phones map[string]string) M {
 		id = simMaskICCID(str(r["iccid"]))
 	}
 	suffix := cmp.Or(str(r["iccid_suffix"]), voTail(id))
-	identity := cmp.Or(str(r["iccid"]), id, suffix)
+	line := str(r["line_id"])
+	if !voLinePattern.MatchString(line) {
+		line = ""
+	}
+	identity := cmp.Or(line, str(r["iccid"]), id, suffix)
 	label := cmp.Or(str(r["card_label"]), labels[identity], labels[fmt.Sprintf("slot:%d", slot)], fmt.Sprintf("SIM %d", slot))
 	otp, text, stamp := str(r["otp_code"]), str(r["text"]), str(r["time"])
+	if line != "" && labels[line] == "" && str(r["card_label"]) == "" {
+		label = "SIM " + str(slot) + " · #" + line[:6]
+	}
 	if otp == "" && kind == "sms" {
 		otp = commOTP(text)
 	}
@@ -150,7 +157,7 @@ func voNormalize(r M, labels, phones map[string]string) M {
 	if status == "" && direction == "inbound" {
 		status = "delivered"
 	}
-	out := M{"id": msgID, "slot": slot, "iccid_masked": id, "iccid_suffix": suffix, "channel": channel, "peer": peer, "text": text, "kind": kind, "direction": direction, "time": stamp, "delivery_status": status, "error": str(r["error"]), "unread": truth(r["unread"]), "card_label": label, "card_phone": voPhone(phones, identity), "otp_code": otp}
+	out := M{"line_id": line, "id": msgID, "slot": slot, "iccid_masked": id, "iccid_suffix": suffix, "channel": channel, "peer": peer, "text": text, "kind": kind, "direction": direction, "time": stamp, "delivery_status": status, "error": str(r["error"]), "unread": truth(r["unread"]), "card_label": label, "card_phone": voPhone(phones, identity), "otp_code": otp}
 	if kind == "sms" && direction == "outbound" && channel == "vowifi" {
 		if status == "failed" && commUncertain.MatchString(str(r["error"])) {
 			out["delivery_status"] = "unknown"
@@ -180,10 +187,10 @@ func voGroup(rows []M, q M, labels, phones map[string]string) M {
 	for _, raw := range rows {
 		item := voNormalize(raw, labels, phones)
 		slotName := "SIM " + str(item["slot"])
-		key := cmp.Or(str(item["iccid_masked"]), slotName)
+		key := cmp.Or(str(item["line_id"]), str(item["iccid_masked"]), slotName)
 		c := buckets[key]
 		if c == nil {
-			c = M{"key": key, "label": item["card_label"], "iccid_masked": item["iccid_masked"], "slot": item["slot"], "card_phone": item["card_phone"], "count": 0, "unread": 0}
+			c = M{"line_id": item["line_id"], "key": key, "label": item["card_label"], "iccid_masked": item["iccid_masked"], "slot": item["slot"], "card_phone": item["card_phone"], "count": 0, "unread": 0}
 			buckets[key] = c
 			cards = append(cards, c)
 		}
@@ -195,7 +202,7 @@ func voGroup(rows []M, q M, labels, phones map[string]string) M {
 		if channel != "" && channel != "all" && item["channel"] != channel || kind != "" && kind != "all" && item["kind"] != kind {
 			continue
 		}
-		if card != "" && card != key && card != slotName && card != item["iccid_suffix"] {
+		if card != "" && card != key && (str(item["line_id"]) != "" || card != slotName && card != item["iccid_suffix"]) {
 			continue
 		}
 		if query != "" && !strings.Contains(strings.ToLower(fmt.Sprint(item["peer"], " ", item["text"], " ", item["otp_code"], " ", item["card_label"])), query) {
@@ -214,7 +221,7 @@ func voGroup(rows []M, q M, labels, phones map[string]string) M {
 	compact := q["compact"] == true
 	grouped := map[string]M{}
 	for index, item := range items {
-		base := cmp.Or(str(item["iccid_masked"]), "SIM "+str(item["slot"])) + "::"
+		base := cmp.Or(str(item["line_id"]), str(item["iccid_masked"]), "SIM "+str(item["slot"])) + "::"
 		paged := compact && num(q["page_size"], 0) > 0
 		if paged {
 			base = str(item["slot"]) + "::" + base
@@ -231,7 +238,7 @@ func voGroup(rows []M, q M, labels, phones map[string]string) M {
 			} else {
 				t["messages"] = []M{}
 			}
-			for _, k := range strings.Fields("peer slot iccid_masked card_label card_phone") {
+			for _, k := range strings.Fields("peer slot line_id iccid_masked card_label card_phone") {
 				t[k] = item[k]
 			}
 			for _, k := range strings.Fields("time text direction kind") {
@@ -275,7 +282,11 @@ var voAudioName = regexp.MustCompile(`^[A-Za-z0-9_-]{4,80}\.(wav|amr|awb|mp3|ogg
 // Unlike the transfer digest, a read receipt survives changes in delivery
 // state. Slot identity also disambiguates legacy records without an ICCID.
 func voReadKey(item M) string {
-	return commDigest(string(commJSON([]any{item["id"], item["channel"], item["slot"], item["iccid_masked"], item["peer"], item["time"], item["kind"], item["direction"]})))[:32]
+	fields := []any{item["id"], item["channel"], item["slot"], item["iccid_masked"], item["peer"], item["time"], item["kind"], item["direction"]}
+	if line := str(item["line_id"]); line != "" {
+		fields = append(fields, line)
+	}
+	return commDigest(string(commJSON(fields)))[:32]
 }
 
 // Retain the thread summaries but transfer only the selected conversation
@@ -370,6 +381,9 @@ func voInboxAPI(action string, q M) M {
 				if !truth(r["unread"]) {
 					continue
 				}
+				if line := str(q["line_id"]); line != "" && r["line_id"] != line {
+					continue
+				}
 				match := truth(q["all"])
 				if !match {
 					item := voNormalize(r, nil, nil)
@@ -379,7 +393,11 @@ func voInboxAPI(action string, q M) M {
 					case q["ids"] != nil:
 						match = slices.Contains(ids, str(item["id"]))
 					case peer != "" && strings.EqualFold(peer, str(item["peer"])):
-						match = card == item["iccid_masked"] && (card != "" || simSlot(q, 0) == item["slot"])
+						if line := str(item["line_id"]); line != "" {
+							match = line == q["line_id"]
+						} else {
+							match = card == item["iccid_masked"] && (card != "" || simSlot(q, 0) == item["slot"])
+						}
 					}
 				}
 				if match {
@@ -469,7 +487,7 @@ func voExport(rows []M, format string) M {
 		b.WriteRune('\ufeff')
 		w := csv.NewWriter(&b)
 		w.UseCRLF = true
-		keys := strings.Fields("time channel slot card_label iccid_masked direction kind peer otp_code delivery_status text")
+		keys := strings.Fields("time channel slot card_label iccid_masked line_id direction kind peer otp_code delivery_status text")
 		_ = w.Write(keys)
 		for _, row := range rows {
 			cells := make([]string, len(keys))

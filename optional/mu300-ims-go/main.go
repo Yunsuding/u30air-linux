@@ -12,7 +12,7 @@ import (
 	"syscall"
 )
 
-const engineVersion = "0.2.0"
+const engineVersion = "0.3.0"
 
 func imsGoDepVersion() string {
 	bi, ok := debug.ReadBuildInfo()
@@ -35,7 +35,7 @@ func engineInfo() map[string]any {
 		"go_version":     runtime.Version(),
 		"ims_go_version": imsGoDepVersion(),
 		"license":        "GPL-3.0",
-		"features":       []string{"vowifi_netstack", "sms", "ussi", "ts43", "voice_signal", "voice_record", "call_id", "browser_audio"},
+		"features":       []string{"vowifi_netstack", "sms", "ussi", "ts43", "voice_signal", "voice_record", "call_id", "browser_audio", "multi_standby"},
 	}
 }
 
@@ -71,6 +71,12 @@ func cmdRun(args []string) int {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "mu300-ims-go init failed: %v\n", err)
 		return 1
+	}
+
+	// The service has a 96 MiB cgroup ceiling. Leave room for stacks,
+	// packet queues and temporary recordings. Respect lower user limits.
+	if mgr.group != nil && debug.SetMemoryLimit(-1) > 64<<20 {
+		debug.SetMemoryLimit(64 << 20)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

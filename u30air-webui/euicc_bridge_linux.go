@@ -269,7 +269,7 @@ func euStartLinux(path func(string) string, slot int, active func() int, progres
 	if e != nil {
 		return fail(e)
 	}
-	if !strings.Contains(pin, "+CPIN: READY") && active() == 3-slot {
+	if !strings.Contains(pin, "+CPIN: READY") && active != nil && active() == 3-slot {
 		if _, e = send("AT+SFUN=2", 10); e != nil {
 			return fail(e)
 		}

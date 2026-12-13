@@ -44,6 +44,10 @@ func voStatus() M {
 	st := voLive()
 	raw := voConfig()
 	cfg := voPublic(raw)
+	candidates, _ := voCandidates(raw)
+	if st["state"] == "stopped" {
+		st["multi_blocked"] = voPending()
+	}
 	_, phones := simContacts(st, false)
 	for mask, cid := range voMaskedPolicies(obj(raw["card_policies"])) {
 		if ph := voPhone(phones, cid); ph != "" {
@@ -66,7 +70,7 @@ func voStatus() M {
 		st["message_error"] = "消息历史无法读取，请备份并检查原文件"
 	}
 	libcrypto := slices.ContainsFunc([]string{"/usr/lib/aarch64-linux-gnu/libcrypto.so.3", "/lib/aarch64-linux-gnu/libcrypto.so.3", "/usr/lib/libcrypto.so.3", "/lib/libcrypto.so.3", "/usr/lib/aarch64-linux-gnu/libcrypto.so.1.1"}, commFile)
-	return M{"ok": 1, "config": cfg, "status": st, "presets": profiles, "message_count": count, "probe": voProbeState(),
+	return M{"ok": 1, "multi_candidates": candidates, "config": cfg, "status": st, "presets": profiles, "message_count": count, "probe": voProbeState(),
 		"service_enabled": voService("is-enabled") == nil, "service_active": voService("is-active") == nil,
 		"env": M{"ims_go": info, "tun_available": commFile("/dev/net/tun"), "xfrm_available": commFile("/proc/net/xfrm_stat"), "ip_available": commFile("/usr/sbin/ip") || commFile("/sbin/ip"), "libcrypto": M{"ok": libcrypto, "available": libcrypto}}}
 }
@@ -102,9 +106,19 @@ var (
 )
 
 func voAPI(action string, q M) M {
+	line := str(q["line_id"])
+	switch action {
+	case "ussd", "entitlement", "voice_arm", "call", "reregister":
+		required := action != "reregister" && (action != "call" || strings.EqualFold(strings.TrimSpace(str(q["action"])), "dial"))
+		if err := voLineGuard(q, required); err != nil {
+			return failure(err.Error())
+		}
+	}
 	switch action {
 	case "status":
 		return voStatus()
+	case "multi_ack":
+		return voAcknowledgeSwitch(q)
 	case "probe_status":
 		return M{"ok": 1, "probe": voProbeState()}
 	case "probe":
@@ -130,7 +144,7 @@ func voAPI(action string, q M) M {
 		out["msg"] = result["msg"]
 		return out
 	case "reregister":
-		return voControl(M{"cmd": "reregister"}, 6)
+		return voControl(M{"line_id": line, "cmd": "reregister"}, 6)
 	case "send_sms", "sms_status":
 		if action == "sms_status" {
 			q = maps.Clone(obj(q))
@@ -143,9 +157,9 @@ func voAPI(action string, q M) M {
 		if !slices.Contains([]string{"send", "reply", "close"}, a) || a != "close" && !voUSSI.MatchString(code) {
 			return failure("USSI 操作或指令无效")
 		}
-		return voControl(M{"cmd": "ussd", "action": a, "code": code}, 30)
+		return voControl(M{"line_id": line, "cmd": "ussd", "action": a, "code": code}, 30)
 	case "entitlement":
-		return voControl(M{"cmd": "entitlement"}, 35)
+		return voControl(M{"line_id": line, "cmd": "entitlement"}, 35)
 	case "call":
 		a := strings.ToLower(strings.TrimSpace(str(q["action"])))
 		id, to, digits := str(q["call_id"]), strings.TrimSpace(str(q["to"])), strings.TrimSpace(str(q["digits"]))
@@ -153,7 +167,7 @@ func voAPI(action string, q M) M {
 			a == "dial" && (id != "" || !commPhone.MatchString(to)) || a != "dial" && !voControlID.MatchString(id) || a == "dtmf" && !voTone.MatchString(digits) {
 			return failure("通话操作、通话 ID、被叫号码或按键无效")
 		}
-		return voControl(M{"cmd": "call", "action": a, "call_id": id, "to": to, "digits": digits}, 25)
+		return voControl(M{"line_id": line, "cmd": "call", "action": a, "call_id": id, "to": to, "digits": digits}, 25)
 	case "audio":
 		a, id, sid := str(q["action"]), str(q["call_id"]), str(q["stream_id"])
 		if !slices.Contains([]string{"open", "exchange", "close"}, a) || !voControlID.MatchString(id) || !voControlID.MatchString(sid) {
@@ -169,7 +183,7 @@ func voAPI(action string, q M) M {
 		if action == "voice_disarm" {
 			cmd = "disarm_voice_otp"
 		}
-		r := voControl(M{"cmd": cmd, "seconds": max(30, min(1800, num(q["seconds"], 300)))}, 8)
+		r := voControl(M{"cmd": cmd, "line_id": line, "seconds": max(30, min(1800, num(q["seconds"], 300)))}, 8)
 		out := voStatus()
 		if action == "voice_disarm" && (!truth(r["ok"]) || obj(out["status"])["voice_otp_armed"] != false) {
 			out["ok"], out["error"] = 0, "未确认接听窗口已关闭，请重新检查状态。"+str(r["error"])

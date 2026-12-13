@@ -11,7 +11,10 @@ import (
 
 var errATUnsupported = errors.New("AT FIFO SIM reader is only supported on Linux")
 
-type atFifoReader struct{ expectedICCID string }
+type atFifoReader struct {
+	expectedICCID string
+	selector      *profileSelector
+}
 
 var _ simcard.Reader = (*atFifoReader)(nil)
 
@@ -46,3 +49,5 @@ func (r *atFifoReader) SMSPPDownload(_ context.Context, _ simcard.SMSPPDownloadR
 }
 
 func (r *atFifoReader) Close() error { return nil }
+
+func (r *atFifoReader) profileSlotReady() bool { return false }

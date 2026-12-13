@@ -107,7 +107,7 @@ func finishRecognition(path string, rec MessageRecord) error {
 }
 
 func (m *DaemonManager) persistRecording(ctx context.Context, p voicePlan, rec MessageRecord, audio []byte) {
-	useASR := rec.AudioID != "" && p.GeminiEnabled && strings.TrimSpace(p.GeminiKey) != ""
+	useASR := !p.localOnly && rec.AudioID != "" && p.GeminiEnabled && strings.TrimSpace(p.GeminiKey) != ""
 	if useASR {
 		if p.TargetLang == "" {
 			p.TargetLang = "简体中文"
@@ -117,6 +117,9 @@ func (m *DaemonManager) persistRecording(ctx context.Context, p voicePlan, rec M
 	}
 	if err := appendMessage(m.opts.MessagesPath, rec); err != nil {
 		m.logEvent("warn", "语音记录写入失败")
+		return
+	}
+	if p.localOnly {
 		return
 	}
 	if useASR {
@@ -135,7 +138,7 @@ func (m *DaemonManager) persistRecording(ctx context.Context, p voicePlan, rec M
 			return
 		}
 	}
-	ev := PushEventRecord{VoiceID: rec.ID, Category: "call", Title: fmt.Sprintf("[SIM %d VoWiFi 语音] %s", p.slot, rec.Peer), Body: rec.Text, OTPCode: rec.OTPCode, Caller: rec.Peer, ICCIDMasked: p.iccid, Slot: p.slot}
+	ev := PushEventRecord{LineID: rec.LineID, VoiceID: rec.ID, Category: "call", Title: fmt.Sprintf("[SIM %d VoWiFi 语音] %s", p.slot, rec.Peer), Body: rec.Text, OTPCode: rec.OTPCode, Caller: rec.Peer, ICCIDMasked: p.iccid, Slot: p.slot}
 	if err := appendEventJSONL(m.opts.EventsPath, ev); err != nil {
 		m.logEvent("warn", "语音推送入队失败")
 	}

@@ -237,7 +237,7 @@ func commSMS(q M, slot int, ims bool) M {
 	var entry *commOperation
 	if op != "" {
 		key := strconv.FormatBool(ims) + ":" + op
-		fp := commDigest(string(commJSON([]any{q["slot"], target, body})))
+		fp := commDigest(string(commJSON([]any{q["slot"], str(q["line_id"]), target, body})))
 		commOperations.Lock()
 		now := time.Now()
 		for k, r := range commOperations.items {
@@ -276,7 +276,11 @@ func commSMS(q M, slot int, ims bool) M {
 		if query {
 			cmd, timeout = "sms_status", 5
 		}
-		result = voControl(M{"cmd": cmd, "to": target, "text": body, "operation_id": op}, timeout)
+		if err := voLineGuard(q, true); err != nil {
+			result = failure(err.Error())
+		} else {
+			result = voControl(M{"cmd": cmd, "line_id": str(q["line_id"]), "to": target, "text": body, "operation_id": op}, timeout)
+		}
 	} else {
 		result = muAPI("sms.send", M{"number": target, "text": body, "slot": slot})
 	}
