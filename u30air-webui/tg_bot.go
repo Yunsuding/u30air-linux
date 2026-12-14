@@ -292,7 +292,7 @@ func tgText(s any) string { return html.EscapeString(str(s)) }
 func tgFormat(j pushJob) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "<b>%s</b>\n", tgText(commCut(j.Title, 140)))
-	if card := strings.TrimSpace(str(j.Meta["card_label"]) + " " + str(j.Meta["card_phone"])); card != "" {
+	if card := j.cardTag(); card != "" {
 		fmt.Fprintf(&b, "<i>%s</i>\n", tgText(commCut(card, 100)))
 	}
 	if j.OTP != "" {

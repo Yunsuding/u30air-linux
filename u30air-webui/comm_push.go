@@ -388,11 +388,39 @@ func pushSMTP(conn net.Conn, cfg M, sender, dest *mail.Address, j pushJob) error
 	_ = client.Quit()
 	return nil
 }
-func (j pushJob) content() string {
-	if j.OTP != "" {
-		return "验证码: " + j.OTP + "\n\n" + j.Body
+func (j pushJob) cardTag() string {
+	label := strings.TrimSpace(str(j.Meta["card_label"]))
+	phone := strings.TrimSpace(str(j.Meta["card_phone"]))
+	if label != "" && phone != "" && label != phone && !strings.Contains(label, phone) {
+		return label + " " + phone
 	}
-	return j.Body
+	if label != "" {
+		return label
+	}
+	return phone
+}
+
+func (j pushJob) displayBody() string {
+	card := j.cardTag()
+	if card == "" {
+		return j.Body
+	}
+	prefix := "接收号码: " + card
+	if j.Body == prefix || strings.HasPrefix(j.Body, prefix+"\n") {
+		return j.Body
+	}
+	if j.Body == "" {
+		return prefix
+	}
+	return prefix + "\n" + j.Body
+}
+
+func (j pushJob) content() string {
+	body := j.displayBody()
+	if j.OTP != "" {
+		return "验证码: " + j.OTP + "\n\n" + body
+	}
+	return body
 }
 
 func pushDeliver(ctx context.Context, cfg M, j pushJob, t pushRecipient) (bool, string) {
@@ -405,7 +433,7 @@ func pushDeliver(ctx context.Context, cfg M, j pushJob, t pushRecipient) (bool, 
 		if err != nil {
 			return false, "地址无效"
 		}
-		payload = M{"title": j.Title, "body": j.Body, "group": "U30Air"}
+		payload = M{"title": j.Title, "body": j.displayBody(), "group": "U30Air"}
 		if i := strings.LastIndex(u.Path, "/"); i >= 0 {
 			key := u.Path[i+1:]
 			if key != "push" && key != "" {

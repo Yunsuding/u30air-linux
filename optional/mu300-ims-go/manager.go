@@ -44,6 +44,7 @@ type RuntimeConfig struct {
 	EPDGPort          int    `json:"epdg_port"`
 	ForceNATT         bool   `json:"force_natt"`
 	IPFamily          string `json:"ip_family"`
+	PDNType           string `json:"pdn_type,omitempty"`
 	DHGroup           int    `json:"dh_group"`
 	IPSec3GPP         string `json:"ipsec_3gpp"`
 	SIPTransport      string `json:"sip_transport"`
@@ -154,6 +155,8 @@ func loadCarrierConfigs(carrierDir string) (*ims.CarrierProfiles, *ts43.WFCConfi
 		if jerr := json.Unmarshal(data, cp); jerr == nil {
 			profiles = cp
 			hasIMS = true
+		} else {
+			imsLogger().Warn("跳过无效运营商配置 (ims.json)", "err", jerr)
 		}
 	}
 	if data, err := os.ReadFile(filepath.Join(carrierDir, "wfc.json")); err == nil && len(strings.TrimSpace(string(data))) > 0 {
@@ -161,6 +164,8 @@ func loadCarrierConfigs(carrierDir string) (*ims.CarrierProfiles, *ts43.WFCConfi
 		if jerr := json.Unmarshal(data, wc); jerr == nil {
 			wfc = wc
 			hasWFC = true
+		} else {
+			imsLogger().Warn("跳过无效运营商配置 (wfc.json)", "err", jerr)
 		}
 	}
 	return profiles, wfc, hasIMS, hasWFC
@@ -364,6 +369,7 @@ func (m *DaemonManager) runLine(ctx context.Context, next func()) {
 		m.setRegisteredLocked(false)
 		m.lastError = sessErr.Error()
 		m.registration.failure(sessErr)
+		fk := m.registration.FailureKind
 		m.epdgIP = ""
 		m.innerIP4 = ""
 		m.innerIP6 = ""
@@ -375,6 +381,9 @@ func (m *DaemonManager) runLine(ctx context.Context, next func()) {
 		backoffIdx++
 		if m.group != nil {
 			waitDur = max(waitDur, 30*time.Second)
+		}
+		if fk == "pdn_rejected" || fk == "authorization" {
+			waitDur = max(waitDur, 5*time.Minute)
 		}
 		if !waitInterruptible(ctx, m.reregCh, waitDur) {
 			return
@@ -410,8 +419,21 @@ func (m *DaemonManager) setStopped() {
 	m.writeStatus()
 }
 
+func validIMEI(s string) bool {
+	s = strings.TrimSpace(s)
+	if len(s) < 14 || len(s) > 16 || strings.Trim(s, "0") == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func (m *DaemonManager) resolveIMEI(ctx context.Context) string {
-	if s := strings.TrimSpace(m.opts.IMEI); len(s) >= 14 {
+	if s := strings.TrimSpace(m.opts.IMEI); validIMEI(s) {
 		return s
 	}
 	m.mu.Lock()
@@ -420,13 +442,13 @@ func (m *DaemonManager) resolveIMEI(ctx context.Context) string {
 	reader := m.newReader(slot)
 	qCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
-	if imei, err := reader.ReadIMEI(qCtx); err == nil && imei != "" {
+	if imei, err := reader.ReadIMEI(qCtx); err == nil && validIMEI(imei) {
 		return imei
 	}
-	// Fallback from slot 1 if secondary slot AT returns empty IMEI
+	// Fallback from slot 1 if secondary slot AT returns empty or all-zero IMEI
 	if slot == 2 && m.selector == nil {
 		r1 := newATFIFOReader(1)
-		if imei, err := r1.ReadIMEI(qCtx); err == nil && imei != "" {
+		if imei, err := r1.ReadIMEI(qCtx); err == nil && validIMEI(imei) {
 			return imei
 		}
 	}

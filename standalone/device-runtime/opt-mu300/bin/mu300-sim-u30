@@ -204,6 +204,23 @@ sequence() {
         sleep 1
     done
     ready "$target" || return 1
+    if [ "$target" = 1 ] && [ ! -e "$R/sim2-standby-mode" ] && [ -s /etc/mu300/sim2-standby-orig-m1 ]; then
+        local saved_m1 m_resp m_pair cur_m0 cur_m1
+        saved_m1=$(tr -cd '0-9' < /etc/mu300/sim2-standby-orig-m1 2>/dev/null || true)
+        if [ -n "$saved_m1" ] && [ "${#saved_m1}" -le 3 ]; then
+            m_resp=$(cmd "$(main 0)" 'AT+SPTESTMODE?' 4 2>/dev/null | tr -d '\r' || true)
+            m_pair=$(sed -n 's/^+SPTESTMODE: *\([0-9][0-9]*\), *\([0-9][0-9]*\).*/\1,\2/p' <<< "$m_resp" | sed -n 1p)
+            if [ -n "$m_pair" ]; then
+                cur_m0=${m_pair%,*}
+                cur_m1=${m_pair#*,}
+                if [ "$cur_m1" = "$saved_m1" ]; then
+                    rm -f /etc/mu300/sim2-standby-orig-m1
+                elif cmd "$(main "$target")" "AT+SPACTCARD=$target;+SPTESTMODEM=${cur_m0},${saved_m1}" 6 >/dev/null; then
+                    rm -f /etc/mu300/sim2-standby-orig-m1
+                fi
+            fi
+        fi
+    fi
     # the mark that makes a later plain SIM1 dial take the data route back (lib/sim-config.sh)
     [ "$target" != 1 ] || sim_route_mark_set || return 1
     cmd "$(data "$target")" 'AT+SPSWDATA' >/dev/null || return 1

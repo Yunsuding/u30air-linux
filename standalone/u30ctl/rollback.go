@@ -48,6 +48,40 @@ func updatePaths(files release) string {
 	return strings.Join(paths, "\n") + "\n"
 }
 
+// Previous live standby runtime set (prior to deferred secondary RF & SIM2 RAT 152 deferral).
+var prevStandby = map[string]string{
+	"/opt/mu300/bin/mobile-data":         "29080afd1a8531079ade2d4723c08e7e57fcce8bb8fdd7b80224f607d551f385",
+	"/opt/mu300/bin/mu300-atd":           "8de9c5830eedb29cc8b5e9bd180e206bfbce034013b3e8fbe01737a951e96114",
+	"/opt/mu300/bin/mu300-sim":           "1a7c448ead814da1e3547cfc4b05d11adf810a2dd556744023225d1cdca7e0f7",
+	"/opt/mu300/bin/mu300-sim-boot-prep": "7713548266f8fedcf469cab0681917c41230486f17ebeea8a21834b99c2a7826",
+	"/opt/mu300/bin/mu300-sim-radio":     "ed6ac003d6c099538838e086fd56e6ef0d64f87a3016ad71d98c251af6377d62",
+	"/opt/mu300/bin/mu300-sim-u30":       "816a1f6827a22db600de2290d66b979cc26d557ffc0c6eec89a866d6bd37bcf8",
+	"/opt/mu300/bin/mu300-sim2-start":    "19319390e1c8d19f5f37b6bd15ad279bc0a87e7382ce7bd214f7831062619e58",
+	"/opt/mu300/bin/mu300-sim2-warmup":   "7f85ad120a63f313ea60717561f0b7fb29bd18bfb1951c9c53e1c555df092125",
+	"/opt/mu300/bin/mu300-ussd":          "a11842989581c1474fdf938cf73d44b06c83365e972983bd94da2e137f33c5af",
+	"/opt/mu300/bin/sms":                 "248545eb773f97c5b02ce44d155af90a570e2f1f1fbdd3dd2579490bda641213",
+}
+
+func auditedStandbySet(files release) bool {
+	for _, set := range []map[string]string{priorStandby, prevStandby} {
+		if len(set) == 0 {
+			continue
+		}
+		matched := true
+		for path, hash := range set {
+			data, ok := files[path]
+			if !ok || digest(data) != hash {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return true
+		}
+	}
+	return false
+}
+
 // The first Ubuntu standby release predates the watchdog reboot guard.
 // Pin both the 23-file snapshot and its 21-file update counterpart:
 // an ordinary deploy omits the IMS program and unit if both are unchanged.
@@ -118,20 +152,23 @@ func rollbackRelease(root, name string) (release, error) {
 		delete(allowed, imsBin)
 		delete(allowed, imsUnit)
 	}
-	present, legacy := 0, 0
-	for path, hash := range priorStandby {
+	present, matchedAllowed := 0, 0
+	for path := range priorStandby {
 		if data, ok := files[path]; ok {
 			present++
-			if digest(data) == hash {
-				legacy++
+			if bytes.Equal(allowed[path], data) {
+				matchedAllowed++
 			}
 		}
 	}
+	auditedStandby := present == len(priorStandby) && auditedStandbySet(files)
 	if present == 0 { // Pre-standby archives did not replace these scripts.
 		for path := range priorStandby {
 			delete(allowed, path)
 		}
-	} else if present != len(priorStandby) || (legacy != 0 && legacy != present) {
+	} else if present != len(priorStandby) {
+		return nil, errors.New("双待运行时原件缺失或混用版本")
+	} else if !auditedStandby && matchedAllowed != 0 && matchedAllowed != present && !firstStandbyRuntime(files) {
 		return nil, errors.New("双待运行时原件缺失或混用版本")
 	}
 	if !hasPaths || !hasMissing || len(missing) != 0 || string(paths) != updatePaths(allowed) || len(files) != len(allowed) {
@@ -146,7 +183,7 @@ func rollbackRelease(root, name string) (release, error) {
 				return nil, fmt.Errorf("部署原件中的 Go 程序不匹配 %s", p)
 			}
 		default:
-			if _, ok := priorStandby[p]; ok && legacy == len(priorStandby) {
+			if _, ok := priorStandby[p]; ok && auditedStandby {
 				continue
 			}
 			if p == "/opt/mu300/bin/mobile-data" && !bytes.Equal(allowed[p], b) && firstStandbyRuntime(files) {

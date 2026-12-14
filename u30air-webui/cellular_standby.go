@@ -100,6 +100,10 @@ func simStandbyStatus() M {
 		if state == "" {
 			state = "starting"
 		}
+		if state == "deferred" {
+			s.radio = "off"
+			s.registration = "等待主卡上线后启动"
+		}
 		if state == "ready" && !commStandbyReady() {
 			state = "broker_missing"
 		}

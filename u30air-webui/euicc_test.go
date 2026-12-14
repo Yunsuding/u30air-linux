@@ -23,8 +23,9 @@ const (
 
 func simSandbox(t *testing.T) {
 	t.Helper()
-	oldRoot, oldRun, oldOpen := testRoot, commandMock, euOpen
+	oldRoot, oldRun, oldEnvMock, oldOpen := testRoot, commandMock, commandEnvMock, euOpen
 	testRoot = t.TempDir()
+	commandEnvMock = nil
 	oldCache, oldAt, oldJob := euState.view, euState.at, euState.job
 	oldAccepted, oldRequest := euState.accepted, euState.request
 	euState.accepted = nil
@@ -36,7 +37,7 @@ func simSandbox(t *testing.T) {
 	simState.flash = M{"phase": "idle", "running": false}
 	simClearTraffic()
 	t.Cleanup(func() {
-		testRoot, commandMock, euOpen = oldRoot, oldRun, oldOpen
+		testRoot, commandMock, commandEnvMock, euOpen = oldRoot, oldRun, oldEnvMock, oldOpen
 		euState.view, euState.at, euState.job = oldCache, oldAt, oldJob
 		euState.accepted, euState.request = oldAccepted, oldRequest
 		simState.live, simState.flash = oldLive, oldFlash

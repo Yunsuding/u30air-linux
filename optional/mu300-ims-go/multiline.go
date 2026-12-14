@@ -48,7 +48,7 @@ func (m *DaemonManager) configureLines() error {
 	// inherited by unrelated subscriptions. Use per-card policy or PLMN.
 	settings := *m.startup
 	settings.fields = maps.Clone(m.startup.fields)
-	for _, key := range strings.Fields("epdg_host ims_domain apn smsc epdg_port force_natt ip_family dh_group ipsec_3gpp sip_transport dpd_interval nat_keepalive reg_expires") {
+	for _, key := range strings.Fields("epdg_host ims_domain apn smsc epdg_port force_natt ip_family pdn_type dh_group ipsec_3gpp sip_transport dpd_interval nat_keepalive reg_expires") {
 		delete(settings.fields, key)
 	}
 	settings.fields["preset"] = json.RawMessage(`"auto"`)

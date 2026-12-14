@@ -45,7 +45,7 @@ func voStatus() M {
 	voNetworkHints(st)
 	raw := voConfig()
 	cfg := voPublic(raw)
-	candidates, _ := voCandidates(raw)
+	candidates, known := voCandidates(raw)
 	if st["state"] == "stopped" {
 		st["multi_blocked"] = voPending()
 	}
@@ -53,6 +53,13 @@ func voStatus() M {
 	for mask, cid := range voMaskedPolicies(obj(raw["card_policies"])) {
 		if ph := voPhone(phones, cid); ph != "" {
 			obj(obj(cfg["card_policies"])[mask])["phone"] = ph
+		}
+	}
+	for _, row := range candidates {
+		lid := str(row["line_id"])
+		cid := known[lid]
+		if ph := cmp.Or(voPhone(phones, cid), phones[lid]); ph != "" {
+			row["phone"] = ph
 		}
 	}
 	info, profiles := voProfiles()
@@ -218,6 +225,21 @@ func voProbeState() M {
 	defer voProbeTask.Unlock()
 	return maps.Clone(voProbeTask.state)
 }
+func voSavedSocksEndpoint(cfg M, host string, port int) bool {
+	if host == "" {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(str(cfg["socks5_host"])), host) && num(cfg["socks5_port"], 1080) == port {
+		return true
+	}
+	for _, v := range obj(cfg["card_policies"]) {
+		pol := obj(v)
+		if strings.EqualFold(strings.TrimSpace(str(pol["socks5_host"])), host) && num(pol["socks5_port"], 1080) == port {
+			return true
+		}
+	}
+	return false
+}
 func voProbe(q M, syncRun bool) M {
 	cfg := voConfig()
 	preset := str(q["preset"])
@@ -237,7 +259,30 @@ func voProbe(q M, syncRun bool) M {
 	if len(modes) == 0 || slices.Contains(modes, "auto") {
 		modes = []string{"default", "direct"}
 	}
-	if str(cfg["socks5_host"]) != "" && !slices.Contains(modes, "socks5") {
+	ephemeralSocks := false
+	socksHost := str(cfg["socks5_host"])
+	socksPort := num(cfg["socks5_port"], 1080)
+	socksUser := str(cfg["socks5_user"])
+	if raw, ok := q["socks5_host"]; ok {
+		ephemeralSocks = true
+		socksHost = strings.TrimSpace(str(raw))
+		if !voHost.MatchString(socksHost) {
+			return failure("无效域名或地址 (socks5_host)")
+		}
+	}
+	if raw, ok := q["socks5_port"]; ok {
+		ephemeralSocks = true
+		p, perr := strconv.Atoi(str(raw))
+		if perr != nil || p < 1 || p > 65535 {
+			return failure("socks5_port 必须在 1~65535 之间")
+		}
+		socksPort = p
+	}
+	if raw, ok := q["socks5_user"]; ok {
+		ephemeralSocks = true
+		socksUser = commCut(strings.TrimSpace(str(raw)), 128)
+	}
+	if socksHost != "" && !slices.Contains(modes, "socks5") {
 		modes = append(modes, "socks5")
 	}
 	for _, m := range modes {
@@ -277,8 +322,35 @@ func voProbe(q M, syncRun bool) M {
 		return failure("探活超时必须大于 0 且不超过 30 秒")
 	}
 	request := M{"action": "probe", "host": host, "modes": modes, "ports": ports, "family": family, "group": dh, "timeout": timeout}
+	socksPass := str(cfg["socks5_pass"])
 	run := func() M {
-		return voInspect(request, time.Duration(8+int(timeout*float64(len(modes)*(1+len(ports)))))*time.Second)
+		dur := time.Duration(8+int(timeout*float64(len(modes)*(1+len(ports))))) * time.Second
+		if ephemeralSocks {
+			tmp, terr := os.CreateTemp("", "mu300-probe-*.json")
+			if terr != nil {
+				return failure("无法创建探活临时配置")
+			}
+			tmpPath := tmp.Name()
+			defer os.Remove(tmpPath)
+			if err := tmp.Chmod(0600); err != nil {
+				_ = tmp.Close()
+				return failure("无法创建探活临时配置")
+			}
+			tmpCfg := M{"socks5_host": socksHost, "socks5_port": socksPort, "socks5_user": socksUser, "socks5_pass": ""}
+			if socksHost != "" && voSavedSocksEndpoint(cfg, socksHost, socksPort) {
+				tmpCfg["socks5_pass"] = socksPass
+			}
+			payload := commJSON(tmpCfg)
+			if _, werr := tmp.Write(payload); werr != nil {
+				_ = tmp.Close()
+				return failure("无法写入探活临时配置")
+			}
+			if cerr := tmp.Close(); cerr != nil {
+				return failure("无法关闭探活临时配置")
+			}
+			return voInspectEnv(request, dur, []string{"MU300_VOWIFI_CONF=" + tmpPath})
+		}
+		return voInspect(request, dur)
 	}
 	if syncRun {
 		return run()

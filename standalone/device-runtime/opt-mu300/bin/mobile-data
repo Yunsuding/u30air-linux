@@ -567,6 +567,7 @@ radio_on_locked() {
         "$PLUGIN_LOCK" replay early ||
             radio_say "early lock replay unverified; late fallback remains armed"
     fi
+    standby_restore_orig_m1 || true
     radio_say "the AT channel answers and the radio is off; sending AT+SFUN=4"
     t0=$SECONDS
     at 'AT+SFUN=4' "${MU300_SFUN_TIMEOUT:-20}" >/dev/null || true
@@ -1359,6 +1360,7 @@ up_locked() {
         printf 'IFACE=%s\nIP=%s\nPREFIX=%s\nDNS1=%s\nDNS2=%s\nIID6=%s\nV6ONLY=%s\n' "$IFACE" "$ip4" "$prefix" \
             "$dns1" "$dns2" "$iid" "$V6ONLY"
         operator_log
+        standby_trigger_secondary
         return 0
     fi
     ip link set "$IFACE" up
@@ -1393,6 +1395,7 @@ NFT
     led_up
     echo "mobile data up on $IFACE ($(addr_shown))"
     operator_log
+    standby_trigger_secondary
     # a VPN that started before this bearer was up is started again (FINDINGS 176; OpenWrt: its ifup hotplug)
     ( "${MU300_VPN_UPLINK:-/opt/mu300/bin/mu300-vpn-uplink}" "$IFACE" ) </dev/null >/dev/null 2>&1 &
 }
@@ -1668,8 +1671,51 @@ downlink_evidence() {
         at "AT+CGACT?" 4 2>/dev/null | tr -d '\r' | grep '^+CGACT' || true
         at "AT+CGPADDR=$CID" 4 2>/dev/null | tr -d '\r' | grep '^+CGPADDR' || true
         at 'AT+CEREG?' 4 2>/dev/null | tr -d '\r' | grep '^+CEREG' || true
+        at 'AT+C5GREG?' 4 2>/dev/null | tr -d '\r' | grep '^+C5GREG' || true
+        at 'AT+SPTESTMODE?' 4 2>/dev/null | tr -d '\r' | grep '^+SPTESTMODE' || true
+        at 'AT+SPSWDATA?' 4 2>/dev/null | tr -d '\r' | grep '^+SPSWDATA' || true
+        if [ -e /run/mu300/sim2-standby-mode ]; then
+            echo "sim2_standby_state=$(cat /run/mu300/sim2-standby-state 2>/dev/null || true)"
+            if [ -p /run/mu300-at4/cmd ]; then
+                for _c in 'AT+CFUN?' 'AT+CEREG?' 'AT+C5GREG?'; do
+                    MU300_AT_DIR=/run/mu300-at4 MU300_AT_LOCK_WAIT=1 /opt/mu300/bin/mu300-at -t 2 "$_c" 2>/dev/null | tr -d '\r' | grep '^+' || true
+                done
+            fi
+        fi
+        grep -E 'sipa|62:' /proc/interrupts 2>/dev/null || true
+        grep -E 'sipa_(eth0|eth8|dummy)' /proc/net/dev 2>/dev/null || true
+        head -n 20 /sys/kernel/debug/sipa_dummy/stats 2>/dev/null || true
         dmesg 2>/dev/null | grep -E 'sipa_dele|sipa_rm: SIPA_RM_RES_(PROD|CONS_WWAN)' | tail -n 8 || true
     } >> "$DL_LOG" 2>/dev/null || true
+}
+standby_restore_orig_m1() {
+    local f=${MU300_STANDBY_ORIG_M1:-/etc/mu300/sim2-standby-orig-m1} saved resp pair m0 m1
+    ! standby_protected && [ -s "$f" ] || return 0
+    saved=$(tr -cd '0-9' < "$f" 2>/dev/null || true)
+    case $saved in ''|*[!0-9]*) return 0 ;; esac
+    [ "${#saved}" -le 3 ] || return 0
+    resp=$(at 'AT+SPTESTMODE?' 4 2>/dev/null | tr -d '\r') || return 1
+    [ "$(printf '%s\n' "$resp" | tail -n 1)" = OK ] || return 1
+    pair=$(printf '%s\n' "$resp" | sed -n 's/^+SPTESTMODE: *\([0-9][0-9]*\), *\([0-9][0-9]*\).*/\1,\2/p' | sed -n 1p)
+    [ -n "$pair" ] || return 1
+    m0=${pair%,*} m1=${pair#*,}
+    if [ "$m1" = "$saved" ]; then
+        rm -f "$f" 2>/dev/null || true
+        return 0
+    fi
+    if at "AT+SPTESTMODEM=${m0},${saved}" 5 2>/dev/null | tr -d '\r' | grep -x OK >/dev/null; then
+        radio_say "restored saved SIM2 mode ($m0,$saved) outside standby"
+        rm -f "$f" 2>/dev/null || true
+    fi
+}
+standby_trigger_secondary() {
+    local start_bin=${MU300_SIM2_START_BIN:-/opt/mu300/bin/mu300-sim2-start}
+    [ -e /run/mu300/sim2-standby-mode ] || return 0
+    [ ! -e /run/mu300/sim2-standby-rf.attempted ] || return 0
+    [ ! -e /run/mu300/sim-switching ] && [ ! -e /run/mu300/sim-active-unknown ] || return 0
+    [ "$(cat /run/mu300/sim2-standby-state 2>/dev/null || true)" = deferred ] || return 0
+    [ -x "$start_bin" ] || return 0
+    ( MU300_RADIO_LOCK_WAIT=${MU300_RADIO_LOCK_WAIT:-10} "$0" radio-locked "$start_bin" --standby-secondary ) </dev/null >/dev/null 2>&1 &
 }
 # The way back, one step per stall; each step gets a new reference, so the next one comes MU300_DL_STALL_SECS after
 # it at the earliest. A step that does not apply here is passed over in the same round:
@@ -1823,6 +1869,13 @@ watch() {
         fi
         [ -e /run/mu300/sim-switching ] && continue
         [ -e /run/mu300/sim-active-unknown ] && continue
+        if [ -e /run/mu300/sim2-standby-mode ] && [ ! -e /run/mu300/sim2-standby-rf.attempted ] &&
+            [ "$(cat /run/mu300/sim2-standby-state 2>/dev/null || true)" = deferred ] &&
+            ! lock_owner_alive "$(readlink "$UPLOCK" 2>/dev/null || true)" &&
+            [ -r /proc/uptime ] &&
+            [ "$(awk '{ print int($1) }' /proc/uptime 2>/dev/null || echo 0)" -ge "${MU300_STANDBY_RF_FALLBACK_SECS:-90}" ]; then
+            standby_trigger_secondary
+        fi
         # A live switch publishes the slot only after its RF and routing gates pass. The same when the dual-SIM
         # boot gave up for SIM1 in this boot (mu300-sim2-warmup: the freeze goes, the card may stay the same):
         # this process chose its channels and its radio rules at its start, so it starts over.

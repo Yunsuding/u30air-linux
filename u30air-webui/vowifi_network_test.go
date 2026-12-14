@@ -2,6 +2,7 @@ package main
 
 import (
 	"maps"
+	"strings"
 	"testing"
 	"time"
 )
@@ -84,5 +85,19 @@ func TestVoPrivateAuthorizationNotify(t *testing.T) {
 	voNetworkHints(single)
 	if single["last_error"] != a["last_error"] {
 		t.Fatal("single line missing")
+	}
+
+	const raw8192 = "connecting swu session: opening final ike_auth response: opening response: parsing payload chain: invalid syntax: parsing notify: notify payload with spi requires existing child sa notify type, got 8192"
+	for _, msg := range []string{raw8192 + "0", "timeout 8192"} {
+		st := row(msg)
+		voNetworkHints(st)
+		if st["last_error"] != msg || obj(st["registration"])["failure_kind"] != "tunnel" {
+			t.Fatal("unrelated 8192 failure misclassified:", msg)
+		}
+	}
+	s8192 := row(raw8192)
+	voNetworkHints(s8192)
+	if obj(s8192["registration"])["failure_kind"] != "pdn_rejected" || !strings.Contains(str(s8192["last_error"]), "8192") {
+		t.Fatal("8192 rejection not classified:", s8192)
 	}
 }

@@ -145,6 +145,9 @@ func normalizeProfile(row map[string]any, fallback string, builtins map[string]c
 	if v := profileString(row["ip_family"]); v == "ipv4" || v == "ipv6" || v == "dual" {
 		p.defaults.IPFamily = v
 	}
+	if v := strings.ToLower(profileString(row["pdn_type"])); v == "ipv4" || v == "ipv6" || v == "ipv4v6" || v == "dual" {
+		p.defaults.PDNType = v
+	}
 	if v := profileString(row["ipsec_3gpp"]); v == "auto" || v == "on" || v == "off" {
 		p.defaults.IPSec3GPP = v
 	}

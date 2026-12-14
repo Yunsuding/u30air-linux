@@ -54,6 +54,14 @@ func (r *registrationStats) failure(err error) {
 		r.FailureKind = "timeout"
 	case strings.Contains(msg, "sim "), strings.Contains(msg, "iccid"), strings.Contains(msg, "imei"), strings.Contains(msg, "卡槽"):
 		r.FailureKind = "sim"
+	case strings.Contains(msg, "notify type, got 8192"),
+		strings.Contains(msg, "pdn_connection_rejection"),
+		strings.Contains(msg, "pdn connection rejected"):
+		r.FailureKind = "pdn_rejected"
+	case strings.Contains(msg, "notify type, got 9003"),
+		strings.Contains(msg, "authorization_rejected"),
+		strings.Contains(msg, "authorization rejected"):
+		r.FailureKind = "authorization"
 	case strings.Contains(msg, "ike"), strings.Contains(msg, "epdg"):
 		r.FailureKind = "tunnel"
 	case network != nil:

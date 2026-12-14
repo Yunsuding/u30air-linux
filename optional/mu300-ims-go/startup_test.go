@@ -152,6 +152,13 @@ func TestInvalidCardAndConfig(t *testing.T) {
 	if !blankSIM("89111111111111111111", "234151234567890") || !blankSIM("8944109900001234", "001010123456063") || blankSIM("8944109900001234", "234151234567890") {
 		t.Fatal("seed detection")
 	}
+	if validIMEI("000000000000000") || validIMEI("123") || !validIMEI("867328000000011") {
+		t.Fatal("IMEI validation")
+	}
+	pm := startupManager(t, `{"preset":"auto","pdn_type":"ipv6"}`, RunOptions{})
+	if tun := pm.cfg.tunnelConfig(false); tun.PDNType != 2 { // handshake.PDNTypeIPv6 == 2
+		t.Fatalf("unexpected PDNType: %d", tun.PDNType)
+	}
 	raw := []byte{0x98, 0x44, 0x01, 0x99, 0x00, 0x00, 0x21, 0x43}
 	if !matchesICCID("8944109900001234", raw) || matchesICCID("8944109900005678", raw) || matchesICCID("8944109900001234", nil) {
 		t.Fatal("SIM change guard")

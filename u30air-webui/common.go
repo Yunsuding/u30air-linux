@@ -108,6 +108,7 @@ func failure(msg string) M { return M{"ok": 0, "error": msg} }
 // Only set by isolated tests. Never redirect privileged file paths through environment variables.
 var testRoot string
 var commandMock func(time.Duration, []byte, string, ...string) (string, error)
+var commandEnvMock func(time.Duration, []string, []byte, string, ...string) (string, error)
 
 func pathFor(name string) string {
 	if testRoot == "" {
@@ -185,6 +186,9 @@ func runInput(t time.Duration, input []byte, name string, args ...string) (strin
 	return runEnv(t, nil, input, name, args...)
 }
 func runEnv(t time.Duration, env []string, input []byte, name string, args ...string) (string, error) {
+	if commandEnvMock != nil {
+		return commandEnvMock(t, env, input, name, args...)
+	}
 	if commandMock != nil {
 		return commandMock(t, input, name, args...)
 	}

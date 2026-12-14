@@ -88,6 +88,50 @@ func TestVPNOverlayAdaptiveAndPolicyOrder(t *testing.T) {
 	}
 }
 
+func TestVPNOverlayExtraProxyDomainsOverrideDirect(t *testing.T) {
+	n := vpnFixtureNetwork(t)
+	for _, id := range []string{"one", "two"} {
+		vpnSeed(t, n, id, id)
+	}
+	vpnPut(t, n, vpnProfiles+"/two/config.yaml", vpnSubYAML(vpnFixture)+"- GEOSITE,cn,DIRECT\n")
+	vpnPut(t, n, n.panel+"/vpn_overlay.json", vpnJSON(M{
+		"enabled":              true,
+		"default_group":        "fast",
+		"extra_direct_domains": []string{"direct.example.org"},
+		"extra_proxy_domains":  []string{"probe.example.com", "probe.example.com", "bad,domain"},
+		"sources": M{
+			"home":   M{"id": "one", "group": "home"},
+			"direct": M{"id": "two", "group": "fast"},
+		},
+	}))
+	vpnPut(t, n, vpnPolicies, vpnJSON(M{
+		"default_group": "DIRECT",
+		"clients":       []M{{"ip": "192.168.78.5", "group": "DIRECT"}},
+	}))
+	result := n.mergeLocked(false)
+	if !truth(result["ok"]) {
+		t.Fatalf("merge failed: %v", result)
+	}
+	text := n.read(vpnMerged + "/config.yaml")
+	if strings.Contains(text, "bad,domain") {
+		t.Fatalf("invalid domain leaked into config: %s", text)
+	}
+	rules := vpnParseYAML(text).rules
+	proxyRule := "DOMAIN-SUFFIX,probe.example.com,fast"
+	if count := strings.Count(text, proxyRule); count != 1 {
+		t.Fatalf("expected 1 %q, got %d in %s", proxyRule, count, text)
+	}
+	idxClient := slices.Index(rules, "SRC-IP-CIDR,192.168.78.5/32,DIRECT")
+	idxProxy := slices.Index(rules, proxyRule)
+	idxSubnet := slices.Index(rules, "IP-CIDR,192.168.78.0/24,DIRECT,no-resolve")
+	idxExtraDirect := slices.Index(rules, "DOMAIN-SUFFIX,direct.example.org,DIRECT")
+	idxUpstreamDirect := slices.Index(rules, "DOMAIN-SUFFIX,example.com,DIRECT")
+	idxGeoSiteCN := slices.Index(rules, "GEOSITE,cn,DIRECT")
+	if idxClient != 0 || idxProxy <= idxClient || idxProxy >= idxSubnet || idxSubnet >= idxExtraDirect || idxExtraDirect >= idxUpstreamDirect || idxGeoSiteCN <= idxProxy {
+		t.Fatalf("unexpected rule order: %v", rules)
+	}
+}
+
 func TestVPNLegacyDigestAndStandaloneMigration(t *testing.T) {
 	n := vpnFixtureNetwork(t)
 	vpnSeed(t, n, "one", "分组📡")

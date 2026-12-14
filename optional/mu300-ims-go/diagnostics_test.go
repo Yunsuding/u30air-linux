@@ -22,6 +22,8 @@ func TestRegistrationDiagnostics(t *testing.T) {
 		{&net.DNSError{Err: "private", IsTimeout: true}, "dns"},
 		{&sip.ResponseError{StatusCode: 403, ReasonPhrase: "private"}, "sip"},
 		{errors.New("IKE negotiation failed private"), "tunnel"},
+		{errors.New("opening final ike_auth response: parsing notify: notify payload with spi requires existing child sa notify type, got 8192"), "pdn_rejected"},
+		{errors.New("opening final ike_auth response: parsing notify: notify payload with spi requires existing child sa notify type, got 9003"), "authorization"},
 		{errors.New("ICCID private"), "sim"},
 		{errors.New("private"), "other"},
 	} {
@@ -60,5 +62,23 @@ func TestAudioJitterAndSequenceWrap(t *testing.T) {
 	a.observe(now.Add(time.Second), 2, 1300, 0, 8000)
 	if a.gaps != 1 || a.jitter != 0 || a.samples != 0 {
 		t.Fatal(a)
+	}
+}
+
+func TestValidIMEI(t *testing.T) {
+	for _, tc := range []struct {
+		imei string
+		want bool
+	}{
+		{"355113215251978", true},
+		{" 35511321525197 ", true},
+		{"000000000000000", false},
+		{"35511321525197a", false},
+		{"1234567890123", false},
+		{"12345678901234567", false},
+	} {
+		if got := validIMEI(tc.imei); got != tc.want {
+			t.Fatalf("validIMEI(%q) = %v, want %v", tc.imei, got, tc.want)
+		}
 	}
 }

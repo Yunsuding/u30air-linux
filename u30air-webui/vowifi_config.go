@@ -49,7 +49,7 @@ var (
 	voAPN        = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,98}[A-Za-z0-9])?$`)
 	voModel      = regexp.MustCompile(`^[A-Za-z0-9._-]{2,80}$`)
 	voID         = regexp.MustCompile(`^[0-9A-F]{15,22}$`)
-	voPresetKeys = strings.Fields("epdg_host ims_domain apn epdg_port force_natt ip_family dh_group ipsec_3gpp sip_transport dpd_interval nat_keepalive reg_expires")
+	voPresetKeys = strings.Fields("epdg_host ims_domain apn epdg_port force_natt ip_family pdn_type dh_group ipsec_3gpp sip_transport dpd_interval nat_keepalive reg_expires")
 	voPolicyKeys = append(slices.Clone(voPresetKeys), strings.Fields("engine preset route_mode smsc socks5_host socks5_port socks5_user auto_start_on_switch")...)
 	voCatalog    = struct {
 		sync.Mutex
@@ -60,8 +60,12 @@ var (
 )
 
 func voInspect(q M, timeout time.Duration) M {
-	text, err := runInput(timeout, commJSON(q), voEngine, "inspect")
-	// runInput captures stderr too. SIM initialization may emit diagnostic
+	return voInspectEnv(q, timeout, nil)
+}
+
+func voInspectEnv(q M, timeout time.Duration, env []string) M {
+	text, err := runEnv(timeout, env, commJSON(q), voEngine, "inspect")
+	// runEnv captures stderr too. SIM initialization may emit diagnostic
 	// lines before the one JSON response written on stdout.
 	text = strings.TrimSpace(text)
 	text = text[strings.LastIndexByte(text, '\n')+1:]
@@ -121,7 +125,7 @@ func voPreset(id string) M {
 }
 
 func voDefaults() M {
-	return M{"multi_enabled": false, "multi_profiles": []string{}, "busy_call_mode": "reject", "engine": "ims-go", "slot": 2, "preset": "vodafone_nl", "route_mode": "auto", "epdg_host": "epdg.epc.mnc004.mcc204.pub.3gppnetwork.org", "ims_domain": "ims.mnc004.mcc204.3gppnetwork.org", "apn": "ims", "smsc": "", "epdg_port": 500, "force_natt": true, "ip_family": "ipv4", "dh_group": 14, "ipsec_3gpp": "auto", "sip_transport": "udp", "dpd_interval": 120, "nat_keepalive": 25, "reg_expires": 3600, "subscribe_reg": true, "reject_calls": true, "reject_code": 486, "call_mode": "reject", "voice_max_duration": 35, "voice_silence_hangup": 5, "voice_auto_dtmf": "", "voice_auto_dtmf_delay": 3, "voice_whitelist": "", "voice_auto_disarm": true, "gemini_enabled": false, "gemini_api_key": "", "gemini_model": voGeminiModel, "gemini_api_base": voGeminiURL, "gemini_target_lang": "简体中文", "push_sms": true, "push_calls": true, "socks5_host": "", "socks5_port": 1080, "socks5_user": "", "socks5_pass": "", "auto_start_on_switch": false, "card_policies": M{}}
+	return M{"multi_enabled": false, "multi_profiles": []string{}, "busy_call_mode": "reject", "engine": "ims-go", "slot": 2, "preset": "vodafone_nl", "route_mode": "auto", "epdg_host": "epdg.epc.mnc004.mcc204.pub.3gppnetwork.org", "ims_domain": "ims.mnc004.mcc204.3gppnetwork.org", "apn": "ims", "smsc": "", "epdg_port": 500, "force_natt": true, "ip_family": "ipv4", "pdn_type": "auto", "dh_group": 14, "ipsec_3gpp": "auto", "sip_transport": "udp", "dpd_interval": 120, "nat_keepalive": 25, "reg_expires": 3600, "subscribe_reg": true, "reject_calls": true, "reject_code": 486, "call_mode": "reject", "voice_max_duration": 35, "voice_silence_hangup": 5, "voice_auto_dtmf": "", "voice_auto_dtmf_delay": 3, "voice_whitelist": "", "voice_auto_disarm": true, "gemini_enabled": false, "gemini_api_key": "", "gemini_model": voGeminiModel, "gemini_api_base": voGeminiURL, "gemini_target_lang": "简体中文", "push_sms": true, "push_calls": true, "socks5_host": "", "socks5_port": 1080, "socks5_user": "", "socks5_pass": "", "auto_start_on_switch": false, "card_policies": M{}}
 }
 
 func voConfig() M {
@@ -194,6 +198,9 @@ func voPublic(cfg M) M {
 		delete(p, "socks5_pass")
 		delete(p, "gemini_api_key")
 		p["iccid_suffix"] = voTail(k)
+		if lid := voLineID(k); lid != "" {
+			p["line_id"] = lid
+		}
 		dest[masked] = p
 	}
 	out["card_policies"], out["card_policy_count"] = dest, len(dest)
@@ -240,9 +247,12 @@ func voPatchFields(cfg, q M) error {
 			cfg[k] = n
 		}
 	}
-	for k, options := range map[string]string{"route_mode": "auto default direct socks5", "ip_family": "ipv4 ipv6", "ipsec_3gpp": "auto on off", "sip_transport": "udp tcp", "dh_group": "2 5 14 15 16 19 20 21", "reject_code": "486 603 480", "call_mode": "reject otp_window auto_answer manual"} {
+	for k, options := range map[string]string{"route_mode": "auto default direct socks5", "ip_family": "ipv4 ipv6", "pdn_type": "auto ipv4 ipv6 ipv4v6", "ipsec_3gpp": "auto on off", "sip_transport": "udp tcp", "dh_group": "2 5 14 15 16 19 20 21", "reject_code": "486 603 480", "call_mode": "reject otp_window auto_answer manual"} {
 		if raw, ok := q[k]; ok {
 			v := strings.ToLower(strings.TrimSpace(str(raw)))
+			if k == "pdn_type" && v == "" {
+				v = "auto"
+			}
 			if !slices.Contains(strings.Fields(options), v) {
 				return fmt.Errorf("%s 的设置无效", k)
 			}
@@ -365,7 +375,8 @@ func voPolicy(cfg M, id, label string, remove bool) error {
 	if !voID.MatchString(id) {
 		return errors.New("无效的 ICCID 格式（需为 15~22 位数字或 HEX 字符）")
 	}
-	p := M{"label": commCut(strings.TrimSpace(label), 40), "updated_at": commNow()}
+	label = cmp.Or(strings.TrimSpace(label), str(obj(policies[id])["label"]))
+	p := M{"label": commCut(label, 40), "updated_at": commNow()}
 	for _, k := range voPolicyKeys {
 		p[k] = cfg[k]
 	}
@@ -440,14 +451,71 @@ func voChange(action string, q M) M {
 			id = cmp.Or(str(q["key"]), id)
 			msg = "已移除卡片专属策略"
 		} else {
-			msg = "已保存当前卡专属 VoWiFi 策略，全局设置和密码保持不变"
-			if id == "" {
+			_, hasICCID := q["iccid"]
+			_, hasLineID := q["line_id"]
+			_, hasKey := q["key"]
+			if hasICCID {
+				id = strings.TrimSpace(str(q["iccid"]))
+				if id == "" {
+					return failure("无效的 ICCID 格式（需为 15~22 位数字或 HEX 字符）")
+				}
+			} else if hasLineID {
+				lid := strings.TrimSpace(str(q["line_id"]))
+				if lid == "" || !voLinePattern.MatchString(lid) {
+					return failure("无效的卡片标识")
+				}
+				cur := voConfig()
+				rows, known := voCandidates(cur)
+				for k, v := range obj(cur["card_policies"]) {
+					if voLineID(k) == lid {
+						id = k
+						label = cmp.Or(label, str(obj(v)["label"]))
+						break
+					}
+				}
+				if cid := known[lid]; cid != "" {
+					if id == "" {
+						id = cid
+					}
+					if strings.TrimSpace(label) == "" {
+						for _, row := range rows {
+							if str(row["line_id"]) == lid {
+								label = str(row["label"])
+								break
+							}
+						}
+					}
+				}
+				if id == "" {
+					for _, cid := range commStrings(cur["multi_profiles"]) {
+						if voLineID(cid) == lid {
+							id = cid
+							break
+						}
+					}
+				}
+				if id == "" {
+					return failure("未找到指定卡片，请先点击「读取 SIM 2 号码」后重试")
+				}
+			} else if hasKey {
+				key := strings.TrimSpace(str(q["key"]))
+				if key == "" {
+					return failure("指定的卡片策略不存在，请刷新")
+				}
+				policies := obj(voConfig()["card_policies"])
+				if raw, ok := voMaskedPolicies(policies)[key]; ok {
+					id = raw
+					label = cmp.Or(label, str(obj(policies[raw])["label"]))
+				} else {
+					return failure("指定的卡片策略不存在，请刷新")
+				}
+			} else {
+				slot := simSlot(q, 0)
+				if slot == 0 {
+					return failure("请指定目标卡片标识或有效 SIM 卡槽")
+				}
 				if len(arr(voLive()["lines"])) > 0 {
 					return failure("多号码正在调度副卡，请停止服务后再保存当前卡策略")
-				}
-				slot := simSlot(q, simSlot(patch, simSlot(voConfig(), 0)))
-				if slot == 0 {
-					return failure("SIM 卡槽无效")
 				}
 				for _, p := range commListOf(euCacheGet(slot)["profiles"]) {
 					if truth(p["enabled"]) && str(p["iccid"]) != "" {
@@ -464,6 +532,11 @@ func voChange(action string, q M) M {
 					id = str(p["iccid"])
 				}
 			}
+			if name := strings.TrimSpace(label); name != "" {
+				msg = fmt.Sprintf("已保存「%s」专属 VoWiFi 配置", name)
+			} else {
+				msg = "已保存卡片专属 VoWiFi 策略，全局设置和密码保持不变"
+			}
 		}
 	}
 	var invalid error
@@ -473,6 +546,18 @@ func voChange(action string, q M) M {
 			// The panel sends the whole form. Use it only as a template for
 			// this card; only config_set may change defaults or save_for_iccid.
 			if action == "policy_save" {
+				targetCID := strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(id), " ", ""))
+				if existing := obj(obj(old["card_policies"])[targetCID]); len(existing) > 0 {
+					for _, k := range voPolicyKeys {
+						if v, ok := existing[k]; ok {
+							cfg[k] = v
+						}
+					}
+					delete(cfg, "preset_template")
+					if existing["preset_template"] == voLebara && existing["preset"] == "auto" {
+						cfg["preset_template"] = voLebara
+					}
+				}
 				fields := M{}
 				for _, k := range voPolicyKeys {
 					if v, ok := patch[k]; ok {

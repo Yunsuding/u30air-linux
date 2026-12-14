@@ -1745,8 +1745,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 125735,
-      "sha256": "29080afd1a8531079ade2d4723c08e7e57fcce8bb8fdd7b80224f607d551f385"
+      "size": 128753,
+      "sha256": "39bcf5b8ad2e3c5b560b6f08f5464568a82ee95eb0e461734ac0e254d953e269"
     },
     {
       "device_path": "/opt/mu300/bin/modem-log-drain",
@@ -2045,8 +2045,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 26570,
-      "sha256": "816a1f6827a22db600de2290d66b979cc26d557ffc0c6eec89a866d6bd37bcf8"
+      "size": 27541,
+      "sha256": "8fe4371d8e5f95d631dd0aea47883f482ad1d87df31f62a184b45979ea62fd55"
     },
     {
       "device_path": "/opt/mu300/bin/mu300-sim2-start",
@@ -2055,8 +2055,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 19533,
-      "sha256": "19319390e1c8d19f5f37b6bd15ad279bc0a87e7382ce7bd214f7831062619e58"
+      "size": 23639,
+      "sha256": "ebb853b1156fd9e0abf87aeb28ababdef4fbc3176d38e2b34ed332fc891ceb13"
     },
     {
       "device_path": "/opt/mu300/bin/mu300-sim2-warmup",
@@ -2961,7 +2961,7 @@
       "gid": 0,
       "type": "file",
       "size": 13893792,
-      "sha256": "c1a6c6fc86b3e72abc7725e1935e8727e14e5dd2df6c2852fc5d12e2199dad47"
+      "sha256": "a7d6205a4062996bfc73974d943e65c5043ba4991489e80b3340cc67e891d81c"
     },
     {
       "device_path": "/etc/systemd/system/mu300-vowifi.service",

@@ -7,6 +7,8 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
+	"mime/quotedprintable"
 	"net"
 	"net/mail"
 	"strings"
@@ -198,5 +200,147 @@ func TestCommSMTPInMemory(t *testing.T) {
 		if !strings.Contains(raw, part) {
 			t.Fatalf("missing %s", part)
 		}
+	}
+}
+
+func TestPushDeliverIncludesCardAttribution(t *testing.T) {
+	commSandbox(t)
+	cfg := M{
+		"enabled":        true,
+		"tg_bot_token":   "test_bot_token",
+		"tg_chat_id":     "123",
+		"webhook_url":    "https://test.invalid/hook",
+		"bark_url":       "https://test.invalid/devicekey",
+		"pushplus_token": "test_plus_token",
+	}
+	if r := commSave(cfg); !truth(r["ok"]) {
+		t.Fatal(r)
+	}
+	got := map[string]M{}
+	commHTTP = func(_ context.Context, endpoint string, data []byte, _ map[string]string, _ time.Duration) (int, M) {
+		var req M
+		if err := json.Unmarshal(data, &req); err != nil {
+			t.Fatal(err)
+		}
+		switch {
+		case strings.HasSuffix(endpoint, "/sendMessage"):
+			got["tg"] = req
+			return 200, M{"ok": true}
+		case endpoint == "https://test.invalid/push":
+			got["bark"] = req
+		case strings.HasSuffix(endpoint, "pushplus.plus/send"):
+			got["plus"] = req
+		case endpoint == "https://test.invalid/hook":
+			got["hook"] = req
+		default:
+			t.Fatalf("unexpected endpoint %s", endpoint)
+		}
+		return 200, M{"code": 200}
+	}
+	meta := M{"card_label": "Carrier A", "card_phone": "****1111", "iccid_masked": "890100••••1111"}
+	if r := commPush("Carrier A SMS", "Your OTP is 001234", "sms", "001234", meta, false); !truth(r["ok"]) {
+		t.Fatal(r)
+	}
+	barkBody := str(got["bark"]["body"])
+	if barkBody != "接收号码: Carrier A ****1111\nYour OTP is 001234" {
+		t.Fatalf("unexpected bark body: %q", barkBody)
+	}
+	plusContent := str(got["plus"]["content"])
+	if plusContent != "验证码: 001234\n\n接收号码: Carrier A ****1111\nYour OTP is 001234" {
+		t.Fatalf("unexpected pushplus content: %q", plusContent)
+	}
+	tgText := str(got["tg"]["text"])
+	if !strings.Contains(tgText, "<i>Carrier A ****1111</i>") || strings.Contains(tgText, "接收号码:") || !strings.Contains(tgText, "<blockquote>Your OTP is 001234</blockquote>") {
+		t.Fatalf("unexpected telegram text: %q", tgText)
+	}
+	emailJob := pushJob{Title: "Carrier B SMS", Body: "Code 778899", OTP: "778899", Meta: M{"card_label": "Carrier B", "card_phone": "****2222"}}
+	if want := "验证码: 778899\n\n接收号码: Carrier B ****2222\nCode 778899"; emailJob.content() != want {
+		t.Fatalf("unexpected email content: got %q want %q", emailJob.content(), want)
+	}
+	if got := (pushJob{Body: "plain"}).displayBody(); got != "plain" {
+		t.Fatalf("nil meta changed body: %q", got)
+	}
+	if got := (pushJob{Body: "ok", Meta: M{"card_label": "****1111", "card_phone": "****1111"}}).displayBody(); got != "接收号码: ****1111\nok" {
+		t.Fatalf("duplicate label/phone not collapsed: %q", got)
+	}
+	if got := (pushJob{Body: "接收号码: Carrier A\nok", Meta: M{"card_label": "Carrier A"}}).displayBody(); got != "接收号码: Carrier A\nok" {
+		t.Fatalf("existing exact prefix duplicated: %q", got)
+	}
+	if got := (pushJob{Body: "请确认接收号码: 9999", Meta: M{"card_label": "Carrier A"}}).displayBody(); got != "接收号码: Carrier A\n请确认接收号码: 9999" {
+		t.Fatalf("inline phrase suppressed card attribution: %q", got)
+	}
+	m1 := smsIMSMeta(M{"id": "msg-1", "slot": 2, "direction": "inbound", "kind": "sms", "channel": "vowifi", "peer": "Bank", "time": "2026-12-14 01:00:00", "text": "Your code is 1234", "otp_code": "1234", "iccid_masked": "890100••••1111", "line_id": "aaaaaaaaaaaaaaaaaaaaaaaa"})
+	m2 := smsIMSMeta(M{"id": "msg-1", "slot": 2, "direction": "inbound", "kind": "sms", "channel": "vowifi", "peer": "Bank", "time": "2026-12-14 01:00:00", "text": "Your code is 1234", "otp_code": "1234", "iccid_masked": "890100••••1111", "line_id": "bbbbbbbbbbbbbbbbbbbbbbbb"})
+	k1Before := smsIMSKey(m1)
+	m1["card_label"], m1["card_phone"] = "Carrier A", "****1111"
+	m2["card_label"], m2["card_phone"] = "Carrier B", "****2222"
+	if k1After := smsIMSKey(m1); k1Before != k1After || k1After == smsIMSKey(m2) || strings.Contains(str(m1["body"]), "接收号码:") {
+		t.Fatalf("smsIMSKey attribution coupling or cross-line collision: before=%s after=%s m2=%s body=%q", k1Before, k1After, smsIMSKey(m2), m1["body"])
+	}
+	smtpClientConn, smtpServerConn := net.Pipe()
+	smtpDone := make(chan string, 1)
+	go func() {
+		defer smtpServerConn.Close()
+		var raw strings.Builder
+		defer func() { smtpDone <- raw.String() }()
+		reader := bufio.NewReader(smtpServerConn)
+		_ = smtpServerConn.SetDeadline(time.Now().Add(3 * time.Second))
+		_, _ = fmt.Fprint(smtpServerConn, "220 localhost ready\r\n")
+		for {
+			line, err := reader.ReadString('\n')
+			if err != nil {
+				return
+			}
+			raw.WriteString(line)
+			switch strings.Fields(line)[0] {
+			case "EHLO":
+				_, _ = fmt.Fprint(smtpServerConn, "250-localhost\r\n250 OK\r\n")
+			case "MAIL", "RCPT":
+				_, _ = fmt.Fprint(smtpServerConn, "250 OK\r\n")
+			case "DATA":
+				_, _ = fmt.Fprint(smtpServerConn, "354 continue\r\n")
+				for {
+					line, err = reader.ReadString('\n')
+					if err != nil {
+						return
+					}
+					raw.WriteString(line)
+					if line == ".\r\n" {
+						break
+					}
+				}
+				_, _ = fmt.Fprint(smtpServerConn, "250 accepted\r\n")
+			case "QUIT":
+				_, _ = fmt.Fprint(smtpServerConn, "221 bye\r\n")
+				return
+			}
+		}
+	}()
+	if err := pushSMTP(smtpClientConn, M{"smtp_host": "localhost", "smtp_tls": "none"}, &mail.Address{Address: "panel@test.invalid"}, &mail.Address{Address: "relay@test.invalid"}, pushJob{Title: "Carrier A", Body: "hello", OTP: "001234", Meta: M{"card_label": "Carrier A", "card_phone": "****1111"}}); err != nil {
+		t.Fatal(err)
+	}
+	smtpClientConn.Close()
+	wire := <-smtpDone
+	_, afterHdr, ok := strings.Cut(wire, "\r\n\r\n")
+	if !ok {
+		t.Fatalf("missing SMTP DATA headers: %q", wire)
+	}
+	bodyQP, _, _ := strings.Cut(afterHdr, "\r\n.\r\n")
+	decoded, derr := io.ReadAll(quotedprintable.NewReader(strings.NewReader(bodyQP)))
+	normBody := strings.ReplaceAll(string(decoded), "\r\n", "\n")
+	if derr != nil || !strings.Contains(normBody, "验证码: 001234\n\n接收号码: Carrier A ****1111\nhello") {
+		t.Fatalf("unexpected decoded SMTP body: err=%v body=%q", derr, string(decoded))
+	}
+	if got := str(got["hook"]["body"]); got != "Your OTP is 001234" {
+		t.Fatalf("webhook body unexpectedly mutated: %q", got)
+	}
+	if got := (pushJob{Body: "ok", Meta: M{"card_label": "Carrier A ****1111", "card_phone": "****1111"}}).displayBody(); got != "接收号码: Carrier A ****1111\nok" {
+		t.Fatalf("label containing phone duplicated: %q", got)
+	}
+	if got := (pushJob{Body: "", Meta: M{"card_label": "Carrier A"}}).displayBody(); got != "接收号码: Carrier A" {
+		t.Fatalf("empty body failed attribution: %q", got)
+	}
+	if tg := tgFormat(pushJob{Title: "SMS", Body: "hi", Meta: M{"card_label": "****1111", "card_phone": "****1111"}}); !strings.Contains(tg, "<i>****1111</i>") || strings.Contains(tg, "****1111 ****1111") {
+		t.Fatalf("tgFormat duplicated identical card label/phone: %q", tg)
 	}
 }

@@ -77,7 +77,7 @@ func (s *startupSettings) selectedFields(iccid string) (map[string]json.RawMessa
 	// call/recording permissions from a card profile. The sole engine is Go.
 	for _, k := range []string{
 		"preset", "route_mode", "epdg_host", "ims_domain", "apn", "smsc", "epdg_port", "force_natt",
-		"ip_family", "dh_group", "ipsec_3gpp", "sip_transport", "dpd_interval", "nat_keepalive", "reg_expires",
+		"ip_family", "pdn_type", "dh_group", "ipsec_3gpp", "sip_transport", "dpd_interval", "nat_keepalive", "reg_expires",
 		"socks5_host", "socks5_port", "socks5_user", "auto_start_on_switch",
 	} {
 		if v, ok := policy[k]; ok {
@@ -161,6 +161,9 @@ func inheritAuto(cfg *RuntimeConfig, base, target RuntimeConfig) {
 	if cfg.IPFamily == base.IPFamily {
 		cfg.IPFamily = target.IPFamily
 	}
+	if cfg.PDNType == base.PDNType {
+		cfg.PDNType = target.PDNType
+	}
 	if cfg.IPSec3GPP == base.IPSec3GPP {
 		cfg.IPSec3GPP = target.IPSec3GPP
 	}
@@ -202,6 +205,14 @@ func (cfg RuntimeConfig) tunnelConfig(hasIMS bool) tunnel.Config {
 		APN:                  cmp.Or(strings.TrimSpace(cfg.APN), "ims"),
 		InitialPort:          port,
 		NATKeepaliveInterval: time.Duration(max(5, cfg.NATKeepalive)) * time.Second,
+	}
+	switch strings.ToLower(strings.TrimSpace(cfg.PDNType)) {
+	case "ipv4":
+		t.PDNType = tunnel.PDNTypeIPv4
+	case "ipv6":
+		t.PDNType = tunnel.PDNTypeIPv6
+	case "ipv4v6", "dual":
+		t.PDNType = tunnel.PDNTypeIPv4v6
 	}
 	// Leave template defaults unset when ims.json provides the operator policy.
 	if cfg.DPDInterval > 0 && (!hasIMS || cfg.DPDInterval != 120) {

@@ -15,17 +15,17 @@ import (
 
 func commSandbox(t *testing.T) {
 	t.Helper()
-	oldRoot, oldMock, oldHTTP, oldDial := testRoot, commandMock, commHTTP, voDial
+	oldRoot, oldMock, oldEnvMock, oldHTTP, oldDial := testRoot, commandMock, commandEnvMock, commHTTP, voDial
 	oldOps := commOperations.items
 	oldVersion := simVoiceVersion
-	testRoot, commandMock = t.TempDir(), nil
+	testRoot, commandMock, commandEnvMock = t.TempDir(), nil, nil
 	commOperations.items = map[string]*commOperation{}
 	voCellInvalidate(0)
 	voCatalog.at = time.Time{}
 	voDial = func(time.Duration) (net.Conn, error) { return nil, net.ErrClosed }
 	t.Cleanup(func() {
 		voCellInvalidate(0)
-		testRoot, commandMock, commHTTP, voDial = oldRoot, oldMock, oldHTTP, oldDial
+		testRoot, commandMock, commandEnvMock, commHTTP, voDial = oldRoot, oldMock, oldEnvMock, oldHTTP, oldDial
 		commOperations.items = oldOps
 		simVoiceVersion = oldVersion
 		voCatalog.at = time.Time{}

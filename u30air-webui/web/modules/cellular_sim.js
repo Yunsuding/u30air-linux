@@ -78,6 +78,7 @@ async function toggleAirplaneMode() {
 
 const standbyStates = {
   starting: '正在启动副卡',
+  deferred: '等待主卡上线后启动副卡',
   ready: '副卡通道就绪',
   missing_sim: '未检测到副卡',
   sms_unavailable: '副卡短信存储不可用，已保留主卡',

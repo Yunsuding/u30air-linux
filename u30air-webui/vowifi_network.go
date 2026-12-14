@@ -26,19 +26,33 @@ func voNetworkIdentity(r M) {
 	}
 }
 
-// TS 24.302 defines private Notify 9003 as AUTHORIZATION_REJECTED.
-// Some gateways include a child-SA SPI. Preserve the IKE parser's refusal,
-// but distinguish this precise final response from DNS or relay failures.
+// TS 24.302 defines private Notify 8192 (PDN_CONNECTION_REJECTION) and 9003
+// (AUTHORIZATION_REJECTED). Some gateways include a child-SA SPI. Preserve the
+// IKE parser's refusal, while surfacing actionable hints for both rejections.
 func voAuthorizationHint(row M) {
 	raw := strings.ToLower(str(row["last_error"]))
-	if truth(row["registered"]) || !strings.Contains(raw, "opening final ike_auth response:") ||
-		!strings.HasSuffix(raw, "parsing notify: notify payload with spi requires existing child sa notify type, got 9003") {
+	if truth(row["registered"]) {
 		return
 	}
-	if reg, ok := row["registration"].(M); ok {
-		reg["failure_kind"] = "authorization"
+	const (
+		auth9003Suffix = "parsing notify: notify payload with spi requires existing child sa notify type, got 9003"
+		pdn8192Suffix  = "parsing notify: notify payload with spi requires existing child sa notify type, got 8192"
+	)
+	hasFinal := strings.Contains(raw, "opening final ike_auth response:")
+	switch {
+	case hasFinal && strings.HasSuffix(raw, auth9003Suffix):
+		if reg, ok := row["registration"].(M); ok {
+			reg["failure_kind"] = "authorization"
+		}
+		row["last_error"] = "运营商网关返回 9003，拒绝 Wi-Fi Calling 授权。请确认号码已开通及运营商的使用条件。"
+	case (hasFinal && strings.HasSuffix(raw, pdn8192Suffix)) ||
+		strings.Contains(raw, "pdn_connection_rejection") ||
+		strings.Contains(raw, "pdn connection rejected"):
+		if reg, ok := row["registration"].(M); ok {
+			reg["failure_kind"] = "pdn_rejected"
+		}
+		row["last_error"] = "运营商网关返回 8192 (PDN_CONNECTION_REJECTION)：SIM 鉴权已通过，但被拒绝建立 IMS PDN。若刚激活或新启用号码，请等待 24~48 小时生效、核对套餐/余额或出口网络。"
 	}
-	row["last_error"] = "运营商网关返回 9003，拒绝 Wi-Fi Calling 授权。请确认号码已开通及运营商的使用条件。"
 }
 
 func voNetworkHints(st M) {

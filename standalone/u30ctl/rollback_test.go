@@ -52,6 +52,39 @@ func TestRollbackReleaseAndPairing(t *testing.T) {
 	if _, err = rollbackRelease(root, name); err != nil {
 		t.Fatalf("legacy rollback rejected: %v", err)
 	}
+	// Verify prevStandby check rejects mixed versions across audited standby sets.
+	for k, h := range prevStandby {
+		if digest(got[k]) != h && len(h) != 64 {
+			t.Fatalf("invalid prevStandby digest for %s", k)
+		}
+	}
+	if auditedStandbySet(release{}) {
+		t.Fatal("empty release accepted as audited standby set")
+	}
+	mixed := release{}
+	for k := range prevStandby {
+		mixed[k] = got[k]
+	}
+	mixed[sample] = append([]byte("# tampered\n"), got[sample]...)
+	if auditedStandbySet(mixed) {
+		t.Fatal("tampered prevStandby release accepted as audited standby set")
+	}
+	partial := release{}
+	for k := range prevStandby {
+		if k != sample {
+			partial[k] = got[k]
+		}
+	}
+	if auditedStandbySet(partial) {
+		t.Fatal("incomplete prevStandby release accepted as audited standby set")
+	}
+	for k := range prevStandby {
+		files[k] = append([]byte("# unapproved\n"), got[k]...)
+	}
+	makeArchive()
+	if _, err = rollbackRelease(root, name); err == nil {
+		t.Fatal("unapproved full standby set accepted by rollbackRelease")
+	}
 	for key := range priorStandby {
 		files[key] = got[key]
 	}

@@ -365,3 +365,13 @@ func TestStandbyRejectFields(t *testing.T) {
 		}
 	}
 }
+
+func TestStandbyDeferredStatus(t *testing.T) {
+	standbyFixture(t)
+	simTestWrite(t, standbyMode, "1")
+	simTestWrite(t, standbyState, "deferred")
+	st := simStandbyStatus()
+	if st["state"] != "deferred" || st["radio"] != "off" || st["registration"] != "等待主卡上线后启动" || truth(st["registered"]) {
+		t.Fatalf("unexpected deferred standby status: %v", st)
+	}
+}

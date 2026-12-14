@@ -316,6 +316,15 @@ func (n *vpnNetwork) rules(p vpnPlan) ([]string, string, int, error) {
 	if def == "DIRECT" || p.overlay != nil {
 		target = fallback
 	}
+	var extraProxy []string
+	for _, dom := range vpnStrings(p.overlay["extra_proxy_domains"]) {
+		if vpnValidGroup(dom) && vpnValidGroup(target) {
+			rule := "DOMAIN-SUFFIX," + dom + "," + target
+			if !slices.Contains(extraProxy, rule) {
+				extraProxy = append(extraProxy, rule)
+			}
+		}
+	}
 	subnet, _ := n.lanSubnet()
 	direct := []string{"IP-CIDR," + subnet + "0/24,DIRECT,no-resolve"}
 	if p.overlay != nil || n.tailscaleInstalled() {
@@ -380,7 +389,7 @@ func (n *vpnNetwork) rules(p vpnPlan) ([]string, string, int, error) {
 			clientProxy = append(clientProxy, rule)
 		}
 	}
-	return slices.Concat(clientDirect, direct, reject, clientProxy, proxy, []string{"MATCH," + def}), def, len(clientDirect) + len(clientProxy), nil
+	return slices.Concat(clientDirect, extraProxy, direct, reject, clientProxy, proxy, []string{"MATCH," + def}), def, len(clientDirect) + len(clientProxy), nil
 }
 
 func (n *vpnNetwork) render(p vpnPlan, rules []string) string {

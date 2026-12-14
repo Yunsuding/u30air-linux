@@ -1284,6 +1284,15 @@ def _build_merged_vpn_config_locked(apply_live=True):
         if default_group != "DIRECT" and default_group not in group_names:
             default_group = ov_def_grp if ov_def_grp in group_names else (group_names[0] if group_names else "DIRECT")
 
+        rewrite_target = ov_def_grp if ov_def_grp in group_names else (default_group if default_group != "DIRECT" else group_names[0])
+        extra_proxy_rule_list = []
+        for dom in (ov.get("extra_proxy_domains") or []):
+            dom_s = str(dom or "").strip()
+            if dom_s and not any(ch in dom_s for ch in ",\r\n\x00") and rewrite_target:
+                rule_s = f"DOMAIN-SUFFIX,{dom_s},{rewrite_target}"
+                if rule_s not in extra_proxy_rule_list:
+                    extra_proxy_rule_list.append(rule_s)
+
         subnet_prefix, _ = get_lan_subnet()
         direct_rule_list = [
             f"IP-CIDR,{subnet_prefix}0/24,DIRECT,no-resolve",
@@ -1311,7 +1320,6 @@ def _build_merged_vpn_config_locked(apply_live=True):
             proxy_rule_list.append(f"DOMAIN,ifconfig.me,{backup_grp}")
 
         reject_rule_list = []
-        rewrite_target = ov_def_grp if ov_def_grp in group_names else (default_group if default_group != "DIRECT" else group_names[0])
         for r in base_rules:
             parts = _split_mihomo_rule(r)
             rtype = parts[0].upper() if parts else ""
@@ -1350,6 +1358,7 @@ def _build_merged_vpn_config_locked(apply_live=True):
 
         final_rules = []
         final_rules.extend(client_pure_direct_rules)
+        final_rules.extend(extra_proxy_rule_list)
         final_rules.extend(direct_rule_list)
         final_rules.extend(reject_rule_list)
         for gn in group_names:
