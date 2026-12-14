@@ -1,5 +1,5 @@
 {
-  "/opt/mu300/bin/u30air-panel": "cc6ac06f3db6c66a45ef1b5eed90bac37cd4af11b59f7502239ea1b167a2bbab",
+  "/opt/mu300/bin/u30air-panel": "272cf41d4a712fc61c7f0df15f7d1ccbaa0f6b3c4f7b1c90c769d5b582594ab3",
   "/opt/mu300/bin/mu300-ims-go": "a7d6205a4062996bfc73974d943e65c5043ba4991489e80b3340cc67e891d81c",
   "/etc/systemd/system/mu300-vowifi.service": "95bfcea3c701224f1ab12a4706fd9638760f45d30f50a9520e50160806a7aca2",
   "/etc/systemd/system/u30air-webui.service": "b69e415789791a4b624bf76ffaf854e48541e3b1364dbe601be4167bc0bb74ba",

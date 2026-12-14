@@ -1,7 +1,7 @@
 // U30 Air WebUI — Core Shell, Global Event Delegation & Lazy ES Module Loader
 // Strict CSP compatible (script-src 'self', zero inline event attributes, zero personal strings)
 
-const MODULE_VERSIONS = {"cellular_sim.js": "39199ed4", "esim_vowifi.js": "fd7f5448", "lan_wifi.js": "c3438f5e", "power_system.js": "0eff5e80", "sms_comm.js": "56201a60", "voice_pcm.js": "340a7634", "vpn.js": "7ea90b4c"};
+const MODULE_VERSIONS = {"cellular_sim.js": "39199ed4", "esim_vowifi.js": "15e1c970", "lan_wifi.js": "c3438f5e", "power_system.js": "0eff5e80", "sms_comm.js": "56201a60", "voice_pcm.js": "340a7634", "vpn.js": "7ea90b4c"};
 
 // Network, eSIM and IMS are loaded independently. A save invalidates reads
 // that started before it, so changing tabs cannot undo the standby lock.

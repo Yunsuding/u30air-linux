@@ -507,6 +507,101 @@ function renderEsimErrorState(slot, errMsg) {
   }
 }
 
+const VOWIFI_CONNECTING_STATES = new Set(['starting', 'entitlement_check', 'probing', 'ike_connecting', 'ims_registering', 'backoff_wait']);
+const VOWIFI_ERROR_STATES = new Set(['profile_blocked', 'error']);
+
+function parseOptionalVowifiMask(val) {
+  if (val === undefined || val === '') return { ok: true, mask: '' };
+  if (typeof val !== 'string') return { ok: false, mask: '' };
+  const mask = val.trim();
+  return (mask && mask === val) ? { ok: true, mask } : { ok: false, mask: '' };
+}
+
+function isDisplayableVowifiEntry(entry) {
+  if (!entry || (entry.state !== undefined && typeof entry.state !== 'string')) return false;
+  const state = entry.state || '';
+  if (state !== state.trim()) return false;
+  if (isImsRegistered(entry)) return true;
+  return VOWIFI_CONNECTING_STATES.has(state) || VOWIFI_ERROR_STATES.has(state);
+}
+
+function matchProfileVowifiState(p, profiles, slot) {
+  if (vowifiStopped) return null;
+  const st = vowifiLastStatusObj || {};
+  const rawLid = p?.line_id;
+  const hasLidProp = rawLid !== undefined && rawLid !== '';
+  const hasValidLid = isVowifiLineID(rawLid);
+  if (hasLidProp && !hasValidLid) return null;
+  if (hasValidLid && (!Array.isArray(profiles) || profiles.filter(x => x?.line_id === rawLid).length !== 1)) return null;
+  const pMask = parseOptionalVowifiMask(p?.iccid_masked);
+  if (!pMask.ok) return null;
+
+  const cfgMulti = vowifiLastConfigObj.multi_enabled;
+  if (cfgMulti !== undefined && typeof cfgMulti !== 'boolean') return null;
+  if (st.lines !== undefined && !Array.isArray(st.lines)) return null;
+
+  const rawLines = Array.isArray(st.lines) ? st.lines : [];
+  if (rawLines.length > 0) {
+    const multiSlot = normalizeEsimSlot(st.slot) || normalizeEsimSlot(vowifiLastConfigObj.slot);
+    if (slot !== 2 || multiSlot !== 2 || !hasValidLid) return null;
+    const matchingLines = vowifiLines().filter(l => l.line_id === rawLid);
+    if (matchingLines.length !== 1) return null;
+    const line = matchingLines[0];
+    if (!isDisplayableVowifiEntry(line)) return null;
+    const lMask = parseOptionalVowifiMask(line.iccid_masked);
+    if (!lMask.ok || (lMask.mask && pMask.mask !== lMask.mask)) return null;
+    return line;
+  }
+
+  const stSlot = normalizeEsimSlot(st.slot) || normalizeEsimSlot(vowifiLastConfigObj.slot);
+  if (stSlot !== slot || cfgMulti === true || !isDisplayableVowifiEntry(st)) return null;
+
+  const stMask = parseOptionalVowifiMask(st.iccid_masked);
+  if (!stMask.ok) return null;
+
+  const stRawLid = st.line_id;
+  if (stRawLid !== undefined && stRawLid !== '') {
+    if (!isVowifiLineID(stRawLid) || !hasValidLid || rawLid !== stRawLid) return null;
+    return (!stMask.mask || pMask.mask === stMask.mask) ? st : null;
+  }
+  if (stMask.mask) {
+    const matched = pMask.mask === stMask.mask && uniqueEsimMask(profiles, p) && (slot !== 2 || !isVowifiMaskAmbiguous(pMask.mask));
+    return matched ? st : null;
+  }
+  const enabledCount = Array.isArray(profiles) ? profiles.filter(x => x?.enabled === true).length : 0;
+  const earlyState = st.state || '';
+  if (p?.enabled === true && enabledCount === 1 && (isImsRegistered(st) || VOWIFI_CONNECTING_STATES.has(earlyState))) {
+    return st;
+  }
+  return null;
+}
+
+function renderProfileVowifiBadge(p, profiles, slot) {
+  const hit = matchProfileVowifiState(p, profiles, slot);
+  if (!hit) return '';
+  const state = typeof hit.state === 'string' ? hit.state : '';
+  const stateLabel = typeof hit.state_label === 'string' ? hit.state_label : '';
+  const routeMode = typeof hit.route_mode === 'string' ? hit.route_mode : '';
+  const reg = isImsRegistered(hit);
+  let text = '';
+  let cls = '';
+  let detail = '';
+  if (reg) {
+    text = 'WFC 已在线';
+    cls = 'bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border-emerald-500/40 font-semibold';
+    detail = [stateLabel || '已注册', routeMode ? '路由 ' + routeMode : ''].filter(Boolean).join(' · ');
+  } else if (state === 'profile_blocked' || state === 'error') {
+    text = state === 'profile_blocked' ? 'WFC 受阻' : 'WFC 异常';
+    cls = 'bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border-rose-500/35';
+    detail = stateLabel || state;
+  } else {
+    text = state === 'backoff_wait' ? 'WFC 重连中' : 'WFC 连接中';
+    cls = 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border-amber-500/35';
+    detail = stateLabel || state || '连接中';
+  }
+  return `<button type="button" data-action="switchEsimSubtab" ${dataArgs('vowifi')} class="px-1.5 py-0.5 rounded text-[10px] font-mono border transition ${cls}" title="${escapeHtml(`Wi-Fi Calling ${detail}（点击查看通话状态）`)}">${escapeHtml(text)}</button>`;
+}
+
 function renderEsimOverview(res, revision = sim2Standby.revision) {
   const slot = normalizeEsimSlot(res?.slot);
   if (!res?.ok || slot !== getSelectedEsimSlot()) return;
@@ -614,6 +709,7 @@ function renderEsimOverview(res, revision = sim2Standby.revision) {
         const pol = (hasValidLid && Object.values(vowifiPoliciesCache || {}).find(v => v?.line_id === rawLid))
           || (maskPol && !String(maskPol.line_id || '').trim() ? maskPol : null);
         const canOpenVo = hasValidLid || maskSafe;
+        const wfcBadge = renderProfileVowifiBadge(p, profiles, slot);
         const polBadge = pol
           ? `<button type="button" data-action="openCardVowifiConfig" ${dataArgs(rawLid, p.iccid_masked || '', title)} ${canOpenVo ? '' : 'disabled'} class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-purple-500/15 hover:bg-purple-500/25 text-purple-300 border border-purple-500/30 transition" title="查看或调整此卡 VoWiFi 配置">${escapeHtml(pol.preset || 'VoWiFi')}</button>`
           : '';
@@ -638,6 +734,7 @@ function renderEsimOverview(res, revision = sim2Standby.revision) {
                 <div class="eu-inline">
                   <strong>${escapeHtml(title)}</strong>
                   ${isEn ? '<span class="eu-active">已启用</span>' : '<span class="eu-note">已停用</span>'}
+                  ${wfcBadge}
                   ${kaBadge}
                   ${polBadge}
                 </div>
@@ -1168,6 +1265,7 @@ let vowifiPresetsCache = [];
 let vowifiConfigLoaded = false;
 let vowifiCurrentSubtab = 'euicc';
 let vowifiPoliciesCache = {};
+let vowifiOverviewLiveSig = '';
 let vowifiKeepaliveMap = {};
 let vowifiInboxView = 'threads';
 let vowifiActiveThreadId = '';
@@ -1646,6 +1744,31 @@ function renderVowifiStatus(res, fillForm = false, skipFormFill = false, revisio
   renderVowifiProfiles(res, fillForm && !skipFormFill && normalizeEsimSlot(cfg.slot));
   renderVowifiLines();
   const lines = vowifiLines();
+  const rawStLines = Array.isArray(st.lines) ? st.lines : [];
+  const sigVal = v => (v === undefined ? 0 : [v]);
+  const liveSig = JSON.stringify({
+    stopped: vowifiStopped,
+    slot: normalizeEsimSlot(st.slot) || normalizeEsimSlot(cfg.slot),
+    multi: sigVal(cfg.multi_enabled),
+    state: sigVal(st.state),
+    registered: isImsRegistered(st),
+    line_id: sigVal(st.line_id),
+    iccid_masked: sigVal(st.iccid_masked),
+    state_label: sigVal(st.state_label),
+    route_mode: sigVal(st.route_mode),
+    lines_shape: Array.isArray(st.lines) ? (rawStLines.length > 0 ? 'nonempty' : 'empty') : (st.lines === undefined ? 'undef' : 'bad'),
+    lines: rawStLines.map(l => [
+      sigVal(l?.line_id),
+      sigVal(l?.iccid_masked),
+      sigVal(l?.state),
+      isImsRegistered(l || {}),
+      sigVal(l?.state_label),
+      sigVal(l?.route_mode),
+    ]),
+    candMasks: vowifiCandidates.map(c => [sigVal(c.line_id), sigVal(c.iccid_masked)]),
+  });
+  const liveChanged = liveSig !== vowifiOverviewLiveSig;
+  vowifiOverviewLiveSig = liveSig;
   const online = lines.filter(isImsRegistered).length;
   const registered = lines.length ? online > 0 : isImsRegistered(st);
   const label = st.state_label || state;
@@ -1931,7 +2054,7 @@ function renderVowifiStatus(res, fillForm = false, skipFormFill = false, revisio
     vowifiSelectedCardTarget = '__missing__';
   }
   renderVowifiCardPolicies(vowifiPoliciesCache);
-  if (policiesChanged && esimOverviewCache) renderEsimOverview(esimOverviewCache);
+  if ((policiesChanged || liveChanged) && esimOverviewCache) renderEsimOverview(esimOverviewCache);
   syncVowifiSaveCardButtons();
 
   syncVowifiPolling(state);
