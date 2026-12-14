@@ -394,7 +394,7 @@ func (n *vpnNetwork) editPolicy(q vpnMap, remove bool) vpnMap {
 				suffix = suffix[len(suffix)-4:]
 			}
 			idx = len(clients)
-			clients = append(clients, vpnMap{"policy_id": fmt.Sprintf("%x", token), "name": "终端-" + suffix, "ip": ip})
+			clients = append(clients, vpnMap{"policy_id": fmt.Sprintf("%x", token), "name": "终端-" + suffix})
 		}
 		c := clients[idx]
 		c["mac"] = mac
@@ -403,8 +403,11 @@ func (n *vpnNetwork) editPolicy(q vpnMap, remove bool) vpnMap {
 		if name != "" {
 			c["name"] = name
 		}
-		if ip != "" || id != "" {
+		_, hasIP := q["ip"]
+		if ip != "" {
 			c["ip"] = ip
+		} else if hasIP || id != "" {
+			delete(c, "ip")
 		}
 		c["static_dhcp"] = mac != "" && ip != "" && (q["static_dhcp"] == nil || vpnTruthy(q["static_dhcp"]))
 		if vpnTruthy(q["reconnect"]) {

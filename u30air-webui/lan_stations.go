@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"os"
 	"slices"
 	"sort"
@@ -125,6 +126,23 @@ func lanVendor(mac, name string) string {
 	}
 	return "无线终端"
 }
+func lanConns(v any) []mihomoConn {
+	if conns, ok := v.([]mihomoConn); ok {
+		return conns
+	}
+	rows := vpnRows(v)
+	out := make([]mihomoConn, 0, len(rows))
+	for _, row := range rows {
+		var c mihomoConn
+		c.Upload = vpnInt(row["upload"])
+		c.Download = vpnInt(row["download"])
+		c.Chains = vpnStrings(row["chains"])
+		c.Metadata.SourceIP = vpnStr(vpnObj(row["metadata"])["sourceIP"])
+		out = append(out, c)
+	}
+	return out
+}
+
 func (n *vpnNetwork) stationList(p vpnMap, force bool) []vpnMap {
 	n.stationsMu.Lock()
 	defer n.stationsMu.Unlock()
@@ -175,24 +193,39 @@ func (n *vpnNetwork) stationList(p vpnMap, force bool) []vpnMap {
 		result = append(result, s)
 	}
 	n.ipMu.Unlock()
-	for _, s := range result {
-		if ip := vpnStr(s["live_ip"]); ip != "" {
-			stats[ip] = s
+	if len(result) > 0 {
+		for _, s := range result {
+			if ip := vpnStr(s["live_ip"]); ip != "" {
+				stats[ip] = s
+			}
+		}
+		for mac, ips := range n.liveIPs() {
+			if s := stations[mac]; s != nil {
+				for _, ip := range ips {
+					if addr, err := netip.ParseAddr(ip); err == nil && addr.Is6() && addr.IsGlobalUnicast() {
+						stats[addr.String()] = s
+					}
+				}
+			}
 		}
 	}
 	if len(stats) > 0 {
 		code, data := n.controller("GET", "/connections", nil, 1500*time.Millisecond)
 		if code == 200 {
 			counts := map[string]map[string]int{}
-			for _, conn := range vpnRows(data["connections"]) {
-				s := stats[vpnStr(vpnObj(conn["metadata"])["sourceIP"])]
+			for _, conn := range lanConns(data["connections"]) {
+				src := strings.TrimSpace(conn.Metadata.SourceIP)
+				if addr, err := netip.ParseAddr(src); err == nil {
+					src = addr.String()
+				}
+				s := stats[src]
 				if s == nil {
 					continue
 				}
 				s["active_conns"] = vpnInt(s["active_conns"]) + 1
-				s["active_dl_bytes"] = vpnInt(s["active_dl_bytes"]) + vpnInt(conn["download"])
-				s["active_ul_bytes"] = vpnInt(s["active_ul_bytes"]) + vpnInt(conn["upload"])
-				chains := vpnStrings(conn["chains"])
+				s["active_dl_bytes"] = vpnInt(s["active_dl_bytes"]) + conn.Download
+				s["active_ul_bytes"] = vpnInt(s["active_ul_bytes"]) + conn.Upload
+				chains := conn.Chains
 				if len(chains) == 0 {
 					continue
 				}
@@ -273,14 +306,14 @@ func (n *vpnNetwork) setBlocked(mac string, block bool) error {
 			continue
 		}
 		for _, chain := range []string{"FORWARD", "INPUT"} {
-			args := []string{driver, "-C", chain, "-m", "mac", "--mac-source", mac, "-j", "DROP"}
+			args := []string{driver, "-w", "2", "-C", chain, "-m", "mac", "--mac-source", mac, "-j", "DROP"}
 			_, e := n.cmd(5, args...)
 			if (e == nil) == block {
 				continue
 			}
-			args[1] = "-D"
+			args[3] = "-D"
 			if block {
-				args[1] = "-I"
+				args[3] = "-I"
 			}
 			if _, e = n.cmd(5, args...); e != nil {
 				for _, undo := range updated {
@@ -288,9 +321,9 @@ func (n *vpnNetwork) setBlocked(mac string, block bool) error {
 				}
 				return fmt.Errorf("终端过滤规则应用失败：%w", e)
 			}
-			args[1] = "-I"
+			args[3] = "-I"
 			if block {
-				args[1] = "-D"
+				args[3] = "-D"
 			}
 			updated = append(updated, args)
 		}

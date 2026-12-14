@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -162,5 +163,30 @@ func TestInvalidCardAndConfig(t *testing.T) {
 	raw := []byte{0x98, 0x44, 0x01, 0x99, 0x00, 0x00, 0x21, 0x43}
 	if !matchesICCID("8944109900001234", raw) || matchesICCID("8944109900005678", raw) || matchesICCID("8944109900001234", nil) {
 		t.Fatal("SIM change guard")
+	}
+}
+
+func TestTunnelEllipticDHGroupsAndSOCKS5PassIsolation(t *testing.T) {
+	t.Setenv("MU300_VOWIFI_PROFILES_DIR", t.TempDir())
+	for _, g := range []int{19, 20, 21} {
+		m := startupManager(t, fmt.Sprintf(`{"preset":"custom","epdg_host":"epdg.example","dh_group":%d}`, g), RunOptions{})
+		if got := m.cfg.tunnelConfig(true).DHGroups; !slices.Equal(got, []uint16{uint16(g)}) {
+			t.Fatalf("DH group %d not mapped to tunnel config: got %v", g, got)
+		}
+	}
+
+	const cfg = `{"preset":"custom","epdg_host":"epdg.example","route_mode":"socks5","socks5_host":"global.socks.invalid","socks5_port":1080,"socks5_pass":"global-secret","card_policies":{"8944109900001234":{"socks5_host":"card.socks.invalid","socks5_port":1081},"8944109900005678":{"socks5_host":"global.socks.invalid","socks5_port":1080}}}`
+	m := startupManager(t, cfg, RunOptions{})
+	if err := m.applySessionIdentity(simIdentity{iccid: "8944109900001234"}); err != nil {
+		t.Fatal(err)
+	}
+	if m.underlay.socks5Host != "card.socks.invalid" || m.underlay.socks5Pass != "" {
+		t.Fatalf("global socks5_pass leaked to overridden proxy host: %+v", m.underlay)
+	}
+	if err := m.applySessionIdentity(simIdentity{iccid: "8944109900005678"}); err != nil {
+		t.Fatal(err)
+	}
+	if m.underlay.socks5Pass != "global-secret" {
+		t.Fatalf("matching host lost global socks5_pass: %+v", m.underlay)
 	}
 }

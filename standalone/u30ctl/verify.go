@@ -47,14 +47,14 @@ func (d *device) checkWeb(ctx context.Context, root, port string, live bool, res
 	defer tr.CloseIdleConnections()
 	jar, _ := cookiejar.New(nil)
 	c := http.Client{Transport: tr, Jar: jar, Timeout: 55 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
-	get := func(route string, payload any) ([]byte, error) {
+	callCtx := func(reqCtx context.Context, route string, payload any) ([]byte, error) {
 		method := "GET"
 		var body []byte
 		if payload != nil {
 			method = "POST"
 			body, _ = json.Marshal(payload)
 		}
-		req, e := http.NewRequestWithContext(ctx, method, "http://127.0.0.1:"+port+route, bytes.NewReader(body))
+		req, e := http.NewRequestWithContext(reqCtx, method, "http://127.0.0.1:"+port+route, bytes.NewReader(body))
 		if e != nil {
 			return nil, e
 		}
@@ -79,10 +79,17 @@ func (d *device) checkWeb(ctx context.Context, root, port string, live bool, res
 		}
 		return data, nil
 	}
+	get := func(route string, payload any) ([]byte, error) {
+		return callCtx(ctx, route, payload)
+	}
 	if _, e = get("/api/login", map[string]any{"username": cfg["SSH_USER"], "password": d.password, "remember": false}); e != nil {
 		return e
 	}
-	defer get("/api/logout", map[string]string{})
+	defer func() {
+		logoutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _ = callCtx(logoutCtx, "/api/logout", map[string]string{})
+	}()
 	web := filepath.Join(root, "u30air-webui", "web")
 	count := 0
 	if restored != nil {
@@ -182,7 +189,9 @@ func (d *device) shadow(root string, files release) error {
 	if e != nil {
 		return fmt.Errorf("启动对照服务失败 %w", e)
 	}
-	time.Sleep(2 * time.Second)
+	if e = waitHTTPReady(d.client.DialContext, "18081", 6*time.Second); e != nil {
+		return e
+	}
 	if e = d.verifyWeb(root, "18081", false); e != nil {
 		return e
 	}
@@ -193,4 +202,57 @@ func (d *device) shadow(root string, files release) error {
 	mem, e := d.output("systemctl show " + unit + " -p MemoryCurrent -p MemoryPeak -p CPUUsageNSec")
 	fmt.Println("IMS 进程未变化", mem)
 	return e
+}
+
+func waitHTTPReady(dial func(context.Context, string, string) (net.Conn, error), port string, timeout time.Duration) error {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	tr := &http.Transport{DialContext: dial}
+	defer tr.CloseIdleConnections()
+	c := http.Client{
+		Transport: tr,
+		Timeout:   1500 * time.Millisecond,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	var lastErr error
+	for {
+		if ctx.Err() != nil {
+			if lastErr == nil {
+				lastErr = ctx.Err()
+			}
+			return fmt.Errorf("对照服务未在 %s 内就绪: %w", timeout, lastErr)
+		}
+		req, e := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1:"+port+"/api/ping", nil)
+		if e != nil {
+			return e
+		}
+		resp, e := c.Do(req)
+		if e == nil {
+			n, copyErr := io.Copy(io.Discard, io.LimitReader(resp.Body, 4097))
+			closeErr := resp.Body.Close()
+			switch {
+			case resp.StatusCode != 200:
+				lastErr = fmt.Errorf("HTTP %d /api/ping", resp.StatusCode)
+			case copyErr != nil:
+				lastErr = copyErr
+			case n > 4096:
+				lastErr = errors.New("HTTP /api/ping 响应过大")
+			case closeErr != nil:
+				lastErr = closeErr
+			case ctx.Err() != nil:
+				lastErr = ctx.Err()
+			default:
+				return nil
+			}
+		} else {
+			lastErr = e
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("对照服务未在 %s 内就绪: %w", timeout, lastErr)
+		case <-time.After(150 * time.Millisecond):
+		}
+	}
 }

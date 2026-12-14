@@ -74,8 +74,10 @@ def verify_webui_inline_js():
     app_js = ROOT / "u30air-webui" / "web" / "app.js"
     jsqr_js = ROOT / "u30air-webui" / "web" / "jsqr.min.js"
     app_css = ROOT / "u30air-webui" / "web" / "app.css"
-    assert app_css.exists() and app_css.stat().st_size > 10000, "Missing or empty precompiled app.css"
-    assert jsqr_js.exists() and jsqr_js.stat().st_size > 50000, "Missing offline jsqr.min.js"
+    if not (app_css.exists() and app_css.stat().st_size > 10000):
+        raise RuntimeError("Missing or empty precompiled app.css")
+    if not (jsqr_js.exists() and jsqr_js.stat().st_size > 50000):
+        raise RuntimeError("Missing offline jsqr.min.js")
     subprocess.run(["node", "--check", str(app_js)], check=True)
     subprocess.run(["node", "--check", str(jsqr_js)], check=True)
     js_files_to_scan = [app_js]
@@ -84,17 +86,33 @@ def verify_webui_inline_js():
         js_files_to_scan.append(mod_js)
     for jf in js_files_to_scan:
         m_ev = _INLINE_HTML_EVENT_RE.search(jf.read_text(encoding="utf-8"))
-        assert not m_ev, f"CSP violation: inline HTML event handler in {jf.relative_to(ROOT)}: {m_ev.group(0)}"
+        if m_ev:
+            raise RuntimeError(f"CSP violation: inline HTML event handler in {jf.relative_to(ROOT)}: {m_ev.group(0)}")
     index_html = ROOT / "u30air-webui" / "web" / "index.html"
     html_text = index_html.read_text(encoding="utf-8")
     exp_css = hashlib.sha256(app_css.read_bytes().replace(b"\r\n", b"\n")).hexdigest()[:8]
     exp_js = hashlib.sha256(app_js.read_bytes().replace(b"\r\n", b"\n")).hexdigest()[:8]
-    assert f"/app.css?v={exp_css}" in html_text, f"index.html ?v= hash mismatch for app.css (expected {exp_css})"
-    assert f"/app.js?v={exp_js}" in html_text, f"index.html ?v= hash mismatch for app.js (expected {exp_js})"
+    if f"/app.css?v={exp_css}" not in html_text:
+        raise RuntimeError(f"index.html ?v= hash mismatch for app.css (expected {exp_css})")
+    if f"/app.js?v={exp_js}" not in html_text:
+        raise RuntimeError(f"index.html ?v= hash mismatch for app.js (expected {exp_js})")
+    m_ver = re.search(r"const\s+MODULE_VERSIONS\s*=\s*(\{[^}]*\});", app_js.read_text(encoding="utf-8"))
+    if not m_ver:
+        raise RuntimeError("u30air-webui/web/app.js is missing MODULE_VERSIONS")
+    exp_mods = {
+        mp.name: hashlib.sha256(mp.read_bytes().replace(b"\r\n", b"\n")).hexdigest()[:8]
+        for mp in sorted((ROOT / "u30air-webui" / "web" / "modules").glob("*.js"))
+    }
+    if json.loads(m_ver.group(1)) != exp_mods:
+        raise RuntimeError(
+            "u30air-webui/web/app.js MODULE_VERSIONS out of sync with web/modules; run python scripts/build_css.py"
+        )
     parser = InlineScriptExtractor()
     parser.feed(html_text)
-    assert not parser.parts, "CSP violation: inline <script> block found in index.html"
-    assert not parser.inline_events, f"CSP violation: inline event attributes in index.html: {parser.inline_events[:5]}"
+    if parser.parts:
+        raise RuntimeError("CSP violation: inline <script> block found in index.html")
+    if parser.inline_events:
+        raise RuntimeError(f"CSP violation: inline event attributes in index.html: {parser.inline_events[:5]}")
     print("[OK] WebUI modular JavaScript & precompiled CSS verified.")
 
 

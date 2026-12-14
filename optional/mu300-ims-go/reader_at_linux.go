@@ -38,6 +38,7 @@ type atFifoReader struct {
 	root          string // empty on the device; isolated filesystem in FIFO tests
 	selector      *profileSelector
 	expectedICCID string
+	isdrAID       []byte
 	slot          int
 	atDir         string
 	cmdFIFO       string
@@ -243,13 +244,17 @@ func (r *atFifoReader) sendATLocked(ctx context.Context, cmd string, timeoutSec 
 		}
 	}
 
-	deadline := time.Now().Add(time.Duration(timeoutSec+10) * time.Second)
+	deadline := time.Now().Add(time.Duration(timeoutSec+31) * time.Second)
 	for {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
 		if raw, err := os.ReadFile(ansPath); err == nil {
-			return strings.TrimSpace(strings.ReplaceAll(string(raw), "\r", "")), nil
+			reply := strings.TrimSpace(strings.ReplaceAll(string(raw), "\r", ""))
+			if reply == "" {
+				return "", errors.New("AT command timeout")
+			}
+			return reply, nil
 		}
 		if time.Now().After(deadline) {
 			return "", errors.New("AT command timeout")
@@ -259,12 +264,11 @@ func (r *atFifoReader) sendATLocked(ctx context.Context, cmd string, timeoutSec 
 }
 
 func activeSimSlotNum() int {
-	if _, err := os.Stat("/run/mu300/sim-switching"); !os.IsNotExist(err) {
-		return 0
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	return parseActiveSIMSlot(exec.CommandContext(ctx, "/opt/mu300/bin/mu300-sim", "active").Output())
+	return activeSimSlotNumAt("/", func() int {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		return parseActiveSIMSlot(exec.CommandContext(ctx, "/opt/mu300/bin/mu300-sim", "active").Output())
+	})
 }
 
 func (r *atFifoReader) ensureSimReadyLocked(ctx context.Context) error {
@@ -363,12 +367,9 @@ func (r *atFifoReader) openChannelLocked(ctx context.Context, aid []byte) (int, 
 
 func (r *atFifoReader) closeChannelLocked(ctx context.Context, ch int) {
 	if ch > 0 {
-		if r.selector != nil {
-			var cancel context.CancelFunc
-			ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			defer cancel()
-		}
-		_, _ = r.sendATLocked(ctx, fmt.Sprintf("AT+CCHC=%d", ch), 4)
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_, _ = r.sendATLocked(cctx, fmt.Sprintf("AT+CCHC=%d", ch), 4)
 	}
 }
 

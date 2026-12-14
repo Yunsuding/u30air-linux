@@ -1785,8 +1785,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 15438,
-      "sha256": "d07bfc9441733d7b02c3ef68baee0ae66e9c8c07c57adaa9144de9857e107185"
+      "size": 15481,
+      "sha256": "fa5204002b82f35e2c7c95eb7c3db150cfc9f6d2d753b6b03b6663f002191ee2"
     },
     {
       "device_path": "/opt/mu300/bin/mu300-atd",
@@ -1795,8 +1795,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 25700,
-      "sha256": "8de9c5830eedb29cc8b5e9bd180e206bfbce034013b3e8fbe01737a951e96114"
+      "size": 25716,
+      "sha256": "574f80b273f38e29557c66493480c446ed2f07f0b1d63dfcda85291974b38c5f"
     },
     {
       "device_path": "/opt/mu300/bin/mu300-backup",
@@ -2115,8 +2115,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 54164,
-      "sha256": "90a1fba9a86d43c189ecd063f5c980edea2fb4807d2341a64445424b64e2901f"
+      "size": 54834,
+      "sha256": "3353fd67d9529bd990346257a89193893b4c1a6ecb8470da401e7b5e17282e9f"
     },
     {
       "device_path": "/opt/mu300/bin/mu300-ttl",
@@ -2274,8 +2274,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 22392,
-      "sha256": "248545eb773f97c5b02ce44d155af90a570e2f1f1fbdd3dd2579490bda641213"
+      "size": 25227,
+      "sha256": "cd020aabb58e2e3dcb219e8f022202ce765c895b4af050ebe9e7a6209a4f0aa7"
     },
     {
       "device_path": "/opt/mu300/bin/thermal-guard",
@@ -2960,8 +2960,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 13893792,
-      "sha256": "a7d6205a4062996bfc73974d943e65c5043ba4991489e80b3340cc67e891d81c"
+      "size": 13959328,
+      "sha256": "9ca2bcf32ed52900a6f689eff988cce15706731ecd7057316a3a4b3ff0584998"
     },
     {
       "device_path": "/etc/systemd/system/mu300-vowifi.service",

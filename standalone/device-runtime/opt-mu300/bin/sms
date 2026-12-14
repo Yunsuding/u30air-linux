@@ -132,24 +132,65 @@ smsc_refresh() {
 # The modem keeps messages on the SIM ("SM") or in its own memory ("ME"). Pick whichever holds anything, and
 # remember that AT+CPMS answers differently depending on whether it is being asked or told.
 store=
+_cpms_used() {
+    printf '%s\n' "$1" | tr -d '\r' | sed -n 's/^+CPMS: *\("[^"]*", *\)\{0,1\}\([0-9][0-9]*\).*/\2/p' | head -n 1
+}
 pick_store() {
     [ -n "$store" ] && return 0
-    for s in SM ME; do
-        out=$(at "AT+CPMS=\"$s\",\"$s\",\"$s\"" 10)
-        case $out in *ERROR*|"") continue ;; esac
-        used=$(echo "$out" | sed -n 's/^+CPMS: *\([0-9]*\),.*/\1/p' | head -1)
-        store=$s
-        [ "${used:-0}" != 0 ] && return 0     # this one has messages; stop here
-    done
-    [ -n "$store" ] || { echo "sms: the modem accepted neither SM nor ME storage" >&2; return 1; }
-    return 0
+    _sm_ok=0
+    out=$(at 'AT+CPMS="SM","SM","SM"' 10)
+    case $out in
+        *ERROR*|"") ;;
+        *+CPMS:*)
+            _sm_ok=1
+            _sm_used=$(_cpms_used "$out")
+            if [ -n "$_sm_used" ] && [ "$_sm_used" -gt 0 ] 2>/dev/null; then
+                store=SM
+                return 0
+            fi
+            ;;
+    esac
+    out=$(at 'AT+CPMS="ME","ME","SM"' 10)
+    case $out in
+        *ERROR*|"") ;;
+        *+CPMS:*)
+            _me_used=$(_cpms_used "$out")
+            if [ "$_sm_ok" = 0 ] || { [ -n "$_me_used" ] && [ "$_me_used" -gt 0 ] 2>/dev/null; }; then
+                store=ME
+                return 0
+            fi
+            ;;
+    esac
+    if [ "$_sm_ok" = 0 ]; then
+        out=$(at 'AT+CPMS="ME","ME"' 10)
+        case $out in
+            *ERROR*|"") ;;
+            *+CPMS:*) store=ME; return 0 ;;
+        esac
+    fi
+    if [ "$_sm_ok" = 1 ]; then
+        out=$(at 'AT+CPMS="SM","SM","SM"' 10)
+        case $out in
+            *ERROR*|"") ;;
+            *+CPMS:*) store=SM; return 0 ;;
+        esac
+    fi
+    echo "sms: the modem accepted neither SM nor ME storage" >&2
+    return 1
 }
 
 pdu_mode() { at 'AT+CMGF=0' 5 >/dev/null; }
 
 # Fetch every message as "index<TAB>pdu". AT+CMGL=4 is "all" in PDU mode; the PDU follows its header line.
 fetch_all() {
-    at 'AT+CMGL=4' 30 | awk '
+    _cmgl=$(at 'AT+CMGL=4' 30) || return 1
+    _cmgl=$(printf '%s\n' "$_cmgl" | tr -d '\r')
+    printf '%s\n' "$_cmgl" | awk '
+        /^(ERROR|\+CME ERROR|\+CMS ERROR)(:|$)/ { bad = 1 }
+        NF { last = $0 }
+        END { exit (bad || last != "OK") }
+    ' || return 1
+    printf '%s\n' "$_cmgl" | awk '
         /^\+CMGL:/ { idx = $0; sub(/^\+CMGL: */, "", idx); sub(/,.*/, "", idx); next }
         /^[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]+$/ { if (idx != "") { print idx "\t" $0; idx = "" } }
     '
@@ -168,7 +209,7 @@ standby_at() {
 standby_id() {
     standby_at 'AT+CPIN?' 3 && printf '%s\n' "$reply" | grep -qx '+CPIN: READY' || return 1
     standby_at 'AT+CCID' 3 || return 1
-    cid=$(printf '%s\n' "$reply" | sed -n 's/^+CCID: *"\{0,1\}\([0-9]\{19,20\}\)[Ff]\{0,1\}"\{0,1\} *$/\1/p')
+    cid=$(printf '%s\n' "$reply" | sed -n 's/^+CCID: *"\{0,1\}\([0-9]\{18,20\}\)[Ff]\{0,2\}"\{0,1\} *$/\1/p')
     case $cid in ''|*[!0-9]*) return 1 ;; esac
 }
 standby_query() {
@@ -396,8 +437,10 @@ watch)
     mkdir -p "$STATE"
     seen=$STATE/seen
     [ -f "$seen" ] || : > "$seen"
+    at_lock
     pick_store || exit 1
     pdu_mode
+    at_unlock
     # Asking the modem how many messages it holds is more dependable here than waiting for a +CMTI URC: the
     # daemon owns the channel and throws away unsolicited lines between commands, and a message that arrives
     # while the modem is busy would be missed entirely. Polling cannot miss one.
@@ -417,28 +460,64 @@ watch)
     quiet=; [ "${MU300_SMS_WATCH_FROM_NOW:-0}" = 1 ] && quiet=1
     while :; do
         now=$(date +%s)
-        : > "$partial.new"
-        fetch_all | decode | reassemble "$partial" | while IFS="$(printf '\t')" read -r idxs sender ts parts text have mkey; do
-            if [ "${have:-0}" -lt "${parts:-0}" ]; then
-                first=$(K=$mkey awk -F'\t' '$1 == ENVIRON["K"] { print $2; exit }' "$partial" 2>/dev/null)
-                case $first in ''|*[!0-9]*) first=$now ;; esac
-                printf '%s\t%s\n' "$mkey" "$first" >> "$partial.new"
-                [ $((now - first)) -ge "$wait" ] || continue
+        if raw=$(fetch_all); then
+            : > "$partial.new"
+            : > "$STATE/current.keys"
+            if [ -n "$raw" ]; then
+                printf '%s\n' "$raw" | decode | reassemble "$partial" | while IFS="$(printf '\t')" read -r idxs sender ts parts text have mkey; do
+                    if [ "${have:-0}" -lt "${parts:-0}" ]; then
+                        first=$(K=$mkey awk -F'\t' '$1 == ENVIRON["K"] { print $2; exit }' "$partial" 2>/dev/null)
+                        case $first in ''|*[!0-9]*) first=$now ;; esac
+                        printf '%s\t%s\n' "$mkey" "$first" >> "$partial.new"
+                        [ $((now - first)) -ge "$wait" ] || continue
+                    fi
+                    key=$(printf '%s|%s|%s' "$sender" "$ts" "$idxs")
+                    printf '%s\n' "$key" >> "$STATE/current.keys"
+                    grep -qxF "$key" "$seen" 2>/dev/null && continue
+                    printf '%s\n' "$key" >> "$seen"
+                    [ -z "$quiet" ] || continue
+                    printf '\033[1mnew message\033[0m from \033[36m%s\033[0m  %s\n    %s\n' "$sender" "$ts" "$text"
+                    [ -n "$hook" ] && SMS_FROM=$sender SMS_DATE=$ts SMS_TEXT=$text SMS_INDEX=$idxs \
+                        sh -c "$hook" </dev/null >/dev/null 2>&1 &
+                done
             fi
-            key=$(printf '%s|%s|%s' "$sender" "$ts" "$idxs")
-            grep -qxF "$key" "$seen" 2>/dev/null && continue
-            printf '%s\n' "$key" >> "$seen"
-            [ -z "$quiet" ] || continue
-            printf '\033[1mnew message\033[0m from \033[36m%s\033[0m  %s\n    %s\n' "$sender" "$ts" "$text"
-            [ -n "$hook" ] && SMS_FROM=$sender SMS_DATE=$ts SMS_TEXT=$text SMS_INDEX=$idxs \
-                sh -c "$hook" </dev/null >/dev/null 2>&1 &
-        done
-        # on flash: rewritten only when it changes
-        if [ -s "$partial.new" ] || [ -s "$partial" ]; then
-            cmp -s "$partial.new" "$partial" || mv "$partial.new" "$partial"
+            _seen_lines=$(wc -l < "$seen" 2>/dev/null) || _seen_lines=0
+            _seen_lines=${_seen_lines##* }
+            case $_seen_lines in ''|*[!0-9]*) _seen_lines=0 ;; esac
+            if [ "$_seen_lines" -gt 800 ]; then
+                awk -v ck="$STATE/current.keys" '
+                    BEGIN {
+                        while ((rc = (getline k < ck)) > 0) cur[k] = 1
+                        if (rc == 0) close(ck)
+                    }
+                    { line[++n] = $0 }
+                    END {
+                        hist = 0
+                        for (i = n; i >= 1; i--) {
+                            k = line[i]
+                            if (k in emitted) continue
+                            if (k in cur) {
+                                keep[i] = 1; emitted[k] = 1
+                            } else if (hist < 400) {
+                                keep[i] = 1; emitted[k] = 1; hist++
+                            }
+                        }
+                        for (i = 1; i <= n; i++) {
+                            if (keep[i]) print line[i]
+                        }
+                    }
+                ' "$seen" > "$seen.tmp" && mv "$seen.tmp" "$seen" || rm -f "$seen.tmp"
+            fi
+            rm -f "$STATE/current.keys"
+            # on flash: rewritten only when it changes
+            if [ -s "$partial.new" ] || [ -s "$partial" ]; then
+                cmp -s "$partial.new" "$partial" || mv "$partial.new" "$partial"
+            fi
+            rm -f "$partial.new"
+            quiet=
+        else
+            rm -f "$partial.new" "$STATE/current.keys"
         fi
-        rm -f "$partial.new"
-        quiet=
         sleep "${MU300_SMS_POLL:-20}"
     done
     ;;

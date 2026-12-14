@@ -190,3 +190,18 @@ func TestMultiLockRequiresFreshDualProof(t *testing.T) {
 		t.Fatal(r)
 	}
 }
+
+func TestVoProfileCIDLengthsAndTrailingF(t *testing.T) {
+	if got := voProfileCID("894450123456789012FF"); got != "894450123456789012" {
+		t.Fatalf("expected 18-digit ICCID after stripping FF, got %q", got)
+	}
+	if got := voProfileCID("8986001234567890123f"); got != "8986001234567890123" {
+		t.Fatalf("expected 19-digit ICCID after trimming trailing f, got %q", got)
+	}
+	if got := voProfileCID("89860012345678901234"); got != "89860012345678901234" {
+		t.Fatalf("expected 20-digit ICCID preserved, got %q", got)
+	}
+	if got := voProfileCID("89445012345678901FFF"); got != "" {
+		t.Fatalf("expected 17-digit ICCID rejected, got %q", got)
+	}
+}

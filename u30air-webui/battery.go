@@ -101,6 +101,16 @@ func thermal(bat any) M {
 		}
 		if k == "battery" && bat != nil {
 			value, source = bat, "power_supply"
+			switch v := bat.(type) {
+			case float64:
+				if v > 0 {
+					high = max(high, v)
+				}
+			case int:
+				if v > 0 {
+					high = max(high, float64(v))
+				}
+			}
 		}
 		data[k] = value
 		if k == "gpu" {

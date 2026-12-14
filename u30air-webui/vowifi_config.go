@@ -18,6 +18,7 @@ import (
 
 const (
 	voConf        = "/etc/mu300/vowifi.json"
+	voPushStamp   = "/etc/mu300/vowifi-push.stamp"
 	voState       = "/run/mu300/vowifi-status.json"
 	voSock        = "/run/mu300/vowifi-ctl.sock"
 	voMessages    = "/etc/mu300/vowifi-messages.json"
@@ -539,8 +540,20 @@ func voChange(action string, q M) M {
 			}
 		}
 	}
+	prevRaw, prevReadErr := os.ReadFile(pathFor(voConf))
+	prevInfo, prevStatErr := os.Stat(pathFor(voConf))
+	priorPushAt, priorBlocked, wasPending, stampBroken := commInspectStamp(voPushStamp, voPushPending, prevInfo, prevStatErr, "push_sms_at_ms")
+	if !stampBroken && prevStatErr == nil && priorPushAt == 0 {
+		priorPushAt = prevInfo.ModTime().UnixMilli()
+	}
+	if err := writeAtomic(voPushPending, []byte("1"), 0600); err != nil {
+		voConfGuardBroken.Store(true)
+		return failure("无法写入通信提交标记，请检查存储空间")
+	}
+	var prevPushSMS, newPushSMS bool
 	var invalid error
 	if err := commEdit(voConf, func(old M) error {
+		prevPushSMS = truth(voConfigFrom(old)["push_sms"])
 		cfg := voConfigFrom(old)
 		if action != "config_set" {
 			// The panel sends the whole form. Use it only as a template for
@@ -571,6 +584,7 @@ func voChange(action string, q M) M {
 			invalid = voPolicy(cfg, id, label, action == "policy_delete")
 			if invalid == nil {
 				old["card_policies"] = cfg["card_policies"]
+				newPushSMS = truth(voConfigFrom(old)["push_sms"])
 			}
 			return invalid
 		}
@@ -580,13 +594,66 @@ func voChange(action string, q M) M {
 		delete(old, "preset_template")
 		maps.Copy(old, cfg)
 		delete(old, "call_mode_migrated")
+		newPushSMS = truth(voConfigFrom(old)["push_sms"])
 		return nil
 	}); err != nil {
+		if !wasPending {
+			_ = os.Remove(pathFor(voPushPending))
+		}
 		if invalid != nil {
 			return failure(invalid.Error())
 		}
 		return failure("无法更新通信配置，请备份并检查原文件")
 	}
+	rollbackVo := func() {
+		var rerr error
+		if prevReadErr == nil {
+			rerr = writeAtomic(voConf, prevRaw, 0600)
+			if rerr == nil && prevStatErr == nil {
+				rerr = os.Chtimes(pathFor(voConf), prevInfo.ModTime(), prevInfo.ModTime())
+			}
+		} else if errors.Is(prevReadErr, os.ErrNotExist) {
+			rerr = os.Remove(pathFor(voConf))
+		} else {
+			rerr = prevReadErr
+		}
+		if rerr != nil {
+			voConfGuardBroken.Store(true)
+		} else if !wasPending {
+			if rmErr := os.Remove(pathFor(voPushPending)); rmErr != nil && !os.IsNotExist(rmErr) {
+				voConfGuardBroken.Store(true)
+			}
+		}
+	}
+	newInfo, statErr := os.Stat(pathFor(voConf))
+	if statErr != nil {
+		rollbackVo()
+		return failure("无法读取通信配置水位，已回滚修改")
+	}
+	pushAt := priorPushAt
+	blocked := priorBlocked
+	if stampBroken || pushAt == 0 || newPushSMS != prevPushSMS || voConfGuardBroken.Load() {
+		pushAt = newInfo.ModTime().UnixMilli()
+		var snapErr error
+		blocked, snapErr = commSnapshotFutureIMS(pushAt, priorBlocked)
+		if snapErr != nil {
+			rollbackVo()
+			return failure("校验通信推送水位失败，已回滚修改")
+		}
+	}
+	stamp := M{"push_sms_at_ms": pushAt, "conf_mtime_ms": newInfo.ModTime().UnixMilli()}
+	if len(blocked) > 0 {
+		stamp["blocked_ids"] = blocked
+	}
+	if err := saveJSON(voPushStamp, stamp); err != nil {
+		rollbackVo()
+		return failure("保存通信推送水位失败，已回滚修改")
+	}
+	if rmErr := os.Remove(pathFor(voPushPending)); rmErr != nil && !os.IsNotExist(rmErr) {
+		voConfGuardBroken.Store(true)
+		return failure("清理通信提交标记失败，请重试保存")
+	}
+	voConfGuardBroken.Store(false)
 	simVoiceVersion++
 	if autostart, ok := q["autostart"].(bool); action == "config_set" && ok {
 		act := "disable"

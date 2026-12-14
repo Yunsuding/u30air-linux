@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -12,8 +13,54 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 )
+
+const (
+	commPushPending = commPushStamp + ".pending"
+	voPushPending   = voPushStamp + ".pending"
+)
+
+var (
+	commConfGuardBroken atomic.Bool
+	voConfGuardBroken   atomic.Bool
+)
+
+func commInspectStamp(stampPath, pendingPath string, confInfo os.FileInfo, confStatErr error, pushAtField string) (priorAt int64, priorBlocked []string, wasPending, stampBroken bool) {
+	if _, perr := os.Stat(pathFor(pendingPath)); perr == nil || !os.IsNotExist(perr) {
+		wasPending = true
+		stampBroken = true
+	}
+	if confStatErr != nil {
+		if !os.IsNotExist(confStatErr) {
+			stampBroken = true
+		}
+		return 0, nil, wasPending, stampBroken
+	}
+	raw, rerr := os.ReadFile(pathFor(stampPath))
+	if rerr != nil {
+		if os.IsNotExist(rerr) {
+			return 0, nil, wasPending, stampBroken
+		}
+		return 0, nil, wasPending, true
+	}
+	var stamp M
+	if json.Unmarshal(raw, &stamp) != nil || stamp == nil {
+		return 0, nil, wasPending, true
+	}
+	priorBlocked = commStrings(stamp["blocked_ids"])
+	if int64(num(stamp["conf_mtime_ms"], -1)) != confInfo.ModTime().UnixMilli() {
+		return 0, priorBlocked, wasPending, true
+	}
+	if pushAtField != "" {
+		priorAt = int64(num(stamp[pushAtField], 0))
+		if priorAt <= 0 {
+			return 0, priorBlocked, wasPending, true
+		}
+	}
+	return priorAt, priorBlocked, wasPending, stampBroken
+}
 
 func commDrainVoice() {
 	smsRestoreIMS()
@@ -179,20 +226,174 @@ func smsTrackIMS(meta M, at int64) error {
 	return nil
 }
 
-// Check after selecting the configuration, before binding any recipients.
-// The RAM spool can survive a panel restart or remain blocked by a full queue.
-// Never turn a delayed event into a new notification after a settings change.
-func smsIMSCurrent(at int64, otp bool) bool {
-	now := time.Now().UnixMilli()
-	if at <= 0 || at > now || now-at >= 86400000 || otp && now-at >= 300000 {
-		return false
+func commEventDigest(meta M) string {
+	if id := str(meta["voice_msg_id"]); id != "" {
+		return commDigest(id)[:24]
 	}
-	for _, name := range []string{commConf, voConf} {
-		info, err := os.Stat(pathFor(name))
-		if name == voConf && os.IsNotExist(err) {
+	return commDigest(string(commJSON(meta)))[:24]
+}
+
+// Snapshot pre-existing future-dated IMS events without raising the wall-clock cutoff
+// so genuine normal-time SMS arriving right after a settings edit are never suppressed.
+func commSnapshotFutureIMS(cutoffMS int64, priorBlocked []string) ([]string, error) {
+	const maxBlocked = 512
+	mandatorySet := map[string]bool{}
+	var mandatory []string
+	addMandatory := func(d string) {
+		if d == "" || mandatorySet[d] {
+			return
+		}
+		mandatorySet[d] = true
+		mandatory = append(mandatory, d)
+	}
+	if _, err := os.Stat(pathFor(voMessages)); err == nil {
+		rows, err := voRead()
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			id := str(row["id"])
+			if id == "" {
+				continue
+			}
+			at := max(int64(num(row["push_at_ms"], 0)), int64(num(row["created_at"], 0))*1000)
+			if at > cutoffMS {
+				addMandatory(commDigest(id)[:24])
+			}
+		}
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+	for _, p := range []string{voEvents, voEvents + ".draining"} {
+		f, err := os.Open(pathFor(p))
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return nil, err
+		}
+		scan := bufio.NewScanner(f)
+		scan.Buffer(make([]byte, 4096), 1<<20)
+		for scan.Scan() {
+			line := strings.TrimSpace(scan.Text())
+			if line == "" {
+				continue
+			}
+			var meta M
+			if err := json.Unmarshal([]byte(line), &meta); err != nil || meta == nil {
+				_ = f.Close()
+				return nil, errors.New("corrupt voEvents line")
+			}
+			at := max(int64(num(meta["push_at_ms"], 0)), int64(num(meta["created_at"], 0))*1000)
+			if at == 0 || at > cutoffMS {
+				addMandatory(commEventDigest(meta))
+			}
+		}
+		if err := scan.Err(); err != nil {
+			_ = f.Close()
+			return nil, err
+		}
+		_ = f.Close()
+	}
+	if rawQ, err := os.ReadFile(pathFor(commQueue)); err == nil {
+		var qdoc M
+		if err := json.Unmarshal(rawQ, &qdoc); err != nil || qdoc == nil {
+			return nil, errors.New("corrupt commQueue json")
+		}
+		for _, item := range commListOf(qdoc["items"]) {
+			meta := obj(item["meta"])
+			if meta["source"] != "vowifi" && str(meta["voice_msg_id"]) == "" {
+				continue
+			}
+			at := max(int64(num(meta["push_at_ms"], 0)), int64(num(meta["created_at"], 0))*1000)
+			if at == 0 || at > cutoffMS {
+				addMandatory(commEventDigest(meta))
+			}
+		}
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+	if len(mandatory) > maxBlocked {
+		return nil, errors.New("too many future IMS events to track")
+	}
+	var carry []string
+	carrySeen := map[string]bool{}
+	for _, d := range priorBlocked {
+		if d == "" || mandatorySet[d] || carrySeen[d] {
 			continue
 		}
-		if err != nil || at <= info.ModTime().UnixMilli() {
+		carrySeen[d] = true
+		carry = append(carry, d)
+	}
+	if rem := maxBlocked - len(mandatory); len(carry) > rem {
+		carry = carry[len(carry)-rem:]
+	}
+	return append(carry, mandatory...), nil
+}
+
+func commStampCutOff(stampPath string, confMTime int64, cutoffField string) (cutoff int64, blocked []string, ok bool) {
+	info, err := os.Stat(pathFor(stampPath))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return confMTime, nil, true
+		}
+		return 0, nil, false
+	}
+	_ = info
+	raw, err := os.ReadFile(pathFor(stampPath))
+	if err != nil {
+		return 0, nil, false
+	}
+	var stamp M
+	if json.Unmarshal(raw, &stamp) != nil || stamp == nil {
+		return 0, nil, false
+	}
+	if int64(num(stamp["conf_mtime_ms"], -1)) != confMTime {
+		return 0, nil, false
+	}
+	c := int64(num(stamp[cutoffField], 0))
+	if c <= 0 {
+		return 0, nil, false
+	}
+	return c, commStrings(stamp["blocked_ids"]), true
+}
+
+func smsIMSCurrent(at int64, otp bool) bool {
+	return smsIMSCurrentEvent("", at, otp)
+}
+
+func smsIMSCurrentEvent(eventDigest string, at int64, otp bool) bool {
+	if commConfGuardBroken.Load() || voConfGuardBroken.Load() {
+		return false
+	}
+	for _, p := range []string{commPushPending, voPushPending} {
+		if _, err := os.Stat(pathFor(p)); err == nil || !os.IsNotExist(err) {
+			return false
+		}
+	}
+	now := time.Now().UnixMilli()
+	if at <= 0 || at > now+120*1000 || now-at >= 86400000 || otp && now-at >= 300000 {
+		return false
+	}
+	for _, item := range []struct {
+		conf, stamp, field string
+		opt                bool
+	}{
+		{commConf, commPushStamp, "cutoff_ms", false},
+		{voConf, voPushStamp, "push_sms_at_ms", true},
+	} {
+		info, err := os.Stat(pathFor(item.conf))
+		if item.opt && os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return false
+		}
+		cutoff, blocked, ok := commStampCutOff(item.stamp, info.ModTime().UnixMilli(), item.field)
+		if !ok || at <= cutoff {
+			return false
+		}
+		if eventDigest != "" && slices.Contains(blocked, eventDigest) {
 			return false
 		}
 	}
@@ -660,18 +861,21 @@ func (w *commWatcher) round() {
 		}
 		w.lastRecovery = time.Now()
 	}
+	standby := simStandbyActive()
 	for i, path := range []string{"/run/mu300-at/urc/stty_nr0.log", "/run/mu300-at4/urc/stty_nr3.log"} {
 		target := i + 1
-		event := w.scan(target, path, cfg)
-		if target == 2 && simStandbyActive() {
+		if target == 2 && standby {
+			event := w.scan(target, path, cfg)
 			w.pollStandby(event || recoverSlot[target], enabled)
 			continue
 		}
-		if event || enabled && (prime || recoverSlot[target] || target == slot && time.Since(w.lastSMS) >= 35*time.Second) {
+		if target != slot {
+			continue
+		}
+		event := w.scan(target, path, cfg)
+		if event || enabled && (prime || recoverSlot[target] || time.Since(w.lastSMS) >= 35*time.Second) {
 			w.pollSMS(target, enabled)
-			if target == slot {
-				w.lastSMS = time.Now()
-			}
+			w.lastSMS = time.Now()
 		}
 	}
 }

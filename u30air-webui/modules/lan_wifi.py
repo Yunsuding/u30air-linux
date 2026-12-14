@@ -586,7 +586,7 @@ def bind_client_policy(req):
 
     subnet_prefix, gw_ip = get_lan_subnet()
     if mac and not re.match(r"^([0-9a-f]{2}:){5}[0-9a-f]{2}$", mac):
-        return {"ok": 0, "error": "MAC 地址格式无效 (示例: e2:dc:b1:9d:4a:08)"}
+        return {"ok": 0, "error": "MAC 地址格式无效 (示例: 02:1a:2b:3c:4d:5e)"}
     if not mac and not ip:
         return {"ok": 0, "error": "MAC 地址与 IP 地址不能同时为空"}
 

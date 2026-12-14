@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -28,11 +29,19 @@ const (
 	socks5AtypIPv6    = 0x04
 )
 
-var directDNSServers = []string{
-	"223.5.5.5:53",
-	"119.29.29.29:53",
-	"8.8.8.8:53",
-}
+var (
+	directDNSServers = []string{
+		"223.5.5.5:53",
+		"119.29.29.29:53",
+		"8.8.8.8:53",
+	}
+	socks5DNSServers = []string{
+		"1.1.1.1:53",
+		"8.8.8.8:53",
+	}
+	fakeIPPrefix = netip.MustParsePrefix("198.18.0.0/15")
+	dnsTxSeq     atomic.Uint32
+)
 
 type u30Underlay struct {
 	epdgNetwork string // "ip4" / "ip6" for DNS lookups, empty for dual stack
@@ -93,9 +102,320 @@ func (u *u30Underlay) LookupNetIP(ctx context.Context, network, host string) ([]
 			return nil, lastErr
 		}
 		return nil, fmt.Errorf("direct DNS lookup failed for %q", host)
+	case "socks5":
+		if addrs, err := u.socks5LookupNetIP(ctx, network, host); err == nil && len(addrs) > 0 {
+			return addrs, nil
+		}
+		addrs, err := net.DefaultResolver.LookupNetIP(ctx, network, host)
+		if err != nil {
+			return nil, err
+		}
+		filtered := filterFakeIPs(addrs)
+		if len(filtered) == 0 {
+			return nil, fmt.Errorf("only fake-ip addresses resolved for %q in socks5 mode", host)
+		}
+		return filtered, nil
 	default:
 		return net.DefaultResolver.LookupNetIP(ctx, network, host)
 	}
+}
+
+func filterFakeIPs(addrs []netip.Addr) []netip.Addr {
+	out := make([]netip.Addr, 0, len(addrs))
+	for _, a := range addrs {
+		if a.IsValid() && !fakeIPPrefix.Contains(a.Unmap()) {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+func (u *u30Underlay) socks5LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error) {
+	var qtypes []uint16
+	switch network {
+	case "ip4":
+		qtypes = []uint16{1}
+	case "ip6":
+		qtypes = []uint16{28}
+	default:
+		qtypes = []uint16{1, 28}
+	}
+	var lastErr error
+	for _, srv := range socks5DNSServers {
+		var collected []netip.Addr
+		for _, qt := range qtypes {
+			qCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			addrs, err := u.socks5QueryDNS(qCtx, srv, host, qt)
+			cancel()
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			collected = append(collected, addrs...)
+		}
+		filtered := filterFakeIPs(collected)
+		if len(filtered) > 0 {
+			return filtered, nil
+		}
+	}
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	return nil, fmt.Errorf("socks5 DNS lookup returned no valid addresses for %q", host)
+}
+
+func (u *u30Underlay) socks5QueryDNS(ctx context.Context, server, host string, qtype uint16) ([]netip.Addr, error) {
+	txID := uint16(dnsTxSeq.Add(1))
+	query, err := buildDNSQuery(txID, host, qtype)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := u.socks5DialTCP(ctx, server)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(deadline)
+	}
+	frame := make([]byte, 2+len(query))
+	binary.BigEndian.PutUint16(frame[:2], uint16(len(query)))
+	copy(frame[2:], query)
+	if _, err := conn.Write(frame); err != nil {
+		return nil, err
+	}
+	var lenBuf [2]byte
+	if _, err := io.ReadFull(conn, lenBuf[:]); err != nil {
+		return nil, err
+	}
+	msgLen := int(binary.BigEndian.Uint16(lenBuf[:]))
+	if msgLen < 12 || msgLen > 65535 {
+		return nil, fmt.Errorf("invalid DNS TCP frame length %d", msgLen)
+	}
+	msg := make([]byte, msgLen)
+	if _, err := io.ReadFull(conn, msg); err != nil {
+		return nil, err
+	}
+	return parseDNSResponse(msg, host, txID, qtype)
+}
+
+func buildDNSQuery(txID uint16, host string, qtype uint16) ([]byte, error) {
+	h := strings.TrimSuffix(strings.TrimSpace(host), ".")
+	if h == "" || len(h) > 253 {
+		return nil, fmt.Errorf("invalid DNS host %q", host)
+	}
+	var buf bytes.Buffer
+	var hdr [12]byte
+	binary.BigEndian.PutUint16(hdr[0:2], txID)
+	binary.BigEndian.PutUint16(hdr[2:4], 0x0100) // RD=1
+	binary.BigEndian.PutUint16(hdr[4:6], 1)      // QDCOUNT=1
+	buf.Write(hdr[:])
+	for _, label := range strings.Split(h, ".") {
+		if len(label) == 0 || len(label) > 63 {
+			return nil, fmt.Errorf("invalid DNS label in %q", host)
+		}
+		buf.WriteByte(byte(len(label)))
+		buf.WriteString(label)
+	}
+	buf.WriteByte(0)
+	var tail [4]byte
+	binary.BigEndian.PutUint16(tail[0:2], qtype)
+	binary.BigEndian.PutUint16(tail[2:4], 1) // IN
+	buf.Write(tail[:])
+	return buf.Bytes(), nil
+}
+
+func readDNSName(msg []byte, pos int) (string, int, error) {
+	if pos < 0 || pos >= len(msg) {
+		return "", 0, errors.New("DNS name offset out of range")
+	}
+	var labels []string
+	cur := pos
+	nextPos := -1
+	jumped := false
+	jumps := 0
+	totalLen := 0
+	var visited map[int]bool
+
+	for steps := 0; steps < 256; steps++ {
+		if cur < 0 || cur >= len(msg) {
+			return "", 0, errors.New("truncated DNS name")
+		}
+		b := msg[cur]
+		if b == 0 {
+			if !jumped {
+				nextPos = cur + 1
+			}
+			return strings.Join(labels, "."), nextPos, nil
+		}
+		if b&0xC0 == 0xC0 {
+			if cur+1 >= len(msg) {
+				return "", 0, errors.New("truncated DNS pointer")
+			}
+			ptr := (int(b&0x3F) << 8) | int(msg[cur+1])
+			if ptr < 12 || ptr >= len(msg) {
+				return "", 0, errors.New("invalid DNS pointer offset")
+			}
+			if !jumped {
+				nextPos = cur + 2
+				jumped = true
+			}
+			jumps++
+			if jumps > 32 {
+				return "", 0, errors.New("too many DNS pointer jumps")
+			}
+			if visited == nil {
+				visited = make(map[int]bool)
+			}
+			if visited[cur] {
+				return "", 0, errors.New("DNS pointer loop")
+			}
+			visited[cur] = true
+			cur = ptr
+			continue
+		}
+		if b&0xC0 != 0 {
+			return "", 0, errors.New("invalid DNS label tag")
+		}
+		l := int(b)
+		if cur+1+l > len(msg) {
+			return "", 0, errors.New("truncated DNS label")
+		}
+		totalLen += 1 + l
+		if totalLen+1 > 255 {
+			return "", 0, errors.New("DNS name too long")
+		}
+		rawLabel := msg[cur+1 : cur+1+l]
+		if bytes.IndexByte(rawLabel, 0) >= 0 || bytes.IndexByte(rawLabel, '.') >= 0 {
+			return "", 0, errors.New("invalid DNS label character")
+		}
+		labels = append(labels, string(rawLabel))
+		cur += 1 + l
+	}
+	return "", 0, errors.New("DNS name too deep")
+}
+
+func parseDNSResponse(msg []byte, wantHost string, txID, wantType uint16) ([]netip.Addr, error) {
+	if len(msg) < 12 {
+		return nil, errors.New("short DNS response")
+	}
+	if binary.BigEndian.Uint16(msg[0:2]) != txID {
+		return nil, errors.New("DNS txid mismatch")
+	}
+	if msg[2]&0x80 == 0 {
+		return nil, errors.New("DNS packet is not a response")
+	}
+	if msg[2]&0x02 != 0 {
+		return nil, errors.New("DNS response truncated")
+	}
+	if rcode := msg[3] & 0x0F; rcode != 0 {
+		return nil, fmt.Errorf("DNS rcode=%d", rcode)
+	}
+	qd := int(binary.BigEndian.Uint16(msg[4:6]))
+	an := int(binary.BigEndian.Uint16(msg[6:8]))
+	if qd != 1 {
+		return nil, fmt.Errorf("unexpected DNS question count %d", qd)
+	}
+	qname, pos, err := readDNSName(msg, 12)
+	if err != nil || pos+4 > len(msg) {
+		return nil, errors.New("malformed DNS question")
+	}
+	qtype := binary.BigEndian.Uint16(msg[pos : pos+2])
+	qclass := binary.BigEndian.Uint16(msg[pos+2 : pos+4])
+	pos += 4
+
+	normalizedWantHost := strings.TrimSuffix(strings.TrimSpace(wantHost), ".")
+	if normalizedWantHost == "" || !strings.EqualFold(qname, normalizedWantHost) || qtype != wantType || qclass != 1 {
+		return nil, errors.New("DNS question mismatch")
+	}
+
+	cnames := make(map[string]string)
+	nonCNAMETypes := make(map[string]bool)
+	type addrRecord struct {
+		owner string
+		addr  netip.Addr
+	}
+	var candidates []addrRecord
+
+	for range an {
+		var owner string
+		owner, pos, err = readDNSName(msg, pos)
+		if err != nil || pos+10 > len(msg) {
+			return nil, errors.New("malformed DNS answer")
+		}
+		rtype := binary.BigEndian.Uint16(msg[pos : pos+2])
+		rclass := binary.BigEndian.Uint16(msg[pos+2 : pos+4])
+		rdlen := int(binary.BigEndian.Uint16(msg[pos+8 : pos+10]))
+		pos += 10
+		if pos+rdlen > len(msg) {
+			return nil, errors.New("truncated DNS rdata")
+		}
+		rdataStart := pos
+		rdata := msg[pos : pos+rdlen]
+		pos += rdlen
+		if rclass != 1 {
+			continue
+		}
+		ownerLower := strings.ToLower(owner)
+		switch rtype {
+		case 5: // CNAME
+			if nonCNAMETypes[ownerLower] {
+				return nil, errors.New("DNS owner has both CNAME and other RR")
+			}
+			target, targetEnd, cerr := readDNSName(msg, rdataStart)
+			if cerr != nil || targetEnd != rdataStart+rdlen || target == "" {
+				return nil, errors.New("malformed DNS CNAME rdata")
+			}
+			targetLower := strings.ToLower(target)
+			if prev, exists := cnames[ownerLower]; exists && prev != targetLower {
+				return nil, errors.New("conflicting DNS CNAME records")
+			}
+			cnames[ownerLower] = targetLower
+		default:
+			if _, hasCNAME := cnames[ownerLower]; hasCNAME {
+				return nil, errors.New("DNS owner has both CNAME and other RR")
+			}
+			nonCNAMETypes[ownerLower] = true
+			if rtype == wantType {
+				if rtype == 1 && rdlen == 4 {
+					candidates = append(candidates, addrRecord{
+						owner: ownerLower,
+						addr:  netip.AddrFrom4([4]byte(rdata)),
+					})
+				} else if rtype == 28 && rdlen == 16 {
+					candidates = append(candidates, addrRecord{
+						owner: ownerLower,
+						addr:  netip.AddrFrom16([16]byte(rdata)),
+					})
+				}
+			}
+		}
+	}
+
+	terminal := strings.ToLower(normalizedWantHost)
+	visited := map[string]bool{terminal: true}
+	for depth := 0; depth < 8; depth++ {
+		next, ok := cnames[terminal]
+		if !ok {
+			break
+		}
+		if visited[next] {
+			return nil, errors.New("DNS CNAME loop")
+		}
+		visited[next] = true
+		terminal = next
+	}
+	if _, stillCNAME := cnames[terminal]; stillCNAME {
+		return nil, errors.New("DNS CNAME chain exceeds max depth")
+	}
+
+	var addrs []netip.Addr
+	for _, rec := range candidates {
+		if rec.owner == terminal {
+			addrs = append(addrs, rec.addr)
+		}
+	}
+	return addrs, nil
 }
 
 func (u *u30Underlay) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
@@ -455,12 +775,31 @@ func decodeSOCKS5UDPPacket(raw []byte) (*net.UDPAddr, []byte, error) {
 	return addr, raw[pos:], nil
 }
 
+func sameUDPRelayPeer(raddr net.Addr, relay *net.UDPAddr) bool {
+	if relay == nil {
+		return false
+	}
+	uaddr, ok := raddr.(*net.UDPAddr)
+	if !ok || uaddr.Port != relay.Port {
+		return false
+	}
+	a1, ok1 := netip.AddrFromSlice(uaddr.IP)
+	a2, ok2 := netip.AddrFromSlice(relay.IP)
+	if !ok1 || !ok2 {
+		return false
+	}
+	return a1.Unmap() == a2.Unmap()
+}
+
 func (c *socks5PacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 	tmp := make([]byte, len(p)+320)
 	for {
-		n, _, err := c.udp.ReadFrom(tmp)
+		n, raddr, err := c.udp.ReadFrom(tmp)
 		if err != nil {
 			return 0, nil, err
+		}
+		if !sameUDPRelayPeer(raddr, c.relay) {
+			continue
 		}
 		src, payload, derr := decodeSOCKS5UDPPacket(tmp[:n])
 		if derr != nil {

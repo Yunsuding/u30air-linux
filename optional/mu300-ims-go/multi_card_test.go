@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -77,10 +78,14 @@ func (f *cardFixture) enableProfile(_ context.Context, eid, id string) error {
 		return errProfileGuard
 	}
 	f.writes++
+	prev := f.active
 	f.active = id
 	switch f.fault {
 	case "lost":
 		return context.DeadlineExceeded
+	case "refused":
+		f.active = prev
+		return fmt.Errorf("%w (5)", errProfileRefused)
 	case "wrong":
 		f.active = profileC
 	}
@@ -331,5 +336,60 @@ func TestProfileChannels(t *testing.T) {
 		if got != tc.want || (err != nil) != (tc.want < 0) {
 			t.Error(tc.out, got, err)
 		}
+	}
+}
+
+func TestProfile18DigitWithFFAndExplicitRefusalCleanup(t *testing.T) {
+	const id18 = "894450123456789012"
+	if !validProfileID(id18) || !validProfileID(id18+"FF") || validProfileID("89445012345678901FFF") {
+		t.Fatal("unexpected validProfileID outcome")
+	}
+	reqFF, err := profileEnableRequestWithRefresh(id18+"FF", true)
+	if err != nil || decodeProfileID(reqFF[7:17]) != id18 || hex.EncodeToString(reqFF[17:]) != "8101ff" {
+		t.Fatalf("unexpected 18-digit enable request: %x err=%v", reqFF, err)
+	}
+	reqNoRef, err := profileEnableRequestWithRefresh(id18, false)
+	if err != nil || hex.EncodeToString(reqNoRef[17:]) != "810100" {
+		t.Fatalf("unexpected no-refresh enable request: %x err=%v", reqNoRef, err)
+	}
+	if code, err := parseProfileEnableReply(fixtureBytes(t, "BF3103800100")); err != nil || code != 0 {
+		t.Fatalf("expected code=0, got code=%d err=%v", code, err)
+	}
+	if code, err := parseProfileEnableReply(fixtureBytes(t, "BF3103800105")); err != nil || code != 5 {
+		t.Fatalf("expected code=5, got code=%d err=%v", code, err)
+	}
+	if _, err := parseProfileEnableReply(fixtureBytes(t, "BF3E035A0100")); err == nil {
+		t.Fatal("accepted non-BF31 reply")
+	}
+	for _, bad := range []string{
+		"BF3106800101800100",   // duplicate 0x80
+		"BF3106800100810100",   // unexpected trailing tag
+		"BF3103810100",         // missing 0x80
+		"BF3100",               // empty BF31
+		"BF31028000",           // empty value
+		"BF310780050000000001", // >4 byte integer
+		"BF310480010080",       // malformed trailing ASN.1
+		"BF310380010000",       // trailing byte after BF31
+	} {
+		if _, err := parseProfileEnableReply(fixtureBytes(t, bad)); !errors.Is(err, errProfileUncertain) {
+			t.Fatalf("expected errProfileUncertain for %s, got %v", bad, err)
+		}
+	}
+
+	// Explicit ES10c refusal with verified unchanged card state cleans pending marker.
+	f := mockSelector(t)
+	f.fault = "refused"
+	err = f.withProfile(t.Context(), 2, profileB, f, func() error {
+		t.Fatal("fn ran after refusal")
+		return nil
+	})
+	if !errors.Is(err, errProfileRefused) || f.blocked() {
+		t.Fatalf("expected errProfileRefused with marker removed, err=%v blocked=%v", err, f.blocked())
+	}
+	// Uncertain enable failure must keep the pending marker locked.
+	f.fault = "lost"
+	err = f.withProfile(t.Context(), 2, profileB, f, func() error { return nil })
+	if !errors.Is(err, errProfileUncertain) || !f.blocked() {
+		t.Fatalf("expected errProfileUncertain with marker kept, err=%v blocked=%v", err, f.blocked())
 	}
 }

@@ -16,19 +16,21 @@ OPT_BATTERY=0
 OPT_KEEP_ONLINE=0
 OPT_DISABLE_COCKPIT=0
 NON_INTERACTIVE=0
+ALLOW_PARENT_STANDALONE="${U30_ALLOW_PARENT_STANDALONE:-0}"
 
 usage() {
   cat <<EOF
 Usage: sudo bash install.sh [OPTIONS]
 
 Options:
-  --all                   Enable all recommended hardware & performance optimizations
-  --optimize-mihomo       Bind Mihomo to Cortex-A76 big cores (CPU 4-7) & install Unix socket helper
-  --enable-battery-limit  Install SQC hardware charge limiter (default 80% stop / 75% resume if unconfigured)
-  --keep-online           Keep 5G cellular online when Wi-Fi is idle (*_WIFI_IDLE=0, *_RADIO_IDLE=keep)
-  --disable-cockpit       Stop and disable cockpit.socket (frees ~110MB RAM)
-  -y, --yes               Run non-interactively with selected flags (defaults to --all if none given)
-  -h, --help              Show this help message
+  --all                      Enable all recommended hardware & performance optimizations
+  --optimize-mihomo          Bind Mihomo to Cortex-A76 big cores (CPU 4-7) & install Unix socket helper
+  --enable-battery-limit     Install SQC hardware charge limiter (default 80% stop / 75% resume if unconfigured)
+  --keep-online              Keep 5G cellular online when Wi-Fi is idle (*_WIFI_IDLE=0, *_RADIO_IDLE=keep)
+  --disable-cockpit          Stop and disable cockpit.socket (frees ~110MB RAM)
+  --allow-parent-standalone  Allow fallback to ../standalone from open-source/ (or U30_ALLOW_PARENT_STANDALONE=1)
+  -y, --yes                  Run non-interactively with selected flags (defaults to --all if none given)
+  -h, --help                 Show this help message
 EOF
 }
 
@@ -70,6 +72,10 @@ while [[ $# -gt 0 ]]; do
       OPT_DISABLE_COCKPIT=1
       shift
       ;;
+    --allow-parent-standalone)
+      ALLOW_PARENT_STANDALONE=1
+      shift
+      ;;
     -y|--yes)
       NON_INTERACTIVE=1
       shift
@@ -91,9 +97,50 @@ if [[ "${EUID}" -ne 0 ]]; then
   exit 1
 fi
 
-GUARD="$SCRIPT_DIR/standalone/legacy-panel.sh"
-if [[ ! -f "$GUARD" && "${SCRIPT_DIR##*/}" == open-source ]]; then
-  GUARD="$SCRIPT_DIR/../standalone/legacy-panel.sh"
+check_rel_no_symlink() {
+  local base="$1" rel="$2" kind="${3:-f}"
+  [[ -d "$base" && ! -L "$base" ]] || return 1
+  local cur="$base" part
+  local IFS='/'
+  for part in $rel; do
+    [[ -n "$part" && "$part" != "." && "$part" != ".." ]] || return 1
+    cur="${cur}/${part}"
+    [[ ! -L "$cur" ]] || return 1
+  done
+  if [[ "$kind" == "d" ]]; then
+    [[ -d "$cur" ]] || return 1
+  else
+    [[ -f "$cur" ]] || return 1
+  fi
+  return 0
+}
+
+is_valid_parent_standalone() {
+  local cand="$1"
+  check_rel_no_symlink "$cand" "device-runtime" d || return 1
+  local rel
+  for rel in "legacy-panel.sh" "runtime_files.py" "vowifi_install.py" "device-runtime/manifest.json"; do
+    check_rel_no_symlink "$cand" "$rel" f || return 1
+  done
+  return 0
+}
+
+STANDALONE_DIR="${SCRIPT_DIR}/standalone"
+if [[ ! -d "$STANDALONE_DIR" && ! -L "$STANDALONE_DIR" && "${ALLOW_PARENT_STANDALONE}" == "1" && "${SCRIPT_DIR##*/}" == open-source ]]; then
+  if is_valid_parent_standalone "$SCRIPT_DIR/../standalone"; then
+    STANDALONE_DIR="$SCRIPT_DIR/../standalone"
+  fi
+fi
+
+if [[ ! -d "$STANDALONE_DIR" || -L "$STANDALONE_DIR" ]]; then
+  echo "[!] Standalone directory missing or untrusted symlink: ${STANDALONE_DIR}" >&2
+  exit 1
+fi
+
+GUARD="${STANDALONE_DIR}/legacy-panel.sh"
+if ! check_rel_no_symlink "$STANDALONE_DIR" "legacy-panel.sh" f; then
+  echo "[!] Standalone legacy-panel.sh missing or untrusted symlink: ${GUARD}" >&2
+  exit 1
 fi
 source "$GUARD"
 legacy_panel_lock
@@ -127,10 +174,48 @@ elif [[ -t 0 && "${OPT_MIHOMO}" -eq 0 && "${OPT_BATTERY}" -eq 0 && "${OPT_KEEP_O
   fi
 fi
 
-RT_DIR="${SCRIPT_DIR}/standalone/device-runtime"
-if [[ -d "$RT_DIR" ]]; then
-  targets=$(python3 "${SCRIPT_DIR}/standalone/runtime_files.py")
-  python3 "${SCRIPT_DIR}/standalone/vowifi_install.py" "$RT_DIR/opt-mu300/bin/mu300-ims-go" \
+RT_DIR="${STANDALONE_DIR}/device-runtime"
+if [[ -e "$RT_DIR" || -L "$RT_DIR" ]]; then
+  if ! check_rel_no_symlink "$STANDALONE_DIR" "device-runtime" d; then
+    echo "[!] Untrusted device-runtime directory: ${RT_DIR}" >&2
+    exit 1
+  fi
+  for rel in "runtime_files.py" "vowifi_install.py" "device-runtime/opt-mu300/bin/mu300-ims-go" "device-runtime/systemd/mu300-vowifi.service"; do
+    if ! check_rel_no_symlink "$STANDALONE_DIR" "$rel" f; then
+      echo "[!] Missing or symlinked standalone path: ${STANDALONE_DIR}/${rel}" >&2
+      exit 1
+    fi
+  done
+  for opt_file in "device-runtime/opt-mu300/bin/mu300-euicc" "device-runtime/opt-mu300/bin/lpac" "device-runtime/opt-mu300/bin/mu300-vowifi"; do
+    if [[ -e "${STANDALONE_DIR}/${opt_file}" || -L "${STANDALONE_DIR}/${opt_file}" ]]; then
+      if ! check_rel_no_symlink "$STANDALONE_DIR" "$opt_file" f; then
+        echo "[!] Untrusted symlink in standalone path: ${STANDALONE_DIR}/${opt_file}" >&2
+        exit 1
+      fi
+    fi
+  done
+  if [[ -e "${RT_DIR}/opt-mu300/lib/vowifi" || -L "${RT_DIR}/opt-mu300/lib/vowifi" ]]; then
+    if ! check_rel_no_symlink "$STANDALONE_DIR" "device-runtime/opt-mu300/lib/vowifi" d; then
+      echo "[!] Untrusted symlink in standalone path: ${RT_DIR}/opt-mu300/lib/vowifi" >&2
+      exit 1
+    fi
+    for vf in "${RT_DIR}/opt-mu300/lib/vowifi/"*.py; do
+      [[ -e "$vf" || -L "$vf" ]] || continue
+      if [[ -L "$vf" || ! -f "$vf" ]]; then
+        echo "[!] Untrusted symlink in standalone path: ${vf}" >&2
+        exit 1
+      fi
+    done
+  fi
+  targets=$(python3 "${STANDALONE_DIR}/runtime_files.py")
+  while read -r source _dest _mode; do
+    [[ -n "$source" ]] || continue
+    if ! check_rel_no_symlink "$RT_DIR" "$source" f; then
+      echo "[!] Missing or symlinked standalone runtime path: ${RT_DIR}/${source}" >&2
+      exit 1
+    fi
+  done <<< "$targets"
+  python3 "${STANDALONE_DIR}/vowifi_install.py" "$RT_DIR/opt-mu300/bin/mu300-ims-go" \
     "$RT_DIR/systemd/mu300-vowifi.service"
 fi
 
@@ -156,25 +241,25 @@ fi
 rm -f "${INSTALL_DIR}/web/tailwindcss.js"
 cp -f "${SRC_DIR}/bin/mu300-mihomo" "${INSTALL_DIR}/bin/mu300-mihomo"
 cp -f "${SRC_DIR}/bin/mu300-sqc-charge" "${INSTALL_DIR}/bin/mu300-sqc-charge"
-if [[ -f "${SCRIPT_DIR}/standalone/device-runtime/opt-mu300/bin/mu300-euicc" ]]; then
+if [[ -f "${RT_DIR}/opt-mu300/bin/mu300-euicc" ]]; then
   mkdir -p "${MU300_BIN_DIR}"
-  cp -f "${SCRIPT_DIR}/standalone/device-runtime/opt-mu300/bin/mu300-euicc" "${MU300_BIN_DIR}/mu300-euicc"
+  cp -f "${RT_DIR}/opt-mu300/bin/mu300-euicc" "${MU300_BIN_DIR}/mu300-euicc"
   chmod 755 "${MU300_BIN_DIR}/mu300-euicc"
   ln -sf "${MU300_BIN_DIR}/mu300-euicc" /usr/local/bin/mu300-euicc
 fi
-if [[ -f "${SCRIPT_DIR}/standalone/device-runtime/opt-mu300/bin/lpac" ]]; then
+if [[ -f "${RT_DIR}/opt-mu300/bin/lpac" ]]; then
   mkdir -p "${MU300_BIN_DIR}"
-  cp -f "${SCRIPT_DIR}/standalone/device-runtime/opt-mu300/bin/lpac" "${MU300_BIN_DIR}/lpac"
+  cp -f "${RT_DIR}/opt-mu300/bin/lpac" "${MU300_BIN_DIR}/lpac"
   chmod 755 "${MU300_BIN_DIR}/lpac"
 fi
-if [[ -d "${SCRIPT_DIR}/standalone/device-runtime/opt-mu300/lib/vowifi" ]]; then
+if [[ -d "${RT_DIR}/opt-mu300/lib/vowifi" ]]; then
   mkdir -p /opt/mu300/lib/vowifi
-  cp -f "${SCRIPT_DIR}/standalone/device-runtime/opt-mu300/lib/vowifi/"*.py /opt/mu300/lib/vowifi/
+  cp -f "${RT_DIR}/opt-mu300/lib/vowifi/"*.py /opt/mu300/lib/vowifi/
   chmod 644 /opt/mu300/lib/vowifi/*.py
 fi
-if [[ -f "${SCRIPT_DIR}/standalone/device-runtime/opt-mu300/bin/mu300-vowifi" ]]; then
+if [[ -f "${RT_DIR}/opt-mu300/bin/mu300-vowifi" ]]; then
   mkdir -p "${MU300_BIN_DIR}"
-  cp -f "${SCRIPT_DIR}/standalone/device-runtime/opt-mu300/bin/mu300-vowifi" "${MU300_BIN_DIR}/mu300-vowifi"
+  cp -f "${RT_DIR}/opt-mu300/bin/mu300-vowifi" "${MU300_BIN_DIR}/mu300-vowifi"
   chmod 755 "${MU300_BIN_DIR}/mu300-vowifi"
   ln -sf "${MU300_BIN_DIR}/mu300-vowifi" /usr/local/bin/mu300-vowifi
 fi

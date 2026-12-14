@@ -32,20 +32,26 @@ const profilePendingPath = "/etc/mu300/ims-profile-pending.json"
 var (
 	errProfileGuard     = errors.New("副卡身份、配置或状态不符，已停止多号码鉴权")
 	errProfileUncertain = errors.New("副卡启用结果待核对，已暂停用卡，勿重复切换")
+	errProfileRefused   = errors.New("副卡拒绝启用所选配置")
 )
 
 func validProfileID(id string) bool {
-	return (len(id) == 19 || len(id) == 20) && strings.Trim(id, "0123456789") == ""
+	if len(id) > 20 {
+		return false
+	}
+	trimmed := strings.TrimRight(id, "F")
+	return len(trimmed) >= 18 && len(trimmed) <= 20 && strings.Trim(trimmed, "0123456789") == ""
 }
 
 func newProfileSelector(allowed []string, hub *voiceHub) *profileSelector {
 	s := &profileSelector{gate: make(chan struct{}, 1), hub: hub, marker: profilePendingPath, allowed: make(map[string]bool)}
 	for _, id := range allowed {
-		if !validProfileID(id) || s.allowed[id] {
+		norm := normalizeProfileID(id)
+		if norm == "" || s.allowed[norm] {
 			s.allowed = nil
 			break
 		}
-		s.allowed[id] = true
+		s.allowed[norm] = true
 	}
 	return s
 }
@@ -174,7 +180,18 @@ func (s *profileSelector) selectLocked(ctx context.Context, id string, card prof
 		return errProfileUncertain
 	}
 	s.recent = append(s.recent, now)
-	if card.enableProfile(ctx, before.eid, id) != nil {
+	if err := card.enableProfile(ctx, before.eid, id); err != nil {
+		if errors.Is(err, errProfileRefused) {
+			if after, lerr := card.profileList(ctx); lerr == nil {
+				if got, aerr := card.activeProfile(ctx); aerr == nil && got == active &&
+					s.matches(after, active) && maps.Equal(before.selectable, after.selectable) {
+					if os.Remove(s.marker) != nil || s.syncDir() != nil {
+						return errProfileUncertain
+					}
+					return err
+				}
+			}
+		}
 		return errProfileUncertain
 	}
 

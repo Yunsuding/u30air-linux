@@ -37,21 +37,26 @@ func (m *DaemonManager) configureLines() error {
 		return errors.New("多号码待机的卡槽设置无效")
 	}
 	unique := make(map[string]bool)
-	for _, cid := range ids {
-		key := profileID(cid)
+	normIDs := make([]string, len(ids))
+	for i, cid := range ids {
+		norm := strings.TrimRight(cid, "F")
+		key := profileID(norm)
 		if !validProfileID(cid) || unique[key] {
 			return errors.New("多号码待机包含重复或无效的配置")
 		}
 		unique[key] = true
+		normIDs[i] = norm
 	}
-	// Global carrier/SMSC overrides for a single SIM cannot safely be
+	ids = normIDs
+	// Global carrier/SMSC and proxy overrides for a single SIM cannot safely be
 	// inherited by unrelated subscriptions. Use per-card policy or PLMN.
 	settings := *m.startup
 	settings.fields = maps.Clone(m.startup.fields)
-	for _, key := range strings.Fields("epdg_host ims_domain apn smsc epdg_port force_natt ip_family pdn_type dh_group ipsec_3gpp sip_transport dpd_interval nat_keepalive reg_expires") {
+	for _, key := range strings.Fields("epdg_host ims_domain apn smsc epdg_port force_natt ip_family pdn_type dh_group ipsec_3gpp sip_transport dpd_interval nat_keepalive reg_expires route_mode socks5_host socks5_port socks5_user socks5_pass") {
 		delete(settings.fields, key)
 	}
 	settings.fields["preset"] = json.RawMessage(`"auto"`)
+	settings.fields["route_mode"] = json.RawMessage(`"auto"`)
 	o := m.opts
 	if o.CarrierName != "" || o.EPDGHost != "" || o.IMSDomain != "" || o.APN != "" || o.SIPTransport != "" || o.EPDGPort != 0 || o.RegExpires != 0 || o.NATKeepalive != 0 || o.SMSC != "" {
 		return errors.New("多号码模式请使用分卡运营商策略，不能共用命令行运营商参数")
@@ -59,12 +64,13 @@ func (m *DaemonManager) configureLines() error {
 	g := &standbyGroup{connect: make(chan struct{}, 1)}
 	hub := &voiceHub{}
 	selector := newProfileSelector(ids, hub)
+	sharedCache := newSIMIdentityCache()
 	for i, cid := range ids {
 		line := m
 		if i > 0 {
 			line = &DaemonManager{opts: o, startedAt: m.startedAt, reregCh: make(chan struct{}, 1)}
 		}
-		line.startup, line.group, line.voiceHub, line.selector = &settings, g, hub, selector
+		line.startup, line.group, line.voiceHub, line.selector, line.simCache = &settings, g, hub, selector, sharedCache
 		line.lineICCID, line.lineID, line.state = cid, profileID(cid), "waiting_line"
 		if err := line.applySessionIdentity(simIdentity{iccid: cid}); err != nil {
 			return err
@@ -78,6 +84,15 @@ func (m *DaemonManager) newReader(slot int) *atFifoReader {
 	r := newATFIFOReader(slot)
 	r.selector, r.expectedICCID = m.selector, m.lineICCID
 	return r
+}
+
+func (m *DaemonManager) identityCache() *simIdentityCache {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.simCache == nil {
+		m.simCache = newSIMIdentityCache()
+	}
+	return m.simCache
 }
 
 // Serialize initial registration (including reconnects), not the lifetime

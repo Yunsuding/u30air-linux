@@ -245,6 +245,9 @@ function renderProtoBadge(node) {
   return `<span class="font-mono text-xs text-slate-400" title="${titleTxt}">${escapeHtml(proto || '--')}</span>`;
 }
 
+let _renderedVpnGroupName = '';
+const _vpnIdEncoder = typeof TextEncoder === 'function' ? new TextEncoder() : null;
+
 function renderNodesForCurrentGroup() {
   const nodesData = window.currentVpnNodesData;
   if (!nodesData || !Array.isArray(nodesData.groups) || !nodesData.groups.length) return;
@@ -253,13 +256,14 @@ function renderNodesForCurrentGroup() {
   const g = nodesData.groups.find(x => x.name === groupName) || nodesData.groups[0];
   const tbody = document.getElementById('vpn-nodes-tbody');
   if (!tbody || !g) return;
+  _renderedVpnGroupName = g.name;
   const selectedNode = g.selected;
 
   tbody.innerHTML = (g.nodes || []).map(n => {
     const isSel = n.name === selectedNode;
     const rowBg = isSel ? 'bg-cyan-500/10' : '';
     const delayTxt = n.delay ? `${n.delay} ms` : (n.tested ? '超时' : '未测');
-    const delayColor = n.delay ? (n.delay < 150 ? 'text-emerald-400' : 'text-amber-400') : 'text-slate-500';
+    const delayColor = n.delay ? (n.delay < 150 ? 'text-emerald-400' : 'text-amber-400') : (n.tested ? 'text-rose-400' : 'text-slate-500');
 
     return `
       <tr class="${rowBg} hover:bg-slate-800/40 transition">
@@ -280,21 +284,56 @@ function renderNodesForCurrentGroup() {
   }).join('');
 }
 
+const _vpnNodeDelaySeq = new Map();
+
 function safeId(str) {
-  return btoa(unescape(encodeURIComponent(str))).replace(/[^a-zA-Z0-9]/g, '');
+  const s = String(str ?? '');
+  if (_vpnIdEncoder) {
+    const bytes = _vpnIdEncoder.encode(s);
+    let hex = 'n_';
+    for (let i = 0; i < bytes.length; i++) {
+      hex += bytes[i].toString(16).padStart(2, '0');
+    }
+    return hex;
+  }
+  return 'u_' + Array.from({ length: s.length }, (_, i) => s.charCodeAt(i).toString(16).padStart(4, '0')).join('');
 }
 
 async function testSingleNodeDelay(groupName, nodeName) {
-  const cell = document.getElementById(`delay-${safeId(nodeName)}`);
-  if (cell) cell.innerText = '测速中...';
-  const res = await apiCall('vpn.node_delay', { id: window.currentVpnProfileId, group: groupName, node: nodeName });
-  if (cell) {
-    if (res && res.delay > 0) {
-      cell.innerText = `${res.delay} ms`;
-      cell.className = 'py-3 font-mono ' + (res.delay < 150 ? 'text-emerald-400' : 'text-amber-400');
+  const profileId = window.currentVpnProfileId;
+  const reqKey = `${profileId || ''}\0${groupName}\0${nodeName}`;
+  const seq = (_vpnNodeDelaySeq.get(reqKey) || 0) + 1;
+  _vpnNodeDelaySeq.set(reqKey, seq);
+
+  const cellId = `delay-${safeId(nodeName)}`;
+  const activeBefore = document.getElementById('vpn-select-group')?.value || _renderedVpnGroupName;
+  if (!activeBefore || activeBefore === groupName) {
+    const cellBefore = document.getElementById(cellId);
+    if (cellBefore) cellBefore.innerText = '测速中...';
+  }
+
+  const res = await apiCall('vpn.node_delay', { id: profileId, group: groupName, node: nodeName });
+  if ((window.currentVpnProfileId || '') !== (profileId || '') || seq !== _vpnNodeDelaySeq.get(reqKey)) return;
+
+  const delayVal = (res && Number(res.delay) > 0) ? Number(res.delay) : 0;
+  const groupObj = window.currentVpnNodesData?.groups?.find(x => x.name === groupName);
+  const nodeObj = groupObj?.nodes?.find(x => x.name === nodeName);
+  if (nodeObj) {
+    nodeObj.tested = true;
+    nodeObj.delay = delayVal;
+  }
+
+  const activeAfter = document.getElementById('vpn-select-group')?.value || _renderedVpnGroupName;
+  if (activeAfter && activeAfter !== groupName) return;
+
+  const cellAfter = document.getElementById(cellId);
+  if (cellAfter) {
+    if (delayVal > 0) {
+      cellAfter.innerText = `${delayVal} ms`;
+      cellAfter.className = 'py-3 font-mono ' + (delayVal < 150 ? 'text-emerald-400' : 'text-amber-400');
     } else {
-      cell.innerText = '超时/失败';
-      cell.className = 'py-3 font-mono text-rose-400';
+      cellAfter.innerText = '超时/失败';
+      cellAfter.className = 'py-3 font-mono text-rose-400';
     }
   }
 }

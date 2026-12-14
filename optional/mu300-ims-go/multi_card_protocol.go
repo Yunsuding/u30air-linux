@@ -14,32 +14,89 @@ import (
 )
 
 const (
-	isdRAID = "A0000005591010FFFFFFFF8900000100"
+	isdRAID       = "A0000005591010FFFFFFFF8900000100"
+	isdRAIDPrefix = "A0000005591010"
 	// GSMA SGP.22 ES10c. Fetch only fields used by the selector.
 	profileGetEID  = "\xBF\x3E\x03\x5C\x01\x5A"
 	profileGetList = "\xBF\x2D\x08\x5C\x06\x5A\x4F\x9F\x70\x95\x99"
 )
 
-func decodeProfileID(data []byte) string {
-	var id simfile.ICCID
-	if len(data) != 10 || id.UnmarshalBinary(data) != nil || !validProfileID(id.String()) {
-		return ""
-	}
-	return id.String()
+var isdRFallbackAIDs = []string{
+	isdRAID,
+	"A0000005591010FFFFFFFF8900050500",
 }
 
-// Only one form of mutation: EnableProfile by full ICCID, refreshFlag=true.
+func normalizeProfileID(id string) string {
+	if !validProfileID(id) {
+		return ""
+	}
+	return strings.TrimRight(id, "F")
+}
+
+func decodeProfileID(data []byte) string {
+	var id simfile.ICCID
+	if len(data) != 10 || id.UnmarshalBinary(data) != nil {
+		return ""
+	}
+	return normalizeProfileID(id.String())
+}
+
+// Only one form of mutation: EnableProfile by full ICCID.
 // No reset, disable, deletion, download, notification or alternate request.
 func profileEnableRequest(id string) ([]byte, error) {
-	if !validProfileID(id) {
+	return profileEnableRequestWithRefresh(id, true)
+}
+
+func profileEnableRequestWithRefresh(id string, refresh bool) ([]byte, error) {
+	norm := normalizeProfileID(id)
+	if norm == "" {
 		return nil, errProfileGuard
 	}
-	bcd, err := simfile.ICCID(id).MarshalBinary()
+	for len(norm) < 20 {
+		norm += "F"
+	}
+	bcd, err := simfile.ICCID(norm).MarshalBinary()
 	if err != nil || len(bcd) != 10 {
 		return nil, errProfileGuard
 	}
+	flag := byte(0x00)
+	if refresh {
+		flag = 0xFF
+	}
 	data := append([]byte{0xBF, 0x31, 0x11, 0xA0, 0x0C, 0x5A, 0x0A}, bcd...)
-	return append(data, 0x81, 0x01, 0xFF), nil
+	return append(data, 0x81, 0x01, flag), nil
+}
+
+func parseProfileEnableReply(raw []byte) (int, error) {
+	v, err := profileValue(raw, "\xBF\x31")
+	if err != nil {
+		return 0, errProfileUncertain
+	}
+	var (
+		found bool
+		code  int
+	)
+	for len(v) > 0 {
+		var field asn1.RawValue
+		v, err = asn1.Unmarshal(v, &field)
+		if err != nil {
+			return 0, errProfileUncertain
+		}
+		if len(field.FullBytes) == 0 || field.FullBytes[0] != 0x80 || found {
+			return 0, errProfileUncertain
+		}
+		if len(field.Bytes) == 0 || len(field.Bytes) > 4 {
+			return 0, errProfileUncertain
+		}
+		for _, b := range field.Bytes {
+			code = (code << 8) | int(b)
+		}
+		found = true
+	}
+	if !found {
+		return 0, errProfileUncertain
+	}
+	return code, nil
 }
 
 func profileValue(raw []byte, tag string) ([]byte, error) {

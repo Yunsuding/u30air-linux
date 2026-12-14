@@ -126,6 +126,26 @@ func TestVoiceFilesAndRecognition(t *testing.T) {
 	if !os.IsNotExist(finishRecognition(m.opts.MessagesPath, rec)) {
 		t.Fatal("deleted recording restored")
 	}
+
+	t.Run("explicit empty otp_code respected", func(t *testing.T) {
+		var body string
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			parts := []map[string]string{{"text": body}}
+			_ = json.NewEncoder(w).Encode(map[string]any{"candidates": []any{map[string]any{"content": map[string]any{"parts": parts}}}})
+		}))
+		defer s.Close()
+		cfg := VoiceConfig{GeminiEnabled: true, GeminiKey: "fixture", GeminiBase: s.URL, GeminiModel: "test"}
+		body = `{"transcript":"Your order 882910 arrived today","translation":"你的订单882910已送达","otp_code":""}`
+		got, err := transcribe(context.Background(), cfg, []byte("wav"))
+		if err != nil || got.OTP != "" {
+			t.Fatalf("expected explicit empty otp_code to stay empty, got %+v err=%v", got, err)
+		}
+		body = `{"transcript":"Verification code is 456789","translation":"验证码为 456789"}`
+		got, err = transcribe(context.Background(), cfg, []byte("wav"))
+		if err != nil || got.OTP != "456789" {
+			t.Fatalf("expected fallback OTP when field omitted, got %+v err=%v", got, err)
+		}
+	})
 }
 
 func TestArmExpires(t *testing.T) {

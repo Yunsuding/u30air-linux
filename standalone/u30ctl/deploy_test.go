@@ -5,11 +5,16 @@ import (
 	"bytes"
 	"compress/gzip"
 	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestPathBoundary(t *testing.T) {
@@ -299,12 +304,18 @@ set -- "$PWD" full
 				}
 				switch scenario {
 				case "fresh":
+					if !strings.Contains(calls, "reset-failed mu300-vpn-subscriptions.service") {
+						t.Fatalf("did not reset stale subscription failure: %s", calls)
+					}
 					for _, u := range []string{"mu300-atd4.service", "mu300-atd5.service", "mu300-vpn-subscriptions.timer"} {
 						if !strings.Contains(calls, "start "+u) || !strings.Contains(running, u) {
 							t.Fatalf("%s not started and verified %s", u, calls)
 						}
 					}
 				case "preserved":
+					if !strings.Contains(calls, "reset-failed mu300-vpn-subscriptions.service") {
+						t.Fatalf("did not reset stale subscription failure: %s", calls)
+					}
 					if strings.Contains(calls, "start mu300-") || !strings.Contains(running, "mu300-power") || !strings.Contains(running, "mu300-vpn.service") || !strings.Contains(deferred, "已有订阅") {
 						t.Fatal(calls, deferred, running)
 					}
@@ -347,5 +358,96 @@ func TestEnvQuotedSecret(t *testing.T) {
 	cfg, e := loadEnv(dir)
 	if e != nil || cfg["SSH_PASSWORD"] != " test # with spaces " {
 		t.Fatal("quoted .env value changed")
+	}
+}
+
+func TestKnownInstallerLockAndPingWait(t *testing.T) {
+	audited := []string{
+		"2b1fafe7128b94bea6680e4de93807846a31902817b0ee85d49b0f0a9095ab69",
+		"e3429781316fcf3c76ef5f4bda532f86eef04d222399f4422060764e298f5a94",
+		"acd777e028220270362122544c09ddaf9346433399392d31123dfb54261a38aa",
+		"a2b3208d2f2c993e4225839c86784dc238295ed935e96873aaee1e14eecb1dc8",
+		"ffae66c2331c1c7a4f4335847684cc0b87a9f0860cdb3bcb85ae2a1c1ef3b17e",
+		"8f9aa28bd2a475811afe32d550d5b2aa75c4c7d38095424287fa1d20954b7d65",
+		"cc6ac06f3db6c66a45ef1b5eed90bac37cd4af11b59f7502239ea1b167a2bbab",
+		"272cf41d4a712fc61c7f0df15f7d1ccbaa0f6b3c4f7b1c90c769d5b582594ab3",
+	}
+	for _, h := range audited {
+		if !auditedInstallerLock(h) {
+			t.Fatalf("expected auditedInstallerLock(%s) = true", h)
+		}
+	}
+	if auditedInstallerLock(strings.Repeat("0", 64)) {
+		t.Fatal("unexpected lock acceptance for unknown digest")
+	}
+	current := release{panelBin: []byte("current-panel")}
+	if !knownInstallerLock(current, release{panelBin: []byte("current-panel")}) {
+		t.Fatal("current release panel should satisfy knownInstallerLock")
+	}
+	futureWithLock := release{panelBin: []byte("future-panel\x00/run/u30air-deploy.lock\x00")}
+	if knownInstallerLock(current, futureWithLock) {
+		t.Fatal("unaudited panel embedding deploy lock path should not satisfy knownInstallerLock")
+	}
+	unknownWithoutLock := release{panelBin: []byte("legacy-panel-without-lock")}
+	if knownInstallerLock(current, unknownWithoutLock) {
+		t.Fatal("panel without deploy lock should not satisfy knownInstallerLock")
+	}
+
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/ping" {
+			http.NotFound(w, r)
+			return
+		}
+		if hits.Add(1) < 3 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":1}`))
+	}))
+	defer srv.Close()
+	_, port, err := net.SplitHostPort(srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dial := (&net.Dialer{}).DialContext
+	if err := waitHTTPReady(dial, port, 3*time.Second); err != nil {
+		t.Fatalf("waitHTTPReady failed: %v", err)
+	}
+	if hits.Load() < 3 {
+		t.Fatalf("expected >= 3 attempts, got %d", hits.Load())
+	}
+
+	alwaysFail := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer alwaysFail.Close()
+	_, failPort, err := net.SplitHostPort(alwaysFail.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := waitHTTPReady(dial, failPort, 350*time.Millisecond); err == nil {
+		t.Fatal("expected waitHTTPReady timeout error")
+	}
+
+	oversized := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(bytes.Repeat([]byte("a"), 4097))
+	}))
+	defer oversized.Close()
+	_, bigPort, err := net.SplitHostPort(oversized.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := waitHTTPReady(dial, bigPort, 350*time.Millisecond); err == nil || !strings.Contains(err.Error(), "响应过大") {
+		t.Fatalf("expected oversized /api/ping body rejection, got %v", err)
+	}
+
+	probe := launchProbeCommand("abc123")
+	if !strings.Contains(probe, "systemctl show -p LoadState --value u30ctl-apply-abc123.service") ||
+		!strings.Contains(probe, `test "$load" = not-found`) ||
+		!strings.Contains(probe, "test ! -e /run/u30ctl-abc123/state") {
+		t.Fatalf("unexpected launchProbeCommand: %s", probe)
 	}
 }

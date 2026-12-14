@@ -50,6 +50,65 @@ class DeploymentChecks(unittest.TestCase):
                 self.run_deploy(runtime, refuse)
         self.ssh.open_sftp.assert_not_called()
 
+    def test_symlinked_intermediate_dir_in_standalone_rejected(self):
+        if not hasattr(os, 'symlink'):
+            self.skipTest('requires os.symlink')
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            outside = root / 'outside'
+            outside.mkdir()
+            (outside / 'mu300-ims-go').write_bytes(b'bin')
+            st = root / 'standalone'
+            rt = st / 'device-runtime'
+            (rt / 'systemd').mkdir(parents=True)
+            (rt / 'systemd' / 'mu300-vowifi.service').write_text('[Unit]\n')
+            for name in ('legacy-panel.sh', 'runtime_files.py', 'vowifi_install.py'):
+                (st / name).write_text('# stub\n')
+            (rt / 'opt-mu300').mkdir()
+            try:
+                (rt / 'opt-mu300' / 'bin').symlink_to(outside, target_is_directory=True)
+            except OSError:
+                self.skipTest('symlink creation requires elevated privilege on this host')
+            deploy = public_deployer()
+            deploy.RUNTIME_BASE = rt
+            with patch.dict(sys.modules, {'ssh_pin': Mock()}):
+                with self.assertRaisesRegex(RuntimeError, 'Untrusted symlink'):
+                    deploy.deploy()
+
+    def test_with_runtime_loads_runtime_files_directly_without_package_init(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            st = root / 'standalone'
+            rt = st / 'device-runtime'
+            (rt / 'opt-mu300' / 'bin').mkdir(parents=True)
+            (rt / 'systemd').mkdir(parents=True)
+            (rt / 'opt-mu300' / 'bin' / 'mu300-ims-go').write_bytes(b'bin')
+            (rt / 'systemd' / 'mu300-vowifi.service').write_text('[Unit]\n', encoding='utf-8')
+            (st / 'legacy-panel.sh').write_text('#!/usr/bin/env bash\nlegacy_panel_check() { :; }\nlegacy_panel_lock() { :; }\n', encoding='utf-8')
+            (st / 'vowifi_install.py').write_text('print("ok")\n', encoding='utf-8')
+            (st / 'runtime_files.py').write_text('IMS_TARGETS = ()\ndef runtime_files(base):\n    return []\n', encoding='utf-8')
+            (st / '__init__.py').write_text('raise AssertionError("standalone/__init__.py must never execute")\n', encoding='utf-8')
+            cache_dir = st / '__pycache__'
+            cache_dir.mkdir()
+            poisoned_tag = f'runtime_files.{sys.implementation.cache_tag}.pyc'
+            (cache_dir / poisoned_tag).write_bytes(b'poisoned-pyc-must-never-be-read')
+
+            deploy = public_deployer()
+            deploy.RUNTIME_BASE = rt
+            pin = Mock()
+            pin.connect_pinned.return_value = (self.ssh, 'fixture')
+            stage = '/tmp/u30air-webui-deploy.DirectRF'
+
+            def capture(ssh, password, command, **kwargs):
+                return 'STAGE_DIR=' + stage if 'STAGE=$(mktemp' in command else ''
+
+            with patch.object(os, 'environ', {}), patch.dict(sys.modules, {'ssh_pin': pin}), \
+                    patch.object(deploy, 'load_env', return_value={'SSH_PASSWORD': 'fixture'}), \
+                    patch.object(deploy, 'run_sudo', side_effect=capture), \
+                    patch.object(deploy, 'upload_tree'), patch.object(deploy, 'upload_text_lf'), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                deploy.deploy(with_runtime=True)
+
     def test_staged_install_includes_guard_and_rechecks_under_lock(self):
         stage = '/tmp/u30air-webui-deploy.Abc123'
         commands = []

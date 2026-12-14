@@ -27,6 +27,14 @@ func TestLANPolicyConflictLeaseAssignmentAndPreciseRemoval(t *testing.T) {
 		t.Fatal("IP-only removal erased someone else's MAC binding")
 	}
 	key := vpnRows(vpnObj(added["policies"])["clients"])[0]["policy_id"]
+	cleared := n.api("lan.bind", M{"policy_id": key, "mac": mac, "ip": "", "group": "A"})
+	if !truth(cleared["ok"]) || strings.Contains(n.read(lanHosts), mac) {
+		t.Fatal(cleared)
+	}
+	clearedRow := vpnRows(vpnObj(cleared["policies"])["clients"])[0]
+	if _, hasIP := clearedRow["ip"]; hasIP {
+		t.Fatalf("expected stale static ip key to be deleted, got %v", clearedRow)
+	}
 	if result := n.api("lan.unbind", M{"policy_id": key}); !truth(result["ok"]) || strings.Contains(n.read(lanHosts), mac) {
 		t.Fatal(result)
 	}
@@ -74,14 +82,17 @@ func TestLANStationCountAndLiveIPv6(t *testing.T) {
 	}
 	n.controller = func(string, string, M, time.Duration) (int, M) {
 		controller++
-		return 200, M{"connections": []M{{"metadata": M{"sourceIP": "192.168.78.4"}, "chains": []string{"node", "A"}, "download": 54}}}
+		return 200, M{"connections": []M{
+			{"metadata": M{"sourceIP": "192.168.78.4"}, "chains": []string{"node", "A"}, "download": 54, "upload": 10},
+			{"metadata": M{"sourceIP": "2001:0db8:0000:0000:0000:0000:0000:000a"}, "chains": []string{"node6", "A"}, "download": 100, "upload": 25},
+		}}
 	}
 	if n.api("lan.count", nil)["count"] != 2 || n.lanCount() != 2 || scans != 1 || controller != 0 {
 		t.Fatal("count leaked into controller")
 	}
 	result := n.lanPayload(false)
 	rows := vpnRows(result["clients"])
-	if len(rows) != 2 || rows[0]["active_node"] != "node" || vpnInt(rows[0]["signal"]) != -57 || rows[1]["vendor"] != "Huawei" {
+	if len(rows) != 2 || rows[0]["active_node"] == "" || vpnInt(rows[0]["active_dl_bytes"]) != 154 || vpnInt(rows[0]["active_ul_bytes"]) != 35 || vpnInt(rows[0]["active_conns"]) != 2 || vpnInt(rows[0]["signal"]) != -57 || rows[1]["vendor"] != "Huawei" {
 		t.Fatal(rows)
 	}
 	targets, err := n.lanTargets([]M{{"mac": mac, "group": "A"}})
@@ -98,18 +109,21 @@ func TestLANBlockRulesRollbackAndStartupRestoration(t *testing.T) {
 		if a[0] == "iw" {
 			return "", nil
 		}
-		switch a[1] {
+		if len(a) < 5 || a[1] != "-w" || a[2] != "2" {
+			t.Fatalf("missing -w 2 wait flag in iptables command: %v", a)
+		}
+		switch a[3] {
 		case "-C":
-			if !rules[a[2]] {
+			if !rules[a[4]] {
 				return "", errors.New("absent")
 			}
 		case "-I":
-			if fail && a[2] == "INPUT" {
+			if fail && a[4] == "INPUT" {
 				return "", errors.New("failed")
 			}
-			rules[a[2]] = true
+			rules[a[4]] = true
 		case "-D":
-			delete(rules, a[2])
+			delete(rules, a[4])
 		}
 		return "", nil
 	}

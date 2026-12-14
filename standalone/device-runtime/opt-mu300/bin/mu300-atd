@@ -260,7 +260,7 @@ now() { date +%s; }
 # Has the modem said anything at all lately? The drainers above append every unsolicited line to a log, so a log
 # that has been written to in the last few minutes means the modem is running, whatever it thinks of our
 # commands. With no drainer (a single-channel device) there is nothing to go on, and this answers "no".
-URCLOG=${MU300_AT_LIVE_URC_LOG:-$URCDIR/$(basename "${DEV%[0-9]}0").log}
+URCLOG=${MU300_AT_LIVE_URC_LOG:-$URCDIR/$(basename "${DEV%[0-9]}$((SIM_SLOT * 3))").log}
 modem_alive() {
     [ -f "$URCLOG" ] || return 1
     [ "$(( $(now) - $(date -r "$URCLOG" +%s 2>/dev/null || echo 0) ))" -lt "${MU300_AT_URC_QUIET:-240}" ]

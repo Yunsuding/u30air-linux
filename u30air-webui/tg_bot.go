@@ -215,16 +215,33 @@ func (t *tgSession) poll(ctx context.Context, cfg M) bool {
 			return false
 		}
 		t.offset = uid + 1
-		method, payload := t.handle(current, update)
+		cbID := str(obj(update["callback_query"])["id"])
+		answered := false
+		ack := func(text string) {
+			if cbID == "" || answered {
+				return
+			}
+			answered = true
+			body := M{"callback_query_id": cbID}
+			if text != "" {
+				body["text"] = text
+			}
+			tgRequest(ctx, current, "answerCallbackQuery", body, 8)
+		}
+		method, payload := t.handleUpdate(current, update, ack)
+		if cbID != "" && !answered {
+			if method == "" {
+				ack("无权限或操作无效")
+			} else {
+				ack("")
+			}
+		}
 		if method == "" {
 			continue
 		}
 		tgState.Lock()
 		tgState.count++
 		tgState.Unlock()
-		if id := str(obj(update["callback_query"])["id"]); id != "" {
-			tgRequest(ctx, current, "answerCallbackQuery", M{"callback_query_id": id}, 8)
-		}
 		status, result := tgRequest(ctx, current, method, payload, 12)
 		if status == 400 && strings.Contains(str(result["description"]), "not modified") {
 			continue
@@ -301,7 +318,18 @@ func tgFormat(j pushJob) string {
 	b.WriteString("<blockquote>" + tgText(commCut(j.Body, 1800)) + "</blockquote>")
 	return b.String()
 }
+func tgCallbackReadOnly(data string) bool {
+	if slices.Contains([]string{"cb:cmd:status", "cb:cmd:sms", "cb:cmd:keepalive", "cb:cmd:help"}, data) {
+		return true
+	}
+	return strings.HasPrefix(data, "cb:cmd:sms:") || strings.HasPrefix(data, "cb:sms:")
+}
+
 func (t *tgSession) handle(cfg, update M) (string, M) {
+	return t.handleUpdate(cfg, update, nil)
+}
+
+func (t *tgSession) handleUpdate(cfg, update M, ack func(string)) (string, M) {
 	cb := obj(update["callback_query"])
 	msg := obj(update["message"])
 	sender := str(obj(msg["from"])["id"])
@@ -319,7 +347,11 @@ func (t *tgSession) handle(cfg, update M) (string, M) {
 	if len(fields) > 0 {
 		cmd = strings.ToLower(strings.Split(fields[0], "@")[0])
 	}
-	if !tgAuth(cfg, chat, sender, len(cb) > 0 || slices.Contains([]string{"/send", "/esim", "/wfc", "/vowifi"}, cmd)) {
+	sensitive := slices.Contains([]string{"/send", "/esim", "/wfc", "/vowifi"}, cmd)
+	if len(cb) > 0 {
+		sensitive = !tgCallbackReadOnly(str(cb["data"]))
+	}
+	if !tgAuth(cfg, chat, sender, sensitive) {
 		return "", nil
 	}
 	for k, p := range t.pending {
@@ -348,6 +380,9 @@ func (t *tgSession) handle(cfg, update M) (string, M) {
 			if !slices.Contains([]string{"status", "esim", "keepalive", "help", "sms"}, parts[2]) {
 				return "", nil
 			}
+			if ack != nil {
+				ack("")
+			}
 			cmd = "/" + parts[2]
 			fields = append([]string{cmd}, parts[3:]...)
 		} else {
@@ -370,14 +405,18 @@ func (t *tgSession) handle(cfg, update M) (string, M) {
 				p["kind"] = "switch"
 				return reply("<b>确认切换 SIM 2 eSIM？</b>\n"+tgText(p["title"])+" · "+tgText(p["phone"])+"\nICCID 尾号 "+tgText(voTail(str(p["iccid"]))), tgConfirm(t.hold(p, id, sender)))
 			case "ok":
+				if p["kind"] != "sms" && p["kind"] != "switch" {
+					return "", nil
+				}
+				if ack != nil {
+					ack("正在处理，请稍候...")
+				}
 				var r M
 				switch p["kind"] {
 				case "sms":
 					r = voAPI("send_sms", M{"to": p["to"], "text": p["text"], "operation_id": "tg-" + tok})
 				case "switch":
 					r = callBackend("sim", "euicc.enable", M{"slot": 2, "iccid": p["iccid"], "isdp_aid": p["isdp_aid"]})
-				default:
-					return "", nil
 				}
 				if truth(r["ok"]) {
 					return reply(tgText(cmp.Or(str(r["msg"]), "操作已完成")), nav)

@@ -55,6 +55,16 @@ func TestAuxMihomoProfileAndMembership(t *testing.T) {
 	if result := a.restore("../invalid"); truth(result["ok"]) {
 		t.Fatal(result)
 	}
+	for _, valid := range []string{"Sub_One.2", "A", strings.Repeat("a", 64)} {
+		if !auxProfileID.MatchString(valid) {
+			t.Fatalf("auxProfileID rejected valid id %q", valid)
+		}
+	}
+	for _, invalid := range []string{"", "-bad", "_bad", ".bad", strings.Repeat("a", 65), "a/b"} {
+		if auxProfileID.MatchString(invalid) {
+			t.Fatalf("auxProfileID accepted invalid id %q", invalid)
+		}
+	}
 }
 func TestAuxUplinkRequiresPublishedIPv6AndStableDNS(t *testing.T) {
 	n := vpnFixtureNetwork(t)

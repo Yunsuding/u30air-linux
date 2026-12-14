@@ -160,3 +160,60 @@ func TestEUStdioFraming(t *testing.T) {
 		})
 	}
 }
+
+func TestEUStdioDownloadCleanFailureClassification(t *testing.T) {
+	t.Run("zero HTTP exchanges fails cleanly", func(t *testing.T) {
+		child := euStdioChild(t, "reject", func(context.Context, string, []string, M) (M, error) {
+			return nil, errors.New("proxy connect refused")
+		})
+		r := child.run(6, "profile", "download", "-s", "server.invalid")
+		if truth(r["ok"]) || truth(r["needs_confirmation"]) || strings.Contains(str(r["error"]), "超时") || strings.Contains(str(r["error"]), "proxy connect") {
+			t.Fatalf("expected clean pre-ES9 download failure, got %#v", r)
+		}
+	})
+
+	t.Run("clean pre-BPP cancelSession fails cleanly", func(t *testing.T) {
+		in := &euStdioWriter{}
+		s := &euStdio{
+			ctx:      context.Background(),
+			in:       in,
+			args:     []string{"profile", "download", "-s", "server.invalid"},
+			download: true,
+			exchange: func(context.Context, string, []string, M) (M, error) {
+				return M{"rcode": 200, "rx": "7b7d"}, nil
+			},
+		}
+		out := euLPAOutput{network: s}
+		for _, step := range []string{"initiateAuthentication", "cancelSession"} {
+			line := fmt.Sprintf(`{"type":"http","payload":{"url":"https://server.invalid%s%s","tx":"7b7d"}}`+"\n", euES9Path, step)
+			out.Write([]byte(line))
+		}
+		out.Write([]byte(`{"type":"lpa","payload":{"code":-1,"message":"SM-DP+ refused"}}` + "\n"))
+		cleanAbort := s.download && !out.oversized && len(out.tail) == 0 && !s.packageStage &&
+			(s.count == 0 || (s.canceled && !s.failed))
+		if !cleanAbort || s.packageStage || !s.canceled || s.failed {
+			t.Fatalf("expected clean pre-BPP cancelSession state, got s=%+v", s)
+		}
+	})
+
+	t.Run("getBoundProfilePackage stage marks packageStage", func(t *testing.T) {
+		in := &euStdioWriter{}
+		s := &euStdio{
+			ctx:      context.Background(),
+			in:       in,
+			args:     []string{"profile", "download", "-s", "server.invalid"},
+			download: true,
+			exchange: func(context.Context, string, []string, M) (M, error) {
+				return M{"rcode": 200, "rx": "7b7d"}, nil
+			},
+		}
+		out := euLPAOutput{network: s}
+		for _, step := range euDownloadSteps {
+			line := fmt.Sprintf(`{"type":"http","payload":{"url":"https://server.invalid%s%s","tx":"7b7d"}}`+"\n", euES9Path, step)
+			out.Write([]byte(line))
+		}
+		if !s.packageStage || !s.complete() {
+			t.Fatalf("expected packageStage=true and complete=true, got s=%+v", s)
+		}
+	})
+}

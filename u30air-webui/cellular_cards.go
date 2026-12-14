@@ -485,7 +485,11 @@ func simProbe(slot int, power, checkEU bool) M {
 	if pin != "READY" && pin != "LOCKED" && power && simActive() == 3-slot {
 		if _, err = simATLocked(slot, "AT+SFUN=2", 10, 8); err == nil {
 			time.Sleep(1200 * time.Millisecond)
-			pin = simPinState(at("AT+CPIN?"))
+			cpin := at("AT+CPIN?")
+			pin = simPinState(cpin)
+			if !strings.Contains(cpin, "+CPIN:") {
+				_, _ = simATLocked(slot, "AT+SFUN=3", 8, 6)
+			}
 		}
 	}
 	good := pin == "READY" || pin == "LOCKED"

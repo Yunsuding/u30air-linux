@@ -327,6 +327,10 @@ provision_start(){
    echo "副卡 AT 通道未就绪或已被占用，未启动缺失的服务，待重启后核验。"
   fi
  fi
+ # Clear any stale failure from the base image before provisioning/checking the timer.
+ if test "${mode:-}" = full; then
+  systemctl reset-failed mu300-vpn-subscriptions.service 2>/dev/null || :
+ fi
  # OnBootSec may already have elapsed. Arming a dormant timer can
  # immediately refresh subscriptions and change an active VPN.
  if test "${live[$timer]}" = 0 && test -d /etc/mu300/vpn/subscriptions; then
@@ -375,6 +379,7 @@ var errIMSProtected = errors.New("本次更新需要重启 IMS 或长时间锁�
 const transaction = `#!/bin/bash
 set -eu
 cd "$1"
+mode=$2
 ` + stateWriter + `
 # Keep the installer lock through verification and the entire rollback trap.
 exec 9>>/run/u30air-deploy.lock
@@ -579,10 +584,26 @@ func auditedInstallerLock(panelSHA string) bool {
 	switch panelSHA {
 	case "2b1fafe7128b94bea6680e4de93807846a31902817b0ee85d49b0f0a9095ab69",
 		"e3429781316fcf3c76ef5f4bda532f86eef04d222399f4422060764e298f5a94",
-		"acd777e028220270362122544c09ddaf9346433399392d31123dfb54261a38aa":
+		"acd777e028220270362122544c09ddaf9346433399392d31123dfb54261a38aa",
+		"a2b3208d2f2c993e4225839c86784dc238295ed935e96873aaee1e14eecb1dc8",
+		"ffae66c2331c1c7a4f4335847684cc0b87a9f0860cdb3bcb85ae2a1c1ef3b17e",
+		"8f9aa28bd2a475811afe32d550d5b2aa75c4c7d38095424287fa1d20954b7d65",
+		"cc6ac06f3db6c66a45ef1b5eed90bac37cd4af11b59f7502239ea1b167a2bbab",
+		"272cf41d4a712fc61c7f0df15f7d1ccbaa0f6b3c4f7b1c90c769d5b582594ab3":
 		return true
 	}
 	return false
+}
+
+func knownInstallerLock(current, files release) bool {
+	return bytes.Equal(current[panelBin], files[panelBin]) ||
+		firstStandbyRuntime(files) ||
+		auditedInstallerLock(digest(files[panelBin]))
+}
+
+func launchProbeCommand(id string) string {
+	unitName := "u30ctl-apply-" + id
+	return "if load=$(systemctl show -p LoadState --value " + unitName + ".service 2>/dev/null) && test \"$load\" = not-found && test ! -e /run/u30ctl-" + id + "/state; then echo absent; else echo active; fi"
 }
 
 func (d *device) deploy(root string, files release, full, restoring, keepIMS bool) error {
@@ -671,7 +692,7 @@ func (d *device) deploy(root string, files release, full, restoring, keepIMS boo
 		if err != nil {
 			return err
 		}
-		if bytes.Equal(current[panelBin], files[panelBin]) || firstStandbyRuntime(files) || auditedInstallerLock(digest(files[panelBin])) {
+		if knownInstallerLock(current, files) {
 			launch = "export known_lock=1\n" + launch
 		}
 	}
@@ -685,10 +706,15 @@ func (d *device) deploy(root string, files release, full, restoring, keepIMS boo
 		return fmt.Errorf("创建部署记录失败 %w", e)
 	}
 	fmt.Println("失联后可查询本次结果，运行 u30ctl deploy-status", id)
-	cleanup = false
-	if _, e = d.output("systemd-run --quiet --collect /bin/bash " + dir + "/launch.sh"); e != nil {
+	unitName := "u30ctl-apply-" + id
+	if _, e = d.output("systemd-run --unit=" + unitName + " --quiet --collect /bin/bash " + dir + "/launch.sh"); e != nil {
+		out, serr := d.output(launchProbeCommand(id))
+		if serr != nil || strings.TrimSpace(out) != "absent" {
+			cleanup = false
+		}
 		return e
 	}
+	cleanup = false
 	var checkErr error
 	verified := false
 	deadline := time.Now().Add(9 * time.Minute)

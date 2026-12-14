@@ -574,9 +574,84 @@ async function saveLogPolicy() {
   }, '保存中...', 'logs.policy');
 }
 
+function _parseDownloadFilename(disposition, fallback = 'u30air-backup.json') {
+  if (!disposition || typeof disposition !== 'string') return fallback;
+  const mStar = disposition.match(/filename\*\s*=\s*(?:UTF-8''|utf-8'')([^;\r\n]+)/i);
+  const mBasic = disposition.match(/filename\s*=\s*"([^"\r\n]+)"|filename\s*=\s*([^;\r\n]+)/i);
+  let raw = '';
+  if (mStar && mStar[1]) {
+    try {
+      raw = decodeURIComponent(mStar[1].trim());
+    } catch (_) {
+      raw = mStar[1].trim();
+    }
+  } else if (mBasic) {
+    raw = (mBasic[1] || mBasic[2] || '').trim();
+  }
+  const clean = raw
+    .replace(/^["']|["']$/g, '')
+    .split(/[\\/]/)
+    .pop()
+    ?.replace(/[\x00-\x1f<>:"|?*]/g, '')
+    .trim();
+  if (!clean || clean === '.' || clean === '..') return fallback;
+  return clean;
+}
+
 async function exportBackup() {
-  showToast('正在下载 JSON 配置备份，请妥善保管');
-  window.location.href = '/api/backup/download';
+  const run = async () => {
+    showToast('正在生成并下载配置备份，请妥善保管');
+    try {
+      const res = await fetch('/api/backup/download', { credentials: 'same-origin', redirect: 'error' });
+      if (res.redirected) {
+        throw new Error('备份接口发生意外重定向');
+      }
+      if (res.status === 401) {
+        if (typeof handleAuthRequired === 'function') handleAuthRequired(true);
+        else window.handleAuthRequired?.(true);
+        return;
+      }
+      if (!res.ok) {
+        let errMsg = `HTTP ${res.status}`;
+        try {
+          const raw = await res.text();
+          if (raw) {
+            try {
+              const parsed = JSON.parse(raw);
+              errMsg = parsed?.error || parsed?.detail || parsed?.msg || raw.slice(0, 160);
+            } catch (_) {
+              errMsg = raw.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 160) || errMsg;
+            }
+          }
+        } catch (_) {}
+        showToast('导出备份失败: ' + errMsg, false);
+        return;
+      }
+      const ctype = String(res.headers?.get?.('content-type') ?? res.headers?.get?.('Content-Type') ?? '').toLowerCase();
+      if (ctype && !ctype.includes('application/json')) {
+        throw new Error('备份响应格式异常');
+      }
+      const rawText = await res.text();
+      const parsed = JSON.parse(rawText);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('备份内容不是有效的 JSON 对象');
+      }
+      const filename = _parseDownloadFilename(res.headers?.get?.('Content-Disposition'), 'u30air-backup.json');
+      const blob = new Blob([rawText], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      link.style.display = 'none';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err) {
+      showToast('导出备份失败: ' + (err?.message || String(err)), false);
+    }
+  };
+  return typeof withBusy === 'function' ? withBusy(null, run, '正在导出...', 'backup.download') : run();
 }
 
 const backupRevisionKey = 'u30air.backup.revision';

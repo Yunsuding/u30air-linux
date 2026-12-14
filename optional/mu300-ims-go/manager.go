@@ -104,6 +104,7 @@ type DaemonManager struct {
 	lineID, lineICCID string
 	voiceHub          *voiceHub
 	selector          *profileSelector
+	simCache          *simIdentityCache
 	startup           *startupSettings
 	statusMu          sync.Mutex
 	voiceUntil        int64
@@ -511,7 +512,8 @@ func (m *DaemonManager) runSingleSession(ctx context.Context, next func()) error
 	}
 
 	profiles, wfc, hasIMS, _ := loadCarrierConfigs(m.opts.CarrierDir)
-	reader := m.newReader(m.cfg.Slot)
+	atReader := m.newReader(m.cfg.Slot)
+	reader := newCachedSIMReader(atReader, m.identityCache(), m.cfg.Slot, func() string { return atReader.expectedICCID }, func(id string) { atReader.expectedICCID = id }, m.selector != nil)
 	if err := m.prepareSessionConfig(ctx, reader); err != nil {
 		return err
 	}

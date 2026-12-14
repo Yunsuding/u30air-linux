@@ -180,6 +180,14 @@ func (p *vpnPlan) addSource(doc vpnDocument, group, role string, spec vpnMap) {
 func (p *vpnPlan) order() {
 	for i := range p.groups {
 		g := &p.groups[i]
+		if g.count == 0 {
+			for _, other := range p.groups {
+				if other.count > 0 && other.name != g.name && !slices.Contains(g.nodes, other.name) {
+					g.nodes = slices.Insert(g.nodes, 0, other.name)
+					break
+				}
+			}
+		}
 		g.nodes = append(g.nodes, "DIRECT")
 		selected := vpnStr(p.selections[g.name])
 		var prefer [][]string
@@ -304,7 +312,7 @@ func (n *vpnNetwork) rules(p vpnPlan) ([]string, string, int, error) {
 	def := vpnStr(policies["default_group"])
 	fallback := groupNames[0]
 	if p.overlay != nil {
-		fallback = vpnOr(vpnStr(p.overlay["default_group"]), groupNames[1])
+		fallback = vpnOr(vpnStr(p.overlay["default_group"]), groupNames[min(1, len(groupNames)-1)])
 		if !slices.Contains(groupNames, fallback) {
 			fallback = groupNames[0]
 		}
@@ -313,7 +321,7 @@ func (n *vpnNetwork) rules(p vpnPlan) ([]string, string, int, error) {
 		def = fallback
 	}
 	target := def
-	if def == "DIRECT" || p.overlay != nil {
+	if def == "DIRECT" {
 		target = fallback
 	}
 	var extraProxy []string
@@ -326,19 +334,19 @@ func (n *vpnNetwork) rules(p vpnPlan) ([]string, string, int, error) {
 		}
 	}
 	subnet, _ := n.lanSubnet()
-	direct := []string{"IP-CIDR," + subnet + "0/24,DIRECT,no-resolve"}
+	sysDirect := []string{"IP-CIDR," + subnet + "0/24,DIRECT,no-resolve"}
 	if p.overlay != nil || n.tailscaleInstalled() {
-		direct = append(direct, "IP-CIDR,100.64.0.0/10,DIRECT,no-resolve", "PROCESS-NAME,tailscaled,DIRECT", "PROCESS-NAME,tailscale,DIRECT", "DST-PORT,3478,DIRECT", "DOMAIN-SUFFIX,tailscale.com,DIRECT", "DOMAIN-SUFFIX,tailscale.io,DIRECT", "DOMAIN-SUFFIX,tailscale.net,DIRECT")
+		sysDirect = append(sysDirect, "IP-CIDR,100.64.0.0/10,DIRECT,no-resolve", "PROCESS-NAME,tailscaled,DIRECT", "PROCESS-NAME,tailscale,DIRECT", "DST-PORT,3478,DIRECT", "DOMAIN-SUFFIX,tailscale.com,DIRECT", "DOMAIN-SUFFIX,tailscale.io,DIRECT", "DOMAIN-SUFFIX,tailscale.net,DIRECT")
 	}
 	for _, dom := range vpnStrings(p.overlay["extra_direct_domains"]) {
 		if vpnValidGroup(dom) {
-			direct = append(direct, "DOMAIN-SUFFIX,"+dom+",DIRECT")
+			sysDirect = append(sysDirect, "DOMAIN-SUFFIX,"+dom+",DIRECT")
 		}
 	}
-	var proxy, reject, clientDirect, clientProxy []string
+	var probeRules, baseDirect, proxy, reject, clientDirect, clientProxy []string
 	for i, group := range groupNames[:min(len(groupNames), 3)] {
 		for _, host := range vpnProbeHosts[i] {
-			proxy = append(proxy, "DOMAIN,"+host+","+group)
+			probeRules = append(probeRules, "DOMAIN,"+host+","+group)
 		}
 	}
 	seen := map[string]bool{}
@@ -350,20 +358,42 @@ func (n *vpnNetwork) rules(p vpnPlan) ([]string, string, int, error) {
 		action := strings.ToUpper(parts[2])
 		switch action {
 		case "DIRECT", "REJECT", "REJECT-DROP":
-		default:
-			if action != "PROXY" && p.overlay != nil {
-				continue
-			}
+		case "PROXY":
 			parts[2] = target
-			r = strings.Join(parts, ",")
+		default:
+			if p.overlay != nil {
+				rawAction := parts[2]
+				switch {
+				case strings.Contains(rawAction, "广告拦截") || strings.Contains(rawAction, "全球拦截"):
+					action = "REJECT"
+					parts[2] = "REJECT"
+				case rawAction == "直连" || ((strings.Contains(rawAction, "全球直连") || strings.Contains(rawAction, "国内")) && !strings.Contains(rawAction, "代理")):
+					action = "DIRECT"
+					parts[2] = "DIRECT"
+				case strings.Contains(rawAction, "节点选择") || strings.Contains(rawAction, "国外") || strings.Contains(rawAction, "代理") || strings.Contains(rawAction, "手动") || strings.Contains(rawAction, "自动") || strings.Contains(rawAction, "选择"):
+					action = "PROXY"
+					parts[2] = target
+				default:
+					continue
+				}
+			} else {
+				parts[2] = target
+			}
 		}
+		switch strings.ToUpper(parts[0]) {
+		case "GEOIP", "IP-CIDR", "IP-CIDR6":
+			if action != "REJECT" && action != "REJECT-DROP" && !slices.ContainsFunc(parts[3:], func(opt string) bool { return strings.EqualFold(opt, "no-resolve") }) {
+				parts = append(parts, "no-resolve")
+			}
+		}
+		r = strings.Join(parts, ",")
 		if seen[r] {
 			continue
 		}
 		seen[r] = true
 		switch action {
 		case "DIRECT":
-			direct = append(direct, r)
+			baseDirect = append(baseDirect, r)
 		case "REJECT", "REJECT-DROP":
 			reject = append(reject, r)
 		default:
@@ -389,7 +419,7 @@ func (n *vpnNetwork) rules(p vpnPlan) ([]string, string, int, error) {
 			clientProxy = append(clientProxy, rule)
 		}
 	}
-	return slices.Concat(clientDirect, extraProxy, direct, reject, clientProxy, proxy, []string{"MATCH," + def}), def, len(clientDirect) + len(clientProxy), nil
+	return slices.Concat(clientDirect, sysDirect, reject, extraProxy, probeRules, baseDirect, clientProxy, proxy, []string{"MATCH," + def}), def, len(clientDirect) + len(clientProxy), nil
 }
 
 func (n *vpnNetwork) render(p vpnPlan, rules []string) string {

@@ -155,7 +155,7 @@ async function fetchWifiClients(manual = false) {
                 <div>
                   <div class="flex flex-wrap items-center gap-1.5">
                     <span class="text-sm font-bold text-white tracking-tight">${escapeHtml(c.name || '无线终端')}</span>
-                    <span class="px-1.5 py-0.2 rounded text-[10px] font-medium bg-slate-800 text-cyan-300 border border-slate-700 font-mono">${escapeHtml(c.vendor || '')}</span>
+                    <span class="px-1.5 py-0.5 rounded text-[10px] font-medium bg-slate-800 text-cyan-300 border border-slate-700 font-mono">${escapeHtml(c.vendor || '')}</span>
                     ${groupBadge}
                     ${staticBadge}
                     ${connBadge}

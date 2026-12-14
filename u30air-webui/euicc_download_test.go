@@ -221,3 +221,21 @@ func TestEUSavedProxyForPendingReceipt(t *testing.T) {
 		t.Fatalf("unexpected receipt path: %v %v", s.commands, r["ok"])
 	}
 }
+
+func TestEUDownloadCleanFailureDoesNotLockUnconfirmed(t *testing.T) {
+	simSandbox(t)
+	s := euMock(
+		t,
+		euChip(), euRows(euActiveRow()), M{"ok": 0, "error": "未能连接 SM-DP+ 服务器或下载已取消"}, euChip(), euRows(euActiveRow()),
+		euChip(), euRows(euActiveRow()), M{"ok": 1, "data": M{"seqNumber": 9}}, euChip(), euRows(euActiveRow(), euIdleRow()),
+	)
+	q := M{"slot": 2, "eid": euTestEID, "smdp": "server.invalid", "auto_notify": false, "auto_enable": false, "operation_id": strings.Repeat("d", 32)}
+	r := euStartDownload(2, q, false)
+	if truth(r["ok"]) || truth(r["needs_confirmation"]) || len(s.commands) != 5 {
+		t.Fatalf("clean pre-ES9 download failure must not enter unconfirmed: %#v cmds=%v", r, s.commands)
+	}
+	retry := euStartDownload(2, M{"slot": 2, "eid": euTestEID, "smdp": "server.invalid", "auto_notify": false, "auto_enable": false, "operation_id": strings.Repeat("e", 32)}, false)
+	if !truth(retry["ok"]) || retry["pending_slot"] != nil || len(s.commands) != 10 {
+		t.Fatalf("new download should succeed cleanly after clean failure: %#v cmds=%v", retry, s.commands)
+	}
+}

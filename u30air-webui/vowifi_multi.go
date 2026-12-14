@@ -12,12 +12,10 @@ import (
 const voPendingSwitch = "/etc/mu300/ims-profile-pending.json"
 
 var voLinePattern = regexp.MustCompile("^[a-f0-9]{24}$")
-var voProfilePattern = regexp.MustCompile("^[0-9]{19,20}$")
+var voProfilePattern = regexp.MustCompile("^[0-9]{18,20}$")
 
 func voProfileCID(s string) string {
-	if len(s) == 20 {
-		s = strings.TrimSuffix(strings.ToUpper(s), "F")
-	}
+	s = strings.TrimRight(strings.ToUpper(s), "F")
 	if !voProfilePattern.MatchString(s) {
 		return ""
 	}

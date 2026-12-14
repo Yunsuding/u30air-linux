@@ -1,15 +1,26 @@
 package main
 
 import (
+	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -127,7 +138,7 @@ func TestVPNOverlayExtraProxyDomainsOverrideDirect(t *testing.T) {
 	idxExtraDirect := slices.Index(rules, "DOMAIN-SUFFIX,direct.example.org,DIRECT")
 	idxUpstreamDirect := slices.Index(rules, "DOMAIN-SUFFIX,example.com,DIRECT")
 	idxGeoSiteCN := slices.Index(rules, "GEOSITE,cn,DIRECT")
-	if idxClient != 0 || idxProxy <= idxClient || idxProxy >= idxSubnet || idxSubnet >= idxExtraDirect || idxExtraDirect >= idxUpstreamDirect || idxGeoSiteCN <= idxProxy {
+	if idxClient != 0 || idxSubnet <= idxClient || idxExtraDirect <= idxSubnet || idxProxy <= idxExtraDirect || idxUpstreamDirect <= idxProxy || idxGeoSiteCN <= idxProxy {
 		t.Fatalf("unexpected rule order: %v", rules)
 	}
 }
@@ -410,5 +421,341 @@ func TestVPNUpdaterPreflightRollbackAndOffline(t *testing.T) {
 	vpnPut(t, n, vpnBase+".conf", "ENABLE=1\nENABLE='0' # stopped\n")
 	if result := n.installUpdate(files); !truth(result["ok"]) || truth(result["restarted"]) || n.read(target) != "new" {
 		t.Fatal(result)
+	}
+	if res := n.exitIPs(); truth(res["ok"]) || res["vpn_enabled"] != false {
+		t.Fatalf("exitIPs should short-circuit when VPN disabled: %v", res)
+	}
+
+	// Same-dir .mihomo.new-* fast link path keeps rollback & avoids extra copy.
+	stagedDir := filepath.Dir(n.path(target))
+	staged, err := os.CreateTemp(stagedDir, ".mihomo.new-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = staged.WriteString("fast-kernel")
+	staged.Close()
+	t.Cleanup(func() { os.Remove(staged.Name()) })
+	if res := n.installUpdate([]vpnStaged{{staged.Name(), target, 0755}}); !truth(res["ok"]) || n.read(target) != "fast-kernel" {
+		t.Fatalf("same-dir staged install failed: %v", res)
+	}
+}
+
+func TestVPNMultilineFlowCommentsRuleMappingAndSiblingBridge(t *testing.T) {
+	yamlText := `proxies:
+  - {name: "HK #1", # primary edge
+     type: vless, # protocol
+     server: 192.0.2.9, port: 443} # end
+rules:
+  - DOMAIN-SUFFIX,ads.example,🛑 全球拦截
+  - DOMAIN-SUFFIX,cn.example,🎯 全球直连
+  - DOMAIN-SUFFIX,cdn.example,国内代理
+  - DOMAIN-SUFFIX,yt.example,🚀 节点选择
+  - DOMAIN-SUFFIX,ai.example,🤖 ChatGPT
+  - IP-CIDR,203.0.113.0/24,REJECT
+  - IP-CIDR6,2001:db8:bad::/48,REJECT-DROP
+  - IP-CIDR,8.8.8.0/24,DIRECT
+  - IP-CIDR6,2001:db8::/32,PROXY,no-resolve
+  - GEOIP,CN,直连
+`
+	doc := vpnParseYAML(yamlText)
+	if len(doc.proxies) != 1 || doc.proxies[0].name != "HK #1" || doc.proxies[0].fields["port"] != "443" {
+		t.Fatalf("multi-line flow comments broke parsing: %+v", doc.proxies)
+	}
+
+	n := vpnFixtureNetwork(t)
+	vpnSeed(t, n, "one", "home")
+	vpnPut(t, n, vpnProfiles+"/one/config.yaml", yamlText)
+	vpnPut(t, n, n.panel+"/vpn_overlay.json", vpnJSON(M{
+		"enabled":       true,
+		"default_group": "fast",
+		"sources": M{
+			"home":   M{"id": "one", "group": "home"},
+			"direct": M{"id": "two", "group": "fast"},
+		},
+	}))
+	vpnPut(t, n, vpnPolicies, vpnJSON(M{"default_group": "home", "clients": []M{}}))
+	res := n.mergeLocked(false)
+	if !truth(res["ok"]) {
+		t.Fatalf("merge failed: %v", res)
+	}
+	parsed := vpnParseYAML(n.read(vpnMerged + "/config.yaml"))
+	if len(parsed.groups) < 2 || parsed.groups[1].nodes[0] != "home" {
+		t.Fatalf("empty group did not bridge to sibling proxy group: %+v", parsed.groups)
+	}
+	for _, want := range []string{
+		"DOMAIN,checkip.amazonaws.com,home",
+		"DOMAIN-SUFFIX,ads.example,REJECT",
+		"IP-CIDR,203.0.113.0/24,REJECT",
+		"IP-CIDR6,2001:db8:bad::/48,REJECT-DROP",
+		"DOMAIN-SUFFIX,cn.example,DIRECT",
+		"DOMAIN-SUFFIX,cdn.example,home",
+		"DOMAIN-SUFFIX,yt.example,home",
+		"IP-CIDR,8.8.8.0/24,DIRECT,no-resolve",
+		"IP-CIDR6,2001:db8::/32,home,no-resolve",
+		"GEOIP,CN,DIRECT,no-resolve",
+		"MATCH,home",
+	} {
+		if !slices.Contains(parsed.rules, want) {
+			t.Fatalf("missing expected rule %q in %v", want, parsed.rules)
+		}
+	}
+	if strings.Contains(n.read(vpnMerged+"/config.yaml"), "ai.example") ||
+		strings.Contains(n.read(vpnMerged+"/config.yaml"), "no-resolve,no-resolve") ||
+		strings.Contains(n.read(vpnMerged+"/config.yaml"), "203.0.113.0/24,REJECT,no-resolve") ||
+		strings.Contains(n.read(vpnMerged+"/config.yaml"), "2001:db8:bad::/48,REJECT-DROP,no-resolve") {
+		t.Fatalf("unexpected custom rule or no-resolve on reject: %s", n.read(vpnMerged+"/config.yaml"))
+	}
+	idxSys := slices.Index(parsed.rules, "IP-CIDR,192.168.78.0/24,DIRECT,no-resolve")
+	idxReject := slices.Index(parsed.rules, "DOMAIN-SUFFIX,ads.example,REJECT")
+	idxRejectIP := slices.Index(parsed.rules, "IP-CIDR,203.0.113.0/24,REJECT")
+	idxProbe := slices.Index(parsed.rules, "DOMAIN,checkip.amazonaws.com,home")
+	idxBaseDirect := slices.Index(parsed.rules, "GEOIP,CN,DIRECT,no-resolve")
+	idxProxy := slices.Index(parsed.rules, "DOMAIN-SUFFIX,yt.example,home")
+	if idxSys < 0 || idxReject <= idxSys || idxRejectIP <= idxSys || idxProbe <= idxReject || idxProbe <= idxRejectIP || idxBaseDirect <= idxProbe || idxProxy <= idxBaseDirect {
+		t.Fatalf("unexpected rule order: %v", parsed.rules)
+	}
+}
+
+func TestVPNDownloadFallbackAndSubIDValidation(t *testing.T) {
+	if vpnSubID.MatchString("-bad") || vpnSubID.MatchString("_bad") || !vpnSubID.MatchString("a_b-1") {
+		t.Fatal("vpnSubID allowed invalid leading punctuation")
+	}
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch hits.Add(1) {
+		case 1:
+			w.WriteHeader(502)
+		case 2:
+			io.WriteString(w, vpnFixture)
+		default:
+			w.WriteHeader(403)
+		}
+	}))
+	defer srv.Close()
+
+	got, err := vpnDownload(srv.URL, false)
+	if err != nil || !strings.Contains(got, "edge,one") || hits.Load() != 2 {
+		t.Fatalf("expected direct retry after HTTP 502, got err=%v hits=%d", err, hits.Load())
+	}
+	if _, err := vpnDownload(srv.URL, false); err == nil || !strings.Contains(err.Error(), "403") || hits.Load() != 3 {
+		t.Fatalf("expected immediate 403 error without direct retry, got err=%v hits=%d", err, hits.Load())
+	}
+
+	var tlsConns atomic.Int32
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, vpnFixture)
+	}))
+	tlsSrv.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		if s == http.StateNew {
+			tlsConns.Add(1)
+		}
+	}
+	defer tlsSrv.Close()
+	if _, err := vpnDownload(tlsSrv.URL, false); err == nil || !strings.Contains(err.Error(), "TLS") || tlsConns.Load() != 1 {
+		t.Fatalf("expected immediate TLS verification failure without direct retry, got err=%v conns=%d", err, tlsConns.Load())
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestVPNUpdateDirectFallback(t *testing.T) {
+	oldClient := vpnUpdateClient
+	t.Cleanup(func() { vpnUpdateClient = oldClient })
+
+	var directs []bool
+	payload := []byte("mihomo-binary-payload")
+	sum := sha256.Sum256(payload)
+	hexSum := hex.EncodeToString(sum[:])
+
+	vpnUpdateClient = func(timeout time.Duration, direct, insecure bool, checkRedirect func(*http.Request, []*http.Request) error) *http.Client {
+		directs = append(directs, direct)
+		return &http.Client{
+			Timeout:       timeout,
+			CheckRedirect: checkRedirect,
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if !direct {
+					return nil, errors.New("proxy broken")
+				}
+				body := `{"tag_name":"v1.9.0"}`
+				if strings.Contains(r.URL.Host, "github.com") && strings.Contains(r.URL.Path, "download") {
+					body = string(payload)
+				}
+				return &http.Response{
+					StatusCode: 200,
+					Body:       io.NopCloser(strings.NewReader(body)),
+					Header:     make(http.Header),
+				}, nil
+			}),
+		}
+	}
+	rel, err := vpnRelease("mihomo")
+	if err != nil || rel["tag_name"] != "v1.9.0" || !slices.Equal(directs, []bool{false, true}) {
+		t.Fatalf("vpnRelease fallback failed: rel=%v err=%v directs=%v", rel, err, directs)
+	}
+	directs = nil
+	outPath := filepath.Join(t.TempDir(), "asset.bin")
+	if err := vpnFetchAsset("https://github.com/MetaCubeX/mihomo/releases/download/v1.9.0/asset.gz", hexSum, outPath); err != nil {
+		t.Fatalf("vpnFetchAsset fallback failed: %v", err)
+	}
+	if !slices.Equal(directs, []bool{false, true}) {
+		t.Fatalf("expected false then true direct attempts, got %v", directs)
+	}
+	data, _ := os.ReadFile(outPath)
+	if !bytes.Equal(data, payload) {
+		t.Fatalf("unexpected asset content: %q", data)
+	}
+
+	// Non-transient and unrecognized failures (including nested *url.Error -> *net.OpError -> syscall.EACCES/EINVAL) must NOT retry direct via 0x2d0.
+	if vpnShouldDirectRetry(&tls.CertificateVerificationError{}, 0) ||
+		vpnShouldDirectRetry(x509.UnknownAuthorityError{}, 0) ||
+		vpnShouldDirectRetry(errors.New("unsupported protocol scheme"), 0) ||
+		vpnShouldDirectRetry(errors.New("invalid redirect target"), 0) ||
+		vpnShouldDirectRetry(&url.Error{Op: "Get", URL: "ftp://example.invalid", Err: errors.New(`unsupported protocol scheme "ftp"`)}, 0) ||
+		vpnShouldDirectRetry(&url.Error{Op: "Get", URL: "https://example.invalid", Err: syscall.EINVAL}, 0) ||
+		vpnShouldDirectRetry(&url.Error{Op: "Get", URL: "https://example.invalid", Err: &net.OpError{Op: "dial", Err: syscall.EINVAL}}, 0) ||
+		vpnShouldDirectRetry(&url.Error{Op: "Get", URL: "https://example.invalid", Err: &net.OpError{Op: "dial", Err: os.NewSyscallError("connect", syscall.EACCES)}}, 0) ||
+		vpnShouldDirectRetry(&url.Error{Op: "Get", URL: "https://example.invalid", Err: errors.New("stopped after 10 redirects")}, 0) ||
+		vpnShouldDirectRetry(&net.OpError{Op: "dial"}, 0) ||
+		vpnShouldDirectRetry(syscall.EACCES, 0) ||
+		vpnShouldDirectRetry(nil, 403) ||
+		!vpnShouldDirectRetry(&url.Error{Op: "Get", URL: "https://redirect.example.com", Err: &net.DNSError{Name: "redirect.example.com", Err: "no such host"}}, 0) ||
+		!vpnShouldDirectRetry(&url.Error{Op: "Get", URL: "https://example.invalid", Err: &net.OpError{Op: "dial", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}}, 0) ||
+		!vpnShouldDirectRetry(nil, 502) ||
+		!vpnShouldDirectRetry(errors.New("dial tcp timeout"), 0) {
+		t.Fatal("vpnShouldDirectRetry classification mismatch")
+	}
+	for _, tc := range []struct {
+		name string
+		rt   roundTripFunc
+		fn   func() error
+	}{
+		{
+			name: "release_403",
+			rt: func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: 403, Body: io.NopCloser(strings.NewReader("")), Header: make(http.Header)}, nil
+			},
+			fn: func() error { _, err := vpnRelease("mihomo"); return err },
+		},
+		{
+			name: "release_tls_cert",
+			rt: func(*http.Request) (*http.Response, error) {
+				return nil, &tls.CertificateVerificationError{Err: x509.UnknownAuthorityError{}}
+			},
+			fn: func() error { _, err := vpnRelease("mihomo"); return err },
+		},
+		{
+			name: "release_bad_json",
+			rt: func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("{bad")), Header: make(http.Header)}, nil
+			},
+			fn: func() error { _, err := vpnRelease("mihomo"); return err },
+		},
+		{
+			name: "asset_403",
+			rt: func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: 403, Body: io.NopCloser(strings.NewReader("")), Header: make(http.Header)}, nil
+			},
+			fn: func() error {
+				return vpnFetchAsset("https://github.com/MetaCubeX/mihomo/releases/download/v1.9.0/a.gz", hexSum, filepath.Join(t.TempDir(), "a.bin"))
+			},
+		},
+		{
+			name: "asset_tls_cert",
+			rt: func(*http.Request) (*http.Response, error) {
+				return nil, &tls.CertificateVerificationError{Err: x509.HostnameError{}}
+			},
+			fn: func() error {
+				return vpnFetchAsset("https://github.com/MetaCubeX/mihomo/releases/download/v1.9.0/a.gz", hexSum, filepath.Join(t.TempDir(), "b.bin"))
+			},
+		},
+		{
+			name: "asset_sha_mismatch",
+			rt: func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("wrong-bytes")), Header: make(http.Header)}, nil
+			},
+			fn: func() error {
+				return vpnFetchAsset("https://github.com/MetaCubeX/mihomo/releases/download/v1.9.0/a.gz", hexSum, filepath.Join(t.TempDir(), "c.bin"))
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			directs = nil
+			vpnUpdateClient = func(timeout time.Duration, direct, insecure bool, checkRedirect func(*http.Request, []*http.Request) error) *http.Client {
+				directs = append(directs, direct)
+				return &http.Client{Timeout: timeout, CheckRedirect: checkRedirect, Transport: tc.rt}
+			}
+			if err := tc.fn(); err == nil {
+				t.Fatalf("%s unexpectedly succeeded", tc.name)
+			}
+			if !slices.Equal(directs, []bool{false}) {
+				t.Fatalf("%s must not retry direct, got directs=%v", tc.name, directs)
+			}
+		})
+	}
+}
+
+func TestVPNMihomoKeepAliveAndTypedConnections(t *testing.T) {
+	sockDir, err := os.MkdirTemp("", "u30sock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(sockDir) })
+	sockDir2, err := os.MkdirTemp("", "u30sock2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(sockDir2) })
+
+	startUnix := func(root, sourceIP string) *atomic.Int32 {
+		sockPath := filepath.Join(root, "run", "mu300-vpn", "mihomo-control.sock")
+		if err := os.MkdirAll(filepath.Dir(sockPath), 0700); err != nil {
+			t.Fatal(err)
+		}
+		ln, err := net.Listen("unix", sockPath)
+		if err != nil {
+			t.Skipf("unix socket unsupported: %v", err)
+		}
+		t.Cleanup(func() { ln.Close() })
+		var accepts atomic.Int32
+		srv := &http.Server{
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/connections" {
+					fmt.Fprintf(w, `{"connections":[{"upload":10,"download":20,"chains":["n1","g1"],"metadata":{"sourceIP":%q,"extra":"ignored"}}]}`, sourceIP)
+					return
+				}
+				io.WriteString(w, `{"proxies":{}}`)
+			}),
+			ConnState: func(_ net.Conn, s http.ConnState) {
+				if s == http.StateNew {
+					accepts.Add(1)
+				}
+			},
+		}
+		go srv.Serve(ln)
+		t.Cleanup(func() { srv.Close() })
+		return &accepts
+	}
+
+	accepts1 := startUnix(sockDir, "192.168.78.10")
+	accepts2 := startUnix(sockDir2, "192.168.78.20")
+
+	n1 := vpnNew(func(p string) string { return filepath.Join(sockDir, p) }, "/opt/u30air-webui")
+	n2 := vpnNew(func(p string) string { return filepath.Join(sockDir2, p) }, "/opt/u30air-webui")
+	for range 3 {
+		code, data := n1.mihomoRequest("GET", "/connections", nil, 2*time.Second)
+		conns, ok := data["connections"].([]mihomoConn)
+		if code != 200 || !ok || len(conns) != 1 || conns[0].Metadata.SourceIP != "192.168.78.10" {
+			t.Fatalf("unexpected typed /connections result: code=%d data=%#v", code, data)
+		}
+	}
+	if accepts1.Load() != 1 {
+		t.Fatalf("expected 1 reused unix socket connection, got %d", accepts1.Load())
+	}
+	code, data2 := n2.mihomoRequest("GET", "/connections", nil, 2*time.Second)
+	conns2, _ := data2["connections"].([]mihomoConn)
+	if code != 200 || len(conns2) != 1 || conns2[0].Metadata.SourceIP != "192.168.78.20" || accepts2.Load() != 1 {
+		t.Fatalf("socket transport leaked across sandboxes: %#v (accepts2=%d)", data2, accepts2.Load())
 	}
 }

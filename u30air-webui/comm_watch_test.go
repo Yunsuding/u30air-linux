@@ -492,3 +492,321 @@ func TestCommIMSDelayedAdmission(t *testing.T) {
 		})
 	}
 }
+
+func TestCommRoundSkipsInactiveUnpoweredSlotAndIMSSkewUnrelatedEdit(t *testing.T) {
+	commSandbox(t)
+	commFixture(t, commConf, M{"enabled": true, "push_sms": true, "webhook_url": "https://example.invalid/hook"})
+	commFixture(t, voConf, M{"push_sms": true})
+	t0 := time.Now().Add(-30 * time.Second)
+	_ = os.Chtimes(pathFor(commConf), t0, t0)
+	_ = os.Chtimes(pathFor(voConf), t0, t0)
+
+	// Unrelated voChange update must not advance push_sms_at_ms or swallow an SMS observed earlier in the 10s window.
+	smsAt := time.Now().Add(-5 * time.Second).UnixMilli()
+	if res := voChange("config_set", M{"dh_group": 19}); !truth(res["ok"]) {
+		t.Fatal(res)
+	}
+	if !smsIMSCurrent(smsAt, true) {
+		t.Fatal("unrelated vowifi.json edit must not swallow recent SMS")
+	}
+	// Clock skew tolerance (+120s) vs far future (+300s).
+	if !smsIMSCurrent(time.Now().Add(60*time.Second).UnixMilli(), false) {
+		t.Fatal("expected +60s clock rollback tolerance to accept SMS")
+	}
+	if smsIMSCurrent(time.Now().Add(300*time.Second).UnixMilli(), false) {
+		t.Fatal("far-future SMS must still be rejected")
+	}
+	// Toggling push_sms off and back on updates the cutoff and blocks pre-toggle SMS.
+	if res := voChange("config_set", M{"push_sms": false}); !truth(res["ok"]) {
+		t.Fatal(res)
+	}
+	if res := voChange("config_set", M{"push_sms": true}); !truth(res["ok"]) {
+		t.Fatal(res)
+	}
+	if smsIMSCurrent(smsAt, true) {
+		t.Fatal("re-enabling push_sms must block older SMS")
+	}
+
+	// commWatcher.round must not poll slot 2 when standby is inactive and slot 1 is active.
+	commFixture(t, cellBrokerDir(1)+"/cmd", "")
+	commFixture(t, cellBrokerDir(2)+"/cmd", "")
+	var polled []string
+	commandMock = func(_ time.Duration, input []byte, bin string, args ...string) (string, error) {
+		if bin == simTool {
+			if args[0] == "active" {
+				return "0", nil
+			}
+			return `{"ok":1,"active":1,"capabilities":{}}`, nil
+		}
+		if bin == simATBin {
+			return "", nil
+		}
+		polled = append(polled, fmt.Sprintf("%s %v %s", bin, args, string(input)))
+		return `{"ok":1,"messages":[]}`, nil
+	}
+	w := commWatcher{clip: 1, lastKeep: time.Now(), offsets: map[string]int64{}, rings: map[string]time.Time{}}
+	w.round()
+	if len(polled) != 1 || !strings.Contains(polled[0], "sms.list") || strings.Contains(polled[0], `"slot":2`) {
+		t.Fatalf("expected only active slot 1 poll, got %v", polled)
+	}
+}
+
+func TestCommNTPRollbackBlocksPreEditFutureEvents(t *testing.T) {
+	t.Run("recipient change via commSave blocks fast-clock inbox and spool events", func(t *testing.T) {
+		commSandbox(t)
+		commFixture(t, commConf, M{"enabled": true, "push_sms": true, "webhook_url": "https://example.invalid/old"})
+		commFixture(t, voConf, M{"push_sms": true})
+		t0 := time.Now().Add(-time.Minute)
+		_ = os.Chtimes(pathFor(commConf), t0, t0)
+		_ = os.Chtimes(pathFor(voConf), t0, t0)
+
+		futureTime := time.Now().Add(60 * time.Second)
+		row := M{"id": "skewed-1", "slot": 2, "peer": "sender", "channel": "vowifi", "time": "fixture", "text": "OTP 445566", "otp_code": "445566", "kind": "sms", "direction": "inbound", "push_at_ms": futureTime.UnixMilli()}
+		meta := smsIMSMeta(row)
+		meta["created_at"] = futureTime.Unix()
+		commFixture(t, voMessages, []M{row})
+		commFixture(t, voEvents, meta)
+
+		if res := commSave(M{"webhook_url": "https://example.invalid/new"}); !truth(res["ok"]) {
+			t.Fatal(res)
+		}
+		if smsIMSCurrentEvent(commDigest("skewed-1")[:24], futureTime.UnixMilli(), true) {
+			t.Fatal("pre-edit future-dated SMS must be blocked after recipient edit")
+		}
+		// Genuine post-edit normal-time SMS (R2-P2-1) MUST NOT be suppressed by blocked earlier skewed events.
+		freshAt := time.Now().Add(500 * time.Millisecond).UnixMilli()
+		if !smsIMSCurrentEvent(commDigest("fresh-after-edit")[:24], freshAt, true) {
+			t.Fatal("post-edit normal-time SMS was falsely suppressed by future-dated pre-edit block")
+		}
+		commHTTP = func(context.Context, string, []byte, map[string]string, time.Duration) (int, M) {
+			t.Fatal("pre-edit future-dated SMS leaked to new recipient after NTP rollback")
+			return 0, nil
+		}
+		smsRecoverSpool()
+		commDrainVoice()
+		if pushDrain(true) != 0 || pushStats()["pending"] != 0 || pushStats()["waiting_sms"] != 0 {
+			t.Fatal(pushStats())
+		}
+	})
+
+	t.Run("push_sms toggle blocks pre-toggle fast-clock event by digest and keeps post-toggle events flowing", func(t *testing.T) {
+		commSandbox(t)
+		commFixture(t, commConf, M{"enabled": true, "push_sms": true, "webhook_url": "https://example.invalid/hook"})
+		commFixture(t, voConf, M{"push_sms": true})
+		t0 := time.Now().Add(-time.Minute)
+		_ = os.Chtimes(pathFor(commConf), t0, t0)
+		_ = os.Chtimes(pathFor(voConf), t0, t0)
+
+		futureAt := time.Now().Add(60 * time.Second).UnixMilli()
+		commFixture(t, voMessages, []M{{"id": "skewed-2", "slot": 2, "peer": "sender", "channel": "vowifi", "time": "fixture", "text": "hello", "kind": "sms", "direction": "inbound", "push_at_ms": futureAt}})
+
+		// Unrelated edit before any push_sms toggle must leave +60s tolerance intact.
+		if res := voChange("config_set", M{"dh_group": 19}); !truth(res["ok"]) {
+			t.Fatal(res)
+		}
+		if !smsIMSCurrentEvent(commDigest("skewed-2")[:24], futureAt, false) {
+			t.Fatal("unrelated dh_group edit must not swallow +60s clock-skewed SMS")
+		}
+
+		// Toggling push_sms snapshots future event digest and blocks the pre-toggle fast-clock SMS.
+		if res := voChange("config_set", M{"push_sms": false}); !truth(res["ok"]) {
+			t.Fatal(res)
+		}
+		if res := voChange("config_set", M{"push_sms": true}); !truth(res["ok"]) {
+			t.Fatal(res)
+		}
+		if smsIMSCurrentEvent(commDigest("skewed-2")[:24], futureAt, false) {
+			t.Fatal("push_sms toggle must block pre-toggle fast-clock SMS")
+		}
+		// Subsequent unrelated edit preserves blocked_ids while allowing fresh post-toggle events.
+		if res := voChange("config_set", M{"dh_group": 20}); !truth(res["ok"]) {
+			t.Fatal(res)
+		}
+		if smsIMSCurrentEvent(commDigest("skewed-2")[:24], futureAt, false) {
+			t.Fatal("unrelated edit dropped blocked_ids watermark")
+		}
+		if !smsIMSCurrentEvent(commDigest("fresh-2")[:24], time.Now().Add(200*time.Millisecond).UnixMilli(), false) {
+			t.Fatal("fresh post-toggle event was falsely blocked")
+		}
+	})
+
+	t.Run("stamp write failure rolls back config edit and blocks on corrupt stamp", func(t *testing.T) {
+		commSandbox(t)
+		commFixture(t, commConf, M{"enabled": true, "push_sms": true, "webhook_url": "https://example.invalid/old"})
+		t0 := time.Now().Add(-time.Minute)
+		_ = os.Chtimes(pathFor(commConf), t0, t0)
+		// Block stamp file creation by making commPushStamp path a directory.
+		if err := os.MkdirAll(pathFor(commPushStamp), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if res := commSave(M{"webhook_url": "https://example.invalid/new"}); truth(res["ok"]) {
+			t.Fatal("expected commSave to fail when stamp cannot be saved")
+		}
+		if cfg := commConfig(); cfg["webhook_url"] != "https://example.invalid/old" {
+			t.Fatalf("expected commConf rollback on stamp write error, got %v", cfg["webhook_url"])
+		}
+		if smsIMSCurrentEvent(commDigest("any")[:24], time.Now().UnixMilli(), false) {
+			t.Fatal("corrupt/unreadable stamp must fail closed")
+		}
+	})
+
+	t.Run("snapshot retains fresh future digests ahead of >=512 priorBlocked and fails closed above capacity", func(t *testing.T) {
+		commSandbox(t)
+		commFixture(t, commConf, M{"enabled": true, "push_sms": true, "webhook_url": "https://example.invalid/old"})
+		t0 := time.Now().Add(-time.Minute)
+		_ = os.Chtimes(pathFor(commConf), t0, t0)
+		var prior []string
+		for i := 0; i < 600; i++ {
+			prior = append(prior, fmt.Sprintf("prior-%04d", i))
+		}
+		if err := saveJSON(commPushStamp, M{"cutoff_ms": t0.UnixMilli(), "conf_mtime_ms": t0.UnixMilli(), "blocked_ids": prior}); err != nil {
+			t.Fatal(err)
+		}
+		futureAt := time.Now().Add(60 * time.Second).UnixMilli()
+		commFixture(t, voMessages, []M{{"id": "fresh-skewed", "slot": 2, "peer": "sender", "channel": "vowifi", "time": "fixture", "text": "hi", "kind": "sms", "direction": "inbound", "push_at_ms": futureAt}})
+		if res := commSave(M{"webhook_url": "https://example.invalid/new"}); !truth(res["ok"]) {
+			t.Fatalf("expected save with 1 fresh future event to succeed, got %v", res)
+		}
+		if smsIMSCurrentEvent(commDigest("fresh-skewed")[:24], futureAt, false) {
+			t.Fatal("fresh future digest was evicted by >=512 priorBlocked")
+		}
+		if got := len(commStrings(readJSON(commPushStamp)["blocked_ids"])); got != 512 {
+			t.Fatalf("expected truncated blocked_ids cap 512, got %d", got)
+		}
+
+		var tooMany []M
+		for i := 0; i < 513; i++ {
+			tooMany = append(tooMany, M{"id": fmt.Sprintf("active-%04d", i), "slot": 2, "peer": "sender", "channel": "vowifi", "time": "fixture", "text": "hi", "kind": "sms", "direction": "inbound", "push_at_ms": time.Now().Add(60 * time.Second).UnixMilli()})
+		}
+		commFixture(t, voMessages, tooMany)
+		if res := commSave(M{"webhook_url": "https://example.invalid/overflow"}); truth(res["ok"]) {
+			t.Fatal("expected save to fail closed when >512 active future IMS events exist")
+		}
+		if cfg := commConfig(); cfg["webhook_url"] != "https://example.invalid/new" {
+			t.Fatalf("expected rollback on >512 future events, got %v", cfg["webhook_url"])
+		}
+	})
+
+	t.Run("independent broken guards cannot be cleared by sibling config save", func(t *testing.T) {
+		commSandbox(t)
+		commFixture(t, commConf, M{"enabled": true, "push_sms": true, "webhook_url": "https://example.invalid/ok"})
+		commFixture(t, voConf, M{"push_sms": true})
+		t0 := time.Now().Add(-time.Minute)
+		_ = os.Chtimes(pathFor(commConf), t0, t0)
+		_ = os.Chtimes(pathFor(voConf), t0, t0)
+
+		commConfGuardBroken.Store(true)
+		if res := voChange("config_set", M{"dh_group": 19}); !truth(res["ok"]) {
+			t.Fatal(res)
+		}
+		if smsIMSCurrentEvent(commDigest("any")[:24], time.Now().UnixMilli(), false) {
+			t.Fatal("voChange unexpectedly cleared commConfGuardBroken")
+		}
+		if res := commSave(M{"webhook_url": "https://example.invalid/recovered"}); !truth(res["ok"]) {
+			t.Fatal(res)
+		}
+		if !smsIMSCurrentEvent(commDigest("after-recover")[:24], time.Now().Add(200*time.Millisecond).UnixMilli(), false) {
+			t.Fatal("expected smsIMSCurrentEvent to pass after commConf guard recovered")
+		}
+
+		voConfGuardBroken.Store(true)
+		if res := commSave(M{"webhook_url": "https://example.invalid/still-broken"}); !truth(res["ok"]) {
+			t.Fatal(res)
+		}
+		if smsIMSCurrentEvent(commDigest("any-2")[:24], time.Now().UnixMilli(), false) {
+			t.Fatal("commSave unexpectedly cleared voConfGuardBroken")
+		}
+		if res := voChange("config_set", M{"dh_group": 20}); !truth(res["ok"]) {
+			t.Fatal(res)
+		}
+		if !smsIMSCurrentEvent(commDigest("after-vo-recover")[:24], time.Now().Add(200*time.Millisecond).UnixMilli(), false) {
+			t.Fatal("expected smsIMSCurrentEvent to pass after voConf guard recovered")
+		}
+	})
+
+	t.Run("persistent pending marker fails closed across simulated restart and recovers on next save", func(t *testing.T) {
+		commSandbox(t)
+		commFixture(t, commConf, M{"enabled": true, "push_sms": true, "webhook_url": "https://example.invalid/new"})
+		t0 := time.Now().Add(-time.Minute)
+		_ = os.Chtimes(pathFor(commConf), t0, t0)
+		// Simulate crash between writing commConf and writing commPushStamp (no prior stamp).
+		commFixture(t, commPushPending, "1")
+		if smsIMSCurrentEvent(commDigest("after-crash")[:24], time.Now().UnixMilli(), false) {
+			t.Fatal("missing stamp with pending marker must fail closed after restart")
+		}
+		// Failed edit must keep pending marker intact across restart.
+		if res := commSave(M{"smtp_port": 70000}); truth(res["ok"]) {
+			t.Fatal("expected invalid save to fail")
+		}
+		if smsIMSCurrentEvent(commDigest("still-pending")[:24], time.Now().UnixMilli(), false) {
+			t.Fatal("aborted edit cleared pre-existing pending marker")
+		}
+		// Clean save establishes valid stamp and removes pending marker.
+		if res := commSave(M{"webhook_url": "https://example.invalid/clean"}); !truth(res["ok"]) {
+			t.Fatal(res)
+		}
+		if !smsIMSCurrentEvent(commDigest("after-clean")[:24], time.Now().Add(200*time.Millisecond).UnixMilli(), false) {
+			t.Fatal("expected clean save to clear pending marker and recover")
+		}
+	})
+
+	t.Run("corrupt or mismatched voPushStamp forces fresh snapshot on unrelated dh_group edit", func(t *testing.T) {
+		commSandbox(t)
+		commFixture(t, commConf, M{"enabled": true, "push_sms": true, "webhook_url": "https://example.invalid/hook"})
+		commFixture(t, voConf, M{"push_sms": true})
+		t0 := time.Now().Add(-time.Minute)
+		_ = os.Chtimes(pathFor(commConf), t0, t0)
+		_ = os.Chtimes(pathFor(voConf), t0, t0)
+
+		futureAt := time.Now().Add(60 * time.Second).UnixMilli()
+		commFixture(t, voMessages, []M{{"id": "skewed-corrupt", "slot": 2, "peer": "sender", "channel": "vowifi", "time": "fixture", "text": "hello", "kind": "sms", "direction": "inbound", "push_at_ms": futureAt}})
+		// Corrupt voPushStamp (invalid JSON) while voConfGuardBroken is false (post-restart state).
+		commFixture(t, voPushStamp, "{corrupt")
+		if smsIMSCurrentEvent(commDigest("skewed-corrupt")[:24], futureAt, false) {
+			t.Fatal("corrupt voPushStamp must fail closed before recovery")
+		}
+		if res := voChange("config_set", M{"dh_group": 19}); !truth(res["ok"]) {
+			t.Fatal(res)
+		}
+		if smsIMSCurrentEvent(commDigest("skewed-corrupt")[:24], futureAt, false) {
+			t.Fatal("recovering from corrupt voPushStamp on unrelated edit must re-anchor and block pre-edit future SMS")
+		}
+		if !smsIMSCurrentEvent(commDigest("fresh-after-vo-stamp-repair")[:24], time.Now().Add(200*time.Millisecond).UnixMilli(), false) {
+			t.Fatal("fresh post-repair SMS was falsely blocked")
+		}
+
+		// Valid conf_mtime_ms with missing/zero push_sms_at_ms must fail closed and re-anchor on unrelated edit.
+		_ = os.Chtimes(pathFor(commConf), t0, t0)
+		if err := saveJSON(commPushStamp, M{"cutoff_ms": t0.UnixMilli(), "conf_mtime_ms": t0.UnixMilli()}); err != nil {
+			t.Fatal(err)
+		}
+		voInfo, err := os.Stat(pathFor(voConf))
+		if err != nil {
+			t.Fatal(err)
+		}
+		voMTime := voInfo.ModTime().UnixMilli()
+		futureZero := time.Now().Add(60 * time.Second).UnixMilli()
+		commFixture(t, voMessages, []M{{"id": "skewed-zero-cutoff", "slot": 2, "peer": "sender", "channel": "vowifi", "time": "fixture", "text": "hello", "kind": "sms", "direction": "inbound", "push_at_ms": futureZero}})
+		if err := saveJSON(voPushStamp, M{"conf_mtime_ms": voMTime, "push_sms_at_ms": 0}); err != nil {
+			t.Fatal(err)
+		}
+		if smsIMSCurrentEvent(commDigest("skewed-zero-cutoff")[:24], futureZero, false) {
+			t.Fatal("voPushStamp with zero push_sms_at_ms must fail closed before recovery")
+		}
+		if res := voChange("config_set", M{"dh_group": 19}); !truth(res["ok"]) {
+			t.Fatal(res)
+		}
+		if smsIMSCurrentEvent(commDigest("skewed-zero-cutoff")[:24], futureZero, false) {
+			t.Fatal("recovering zero-cutoff voPushStamp on unrelated edit must re-anchor and block pre-edit future SMS")
+		}
+		if !smsIMSCurrentEvent(commDigest("fresh-after-zero-repair")[:24], time.Now().Add(200*time.Millisecond).UnixMilli(), false) {
+			t.Fatal("fresh SMS after zero-cutoff stamp repair was falsely blocked")
+		}
+		if err := saveJSON(commPushStamp, M{"conf_mtime_ms": t0.UnixMilli(), "cutoff_ms": 0}); err != nil {
+			t.Fatal(err)
+		}
+		if smsIMSCurrentEvent(commDigest("any-zero-comm")[:24], time.Now().Add(200*time.Millisecond).UnixMilli(), false) {
+			t.Fatal("commPushStamp with zero cutoff_ms must fail closed")
+		}
+	})
+}

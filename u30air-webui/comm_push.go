@@ -19,6 +19,7 @@ import (
 	"net/mail"
 	"net/smtp"
 	"net/url"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -27,10 +28,11 @@ import (
 )
 
 const (
-	commConf   = "/etc/mu300/webui-comm-push.json"
-	commEvents = "/run/mu300/webui-comm-events.json"
-	commSeen   = "/etc/mu300/webui-comm-seen.json"
-	commQueue  = "/run/mu300/comm-push-retry.json"
+	commConf      = "/etc/mu300/webui-comm-push.json"
+	commPushStamp = "/etc/mu300/comm-push.stamp"
+	commEvents    = "/run/mu300/webui-comm-events.json"
+	commSeen      = "/etc/mu300/webui-comm-seen.json"
+	commQueue     = "/run/mu300/comm-push-retry.json"
 )
 
 var commRound, commDispatch, commTimeouts atomic.Int64
@@ -140,9 +142,59 @@ func commSave(q M) M {
 			}
 		}
 	}
+	prevRaw, prevReadErr := os.ReadFile(pathFor(commConf))
+	prevInfo, prevStatErr := os.Stat(pathFor(commConf))
+	_, priorBlocked, wasPending, _ := commInspectStamp(commPushStamp, commPushPending, prevInfo, prevStatErr, "cutoff_ms")
+	if err := writeAtomic(commPushPending, []byte("1"), 0600); err != nil {
+		commConfGuardBroken.Store(true)
+		return failure("无法写入通知提交标记，请检查存储空间")
+	}
 	if err := commEdit(commConf, func(cfg M) error { maps.Copy(cfg, patch); return nil }); err != nil {
+		if !wasPending {
+			_ = os.Remove(pathFor(commPushPending))
+		}
 		return failure("保存通知配置失败，请检查文件")
 	}
+	rollbackConf := func() {
+		var rerr error
+		if prevReadErr == nil {
+			rerr = writeAtomic(commConf, prevRaw, 0600)
+			if rerr == nil && prevStatErr == nil {
+				rerr = os.Chtimes(pathFor(commConf), prevInfo.ModTime(), prevInfo.ModTime())
+			}
+		} else if errors.Is(prevReadErr, os.ErrNotExist) {
+			rerr = os.Remove(pathFor(commConf))
+		} else {
+			rerr = prevReadErr
+		}
+		if rerr != nil {
+			commConfGuardBroken.Store(true)
+		} else if !wasPending {
+			if rmErr := os.Remove(pathFor(commPushPending)); rmErr != nil && !os.IsNotExist(rmErr) {
+				commConfGuardBroken.Store(true)
+			}
+		}
+	}
+	info, statErr := os.Stat(pathFor(commConf))
+	if statErr != nil {
+		rollbackConf()
+		return failure("保存通知水位失败，请检查配置文件")
+	}
+	cutoffMS := info.ModTime().UnixMilli()
+	blocked, snapErr := commSnapshotFutureIMS(cutoffMS, priorBlocked)
+	if snapErr != nil {
+		rollbackConf()
+		return failure("校验待推短信水位失败，未保存配置")
+	}
+	if err := saveJSON(commPushStamp, M{"cutoff_ms": cutoffMS, "conf_mtime_ms": cutoffMS, "blocked_ids": blocked}); err != nil {
+		rollbackConf()
+		return failure("保存通知水位失败，请检查存储空间")
+	}
+	if rmErr := os.Remove(pathFor(commPushPending)); rmErr != nil && !os.IsNotExist(rmErr) {
+		commConfGuardBroken.Store(true)
+		return failure("清理通知提交标记失败，请重试保存")
+	}
+	commConfGuardBroken.Store(false)
 	tgReload()
 	res := commView()
 	res["msg"] = "通知推送与来电规则已保存"
@@ -497,7 +549,7 @@ func pushPlan(cfg M, j pushJob) ([]pushRecipient, M) {
 				// Legacy or unpersisted events only have a whole-second clock.
 				at = int64(num(j.Meta["created_at"], 0)) * 1000
 			}
-			if !smsIMSCurrent(at, j.OTP != "") {
+			if !smsIMSCurrentEvent(commEventDigest(j.Meta), at, j.OTP != "") {
 				return nil, M{"ok": 0, "skipped": true, "error": "短信已过期或无法确认原通知设置"}
 			}
 		}

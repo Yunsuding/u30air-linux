@@ -192,10 +192,19 @@ function onEsimQrDrop(ev) {
   if (f) decodeQrFromFile(f);
 }
 
-// 支持在「eSIM 工作台」直接 Ctrl+V 粘贴剪贴板二维码截图（自动切到写卡页）
+// 仅在「eSIM 工作台 -> 写卡」子标签可见且焦点未在文本框粘贴非空纯文本时，拦截剪贴板二维码截图
 document.addEventListener('paste', ev => {
   const panel = document.getElementById('panel-esim');
   if (!panel || panel.classList.contains('hidden')) return;
+  const installPanel = document.getElementById('esim-subpanel-install') || document.getElementById('esim-sub-install');
+  if (!installPanel || installPanel.classList.contains('hidden')) return;
+
+  const targetEl = (ev.target && ev.target.tagName) ? ev.target : document.activeElement;
+  const tag = String(targetEl?.tagName || '').toUpperCase();
+  const inTextField = tag === 'INPUT' || tag === 'TEXTAREA' || !!targetEl?.isContentEditable;
+  const plainText = ev.clipboardData?.getData?.('text/plain');
+  if (inTextField && typeof plainText === 'string' && plainText.trim().length > 0) return;
+
   const items = ev.clipboardData && ev.clipboardData.items;
   if (!items) return;
   for (let i = 0; i < items.length; i++) {
@@ -203,7 +212,6 @@ document.addEventListener('paste', ev => {
       const blob = items[i].getAsFile();
       if (blob) {
         ev.preventDefault();
-        switchEsimSubtab('install');
         decodeQrFromFile(blob);
         return;
       }
@@ -2859,7 +2867,7 @@ function stopVowifiAudio() {
   link.mic?.getTracks().forEach(t => t.stop());
   link.node?.disconnect();
   link.ctx.close().catch(() => {});
-  if (link.opened) apiCall('vowifi.audio', { ...link.ids, action: 'close' }, { timeout: 2000 });
+  if (link.opened) apiCall('vowifi.audio', { ...link.ids, action: 'close' }, { timeout: 2000, skipAuthHandling: true });
   audioStatus('网页语音已断开');
   syncVowifiAudio(vowifiLastStatusObj);
 }
@@ -2889,20 +2897,90 @@ function playVowifiAudio(link, pcm) {
   link.next += buf.duration;
 }
 
+const VOWIFI_AUDIO_MAX_RETRIES = 3;
+
+function _isVowifiAudioTransientError(res) {
+  if (!res) return true;
+  const status = Number(res.status || 0);
+  if (status === 401 || status === 403) return false;
+  if (status >= 500 || status === 408 || status === 429) return true;
+  const msg = String(res.error || res.message || res.name || '');
+  if (!msg) return false;
+  return /超时|timeout|abort|failed to fetch|network|load failed|econn|reset/i.test(msg);
+}
+
 async function exchangeVowifiAudio(link) {
   if (link !== vowifiAudio) return;
   const start = performance.now();
+  let pcmOut = '';
   try {
-    const r = await apiCall('vowifi.audio', { ...link.ids, action: 'exchange', pcm: audioBytes(link) }, { timeout: 1800 });
-    if (link !== vowifiAudio) return;
-    if (!r?.ok || Number(r.rate) !== link.rate) throw new Error();
-    if (r.pcm) playVowifiAudio(link, r.pcm);
+    pcmOut = audioBytes(link);
+  } catch (_) {
+    stopVowifiAudio();
+    showToast('网页语音采集异常，已断开', false);
+    return;
+  }
+  let r = null;
+  let thrownErr = null;
+  try {
+    r = await apiCall('vowifi.audio', { ...link.ids, action: 'exchange', pcm: pcmOut }, { timeout: 1800 });
+  } catch (err) {
+    thrownErr = err;
+  }
+  if (link !== vowifiAudio) return;
+
+  if (!thrownErr && r?.ok && Number(r.rate) === link.rate) {
+    link.failures = 0;
+    if (r.pcm) {
+      try {
+        playVowifiAudio(link, r.pcm);
+        link.playFailures = 0;
+      } catch (_) {
+        link.playFailures = (link.playFailures || 0) + 1;
+        if (link.playFailures >= 2) {
+          stopVowifiAudio();
+          showToast('网页语音播放异常，已断开', false);
+          return;
+        }
+      }
+    }
     const quality = [r.codec, Number.isFinite(r.jitter_ms) ? '抖动 ' + r.jitter_ms + ' ms' : '',
       Number.isSafeInteger(r.rx_gaps) ? '音频序号缺口 ' + r.rx_gaps : ''].filter(Boolean);
     audioStatus(['麦克风已开启', '收包 ' + Number(r.rx_packets || 0), '发包 ' + Number(r.tx_packets || 0), ...quality].join(' · '));
     link.timer = setTimeout(() => exchangeVowifiAudio(link), Math.max(0, 80 - (performance.now() - start)));
-  } catch (_) {
-    if (link === vowifiAudio) stopVowifiAudio();
+    return;
+  }
+
+  const activeCall = vowifiLastStatusObj?.active_call;
+  const callEnded = !activeCall || activeCall.call_id !== link.call_id ||
+    (activeCall.state && !['active', 'confirmed'].includes(activeCall.state));
+  const rateMismatch = !thrownErr && r?.ok && Number(r.rate) !== link.rate;
+  const errObj = thrownErr || r;
+  const status = Number(errObj?.status || 0);
+  const isAuthExpired = status === 401;
+  const isAuthDenied = status === 403;
+  const transient = !isAuthExpired && !isAuthDenied && !rateMismatch && !callEnded && _isVowifiAudioTransientError(errObj);
+
+  if (!isAuthExpired && !isAuthDenied && !callEnded && !rateMismatch && transient) {
+    link.failures = (link.failures || 0) + 1;
+    if (link.failures <= VOWIFI_AUDIO_MAX_RETRIES) {
+      audioStatus(`网络抖动，正在重试 (${link.failures}/${VOWIFI_AUDIO_MAX_RETRIES})...`);
+      link.timer = setTimeout(() => exchangeVowifiAudio(link), 120 * link.failures);
+      return;
+    }
+  }
+
+  stopVowifiAudio();
+  if (isAuthExpired) return;
+  const errMsg = r?.error || thrownErr?.error || thrownErr?.message || '';
+  if (rateMismatch) {
+    showToast('通话音频格式已变化，网页语音已断开', false);
+  } else if (isAuthDenied) {
+    showToast('网页语音已断开: ' + (errMsg || '权限不足 (403)'), false);
+  } else if (!callEnded && (link.failures || 0) > VOWIFI_AUDIO_MAX_RETRIES) {
+    showToast('网页语音连接因网络连续超时已断开', false);
+  } else if (!callEnded && errMsg) {
+    showToast('网页语音已断开: ' + errMsg, false);
   }
 }
 
@@ -2915,7 +2993,7 @@ async function toggleVowifiAudio() {
   }
   const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), x => x.toString(16).padStart(2, '0')).join('');
   const ids = { call_id: ac.call_id, stream_id: id };
-  const link = { ids, call_id: ac.call_id, ctx: new AudioContext({ latencyHint: 'interactive' }), frames: [], next: 0 };
+  const link = { ids, call_id: ac.call_id, ctx: new AudioContext({ latencyHint: 'interactive' }), frames: [], next: 0, failures: 0, playFailures: 0 };
   vowifiAudio = link;
   syncVowifiAudio(vowifiLastStatusObj);
   audioStatus('等待麦克风授权');

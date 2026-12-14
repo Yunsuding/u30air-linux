@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -15,64 +17,189 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
 )
+
+func vpnHTTPClient(timeout time.Duration, direct, insecure bool, checkRedirect func(*http.Request, []*http.Request) error) *http.Client {
+	d := &net.Dialer{Timeout: 8 * time.Second}
+	if direct {
+		vpnMark(d)
+		servers := []string{"223.5.5.5:53", "119.29.29.29:53", "1.1.1.1:53"}
+		var counter atomic.Uint32
+		d.Resolver = &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			resolver := net.Dialer{Timeout: 3500 * time.Millisecond}
+			vpnMark(&resolver)
+			return resolver.DialContext(ctx, network, servers[int(counter.Add(1)-1)%len(servers)])
+		}}
+	}
+	transport := &http.Transport{
+		DialContext:       d.DialContext,
+		DisableKeepAlives: true,
+		TLSClientConfig:   &tls.Config{InsecureSkipVerify: insecure},
+	}
+	wrappedRedirect := func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return fmt.Errorf("%w: 重定向次数过多", errVPNDeterministic)
+		}
+		if checkRedirect != nil {
+			if err := checkRedirect(req, via); err != nil {
+				if errors.Is(err, errVPNDeterministic) {
+					return err
+				}
+				return fmt.Errorf("%w: %w", errVPNDeterministic, err)
+			}
+		}
+		return nil
+	}
+	return &http.Client{Timeout: timeout, Transport: transport, CheckRedirect: wrappedRedirect}
+}
+
+var errVPNDeterministic = errors.New("deterministic vpn error")
+
+func vpnShouldDirectRetry(err error, statusCode int) bool {
+	if statusCode != 0 && statusCode != http.StatusOK {
+		return statusCode >= 500 || statusCode == http.StatusRequestTimeout || statusCode == http.StatusTooManyRequests
+	}
+	if err == nil {
+		return false
+	}
+	var certErr *tls.CertificateVerificationError
+	var unknownAuth x509.UnknownAuthorityError
+	var certInvalid x509.CertificateInvalidError
+	var hostErr x509.HostnameError
+	var pathErr *os.PathError
+	var syntaxErr *json.SyntaxError
+	var typeErr *json.UnmarshalTypeError
+	if errors.Is(err, errVPNDeterministic) ||
+		errors.Is(err, context.Canceled) ||
+		errors.Is(err, http.ErrUseLastResponse) ||
+		errors.As(err, &certErr) ||
+		errors.As(err, &unknownAuth) ||
+		errors.As(err, &certInvalid) ||
+		errors.As(err, &hostErr) ||
+		errors.As(err, &pathErr) ||
+		errors.As(err, &syntaxErr) ||
+		errors.As(err, &typeErr) {
+		return false
+	}
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		if urlErr.Timeout() {
+			return true
+		}
+		if urlErr.Err == nil {
+			return false
+		}
+		if vpnShouldDirectRetry(urlErr.Err, 0) {
+			return true
+		}
+		return false
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) {
+		if opErr.Timeout() || opErr.Temporary() {
+			return true
+		}
+		if opErr.Err != nil {
+			return vpnShouldDirectRetry(opErr.Err, 0)
+		}
+		return false
+	}
+	var netErr net.Error
+	var dnsErr *net.DNSError
+	if errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) ||
+		(errors.As(err, &netErr) && netErr.Timeout()) ||
+		errors.As(err, &dnsErr) ||
+		errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, syscall.ECONNREFUSED) ||
+		errors.Is(err, syscall.ECONNABORTED) ||
+		errors.Is(err, syscall.ETIMEDOUT) ||
+		errors.Is(err, syscall.EPIPE) ||
+		errors.Is(err, syscall.ENETUNREACH) ||
+		errors.Is(err, syscall.EHOSTUNREACH) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	for _, kw := range []string{"timeout", "timed out", "connection refused", "connection reset", "broken pipe", "network is unreachable", "no such host", "proxy", "tls handshake timeout", "eof"} {
+		if strings.Contains(msg, kw) {
+			return true
+		}
+	}
+	return false
+}
 
 func vpnDownload(raw string, insecure bool) (string, error) {
 	parsed, err := url.Parse(raw)
 	if err != nil || parsed.Hostname() == "" || (parsed.Scheme != "https" && parsed.Scheme != "http") {
 		return "", fmt.Errorf("请提供有效的 HTTP/HTTPS 订阅链接")
 	}
+	var firstErr error
 	for _, direct := range []bool{false, true} {
-		d := &net.Dialer{Timeout: 8 * time.Second}
 		timeout := 10 * time.Second
 		if direct {
 			timeout = 15 * time.Second
-			vpnMark(d)
-			servers := []string{"223.5.5.5:53", "119.29.29.29:53", "1.1.1.1:53"}
-			var counter atomic.Uint32
-			d.Resolver = &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
-				resolver := net.Dialer{Timeout: 3500 * time.Millisecond}
-				vpnMark(&resolver)
-				return resolver.DialContext(ctx, network, servers[int(counter.Add(1)-1)%len(servers)])
-			}}
 		}
-		transport := &http.Transport{DialContext: d.DialContext, DisableKeepAlives: true, TLSClientConfig: &tls.Config{InsecureSkipVerify: insecure}}
-		client := &http.Client{Timeout: timeout, Transport: transport}
+		client := vpnHTTPClient(timeout, direct, insecure, nil)
 		req, e := http.NewRequest("GET", raw, nil)
 		if e != nil {
 			return "", fmt.Errorf("订阅地址无效")
 		}
 		req.Header.Set("User-Agent", "mihomo/1.19.34")
 		resp, e := client.Do(req)
+		var roundErr error
 		if e != nil {
 			var cert *tls.CertificateVerificationError
-			if errors.As(e, &cert) {
-				return "", fmt.Errorf("订阅服务器 TLS 证书校验失败")
+			var unknownAuth x509.UnknownAuthorityError
+			var certInvalid x509.CertificateInvalidError
+			var hostErr x509.HostnameError
+			if errors.As(e, &cert) || errors.As(e, &unknownAuth) || errors.As(e, &certInvalid) || errors.As(e, &hostErr) {
+				roundErr = fmt.Errorf("订阅服务器 TLS 证书校验失败")
+			} else {
+				roundErr = fmt.Errorf("订阅下载失败，请检查地址或网络连接")
 			}
-			continue
+			if !direct && vpnShouldDirectRetry(e, 0) {
+				firstErr = roundErr
+				continue
+			}
+			return "", roundErr
 		}
 		const limit = 4 << 20
-		body, e := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 		resp.Body.Close()
 		if resp.StatusCode != 200 {
-			return "", fmt.Errorf("订阅服务器返回 HTTP %d", resp.StatusCode)
+			roundErr = fmt.Errorf("订阅服务器返回 HTTP %d", resp.StatusCode)
+			if !direct && vpnShouldDirectRetry(nil, resp.StatusCode) {
+				firstErr = roundErr
+				continue
+			}
+			return "", roundErr
 		}
-		if e != nil {
-			continue
+		if readErr != nil {
+			roundErr = fmt.Errorf("订阅下载失败，请检查地址或网络连接")
+			if !direct && vpnShouldDirectRetry(readErr, 0) {
+				firstErr = roundErr
+				continue
+			}
+			return "", roundErr
 		}
 		if len(body) > limit || !utf8.Valid(body) {
 			return "", fmt.Errorf("订阅超过 4 MiB 或不是有效的 UTF-8")
 		}
 		return vpnSubYAML(string(body)), nil
 	}
+	if firstErr != nil {
+		return "", firstErr
+	}
 	return "", fmt.Errorf("订阅下载失败，请检查地址或网络连接")
 }
 
 var (
-	vpnSubID = regexp.MustCompile("^[a-zA-Z0-9_-]{1,32}$")
+	vpnSubID = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$")
 	vpnSlug  = regexp.MustCompile("[^a-z0-9]+")
 	vpnHours = regexp.MustCompile("^[0-9]{1,3}$")
 )

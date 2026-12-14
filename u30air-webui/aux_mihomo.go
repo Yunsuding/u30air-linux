@@ -19,7 +19,7 @@ import (
 	"unicode"
 )
 
-var auxProfileID = regexp.MustCompile("^[a-z0-9][a-z0-9-]{0,31}$")
+var auxProfileID = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$")
 
 const auxUnavailable = "mihomo is not ready; refresh and try again"
 

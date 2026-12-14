@@ -394,8 +394,15 @@ func cellHealth() M {
 	ims := strings.Contains(monitorAT(slot, "AT+CAVIMS?"), "+CAVIMS: 1")
 	add("ims", "4. IMS 短信/语音域", map[bool]string{true: "IMS 已激活", false: "IMS 未激活"}[ims], ims, true)
 	signal := num(q["rsrp"], -140)
-	sn, _ := strconv.ParseFloat(str(q["sinr"]), 64)
-	add("signal", "5. 射频信号质量", "RSRP "+str(q["rsrp"])+" dBm / SINR "+str(q["sinr"])+" dB", signal >= -98 && sn >= 3, signal >= -108)
+	sinrStr := strings.TrimSpace(str(q["sinr"]))
+	sigSummary := "RSRP " + str(q["rsrp"]) + " dBm"
+	sigOK := signal >= -98
+	if sinrStr != "" {
+		sn, _ := strconv.ParseFloat(sinrStr, 64)
+		sigSummary += " / SINR " + sinrStr + " dB"
+		sigOK = sigOK && sn >= 3
+	}
+	add("signal", "5. 射频信号质量", sigSummary, sigOK, signal >= -108)
 	state := "offline"
 	if ready && registered {
 		state = "degraded"

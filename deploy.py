@@ -20,7 +20,62 @@ import paramiko
 
 ROOT_DIR = Path(__file__).resolve().parent
 LOCAL_DIR = ROOT_DIR / "u30air-webui"
-RUNTIME_BASE = ROOT_DIR / "standalone" / "device-runtime"
+
+
+def _has_no_symlink_under(base: Path, rel: str | Path, expect_dir: bool = False) -> bool:
+    if base.is_symlink() or not base.is_dir():
+        return False
+    cur = base
+    for part in Path(rel).parts:
+        if part in ("", ".", ".."):
+            return False
+        cur = cur / part
+        if cur.is_symlink():
+            return False
+    return cur.is_dir() if expect_dir else cur.is_file()
+
+
+def _require_safe_path(base: Path, rel: str | Path, expect_dir: bool = False) -> Path:
+    parts = Path(rel).parts
+    if base.is_symlink() or any((base / Path(*parts[:i])).is_symlink() for i in range(1, len(parts) + 1)):
+        raise RuntimeError(f"Untrusted symlink in standalone path: {base / rel}")
+    if not _has_no_symlink_under(base, rel, expect_dir=expect_dir):
+        target = base / rel
+        if expect_dir:
+            raise RuntimeError(f"Untrusted or missing standalone directory: {target}")
+        raise FileNotFoundError(target)
+    return base / rel
+
+
+def _is_valid_standalone_dir(cand: Path, require_manifest: bool = True) -> bool:
+    if not _has_no_symlink_under(cand, "device-runtime", expect_dir=True):
+        return False
+    rels = [
+        "legacy-panel.sh",
+        "runtime_files.py",
+        "vowifi_install.py",
+        "device-runtime/opt-mu300/bin/mu300-ims-go",
+        "device-runtime/systemd/mu300-vowifi.service",
+    ]
+    if require_manifest:
+        rels.append("device-runtime/manifest.json")
+    return all(_has_no_symlink_under(cand, rel) for rel in rels)
+
+
+def resolve_standalone_dir(allow_parent: bool = False) -> Path:
+    local = ROOT_DIR / "standalone"
+    if not local.is_symlink() and local.is_dir():
+        return local
+    if (allow_parent or os.environ.get("U30_ALLOW_PARENT_STANDALONE") == "1") and ROOT_DIR.name == "open-source":
+        parent = ROOT_DIR.parent / "standalone"
+        if _is_valid_standalone_dir(parent, require_manifest=True):
+            return parent
+    return local
+
+
+STANDALONE_DIR = resolve_standalone_dir()
+STANDALONE_ROOT = STANDALONE_DIR.parent
+RUNTIME_BASE = STANDALONE_DIR / "device-runtime"
 REMOTE_TMP_DIR = "/tmp/u30air-webui-deploy"
 
 
@@ -94,20 +149,38 @@ def upload_tree(sftp: paramiko.SFTPClient, local_dir: Path, remote_dir: str):
                 sftp.put(str(l_path), r_path)
 
 
-def deploy(target_host: str = None, check_only: bool = False, with_runtime: bool = False):
-    src_ims = RUNTIME_BASE / "opt-mu300/bin/mu300-ims-go"
-    src_vowifi_svc = RUNTIME_BASE / "systemd/mu300-vowifi.service"
-    installer = RUNTIME_BASE.parent / "vowifi_install.py"
-    for required in (installer, src_ims, src_vowifi_svc):
-        if not required.is_file():
-            raise FileNotFoundError(required)
+def deploy(
+    target_host: str = None,
+    check_only: bool = False,
+    with_runtime: bool = False,
+    allow_parent_standalone: bool = False,
+):
+    runtime_base = (resolve_standalone_dir(allow_parent=True) / "device-runtime") if allow_parent_standalone else RUNTIME_BASE
+    standalone_dir = runtime_base.parent
+    if standalone_dir.is_symlink() or not standalone_dir.is_dir():
+        raise RuntimeError(f"Untrusted or missing standalone directory: {standalone_dir}")
+    _require_safe_path(standalone_dir, runtime_base.name, expect_dir=True)
+    src_ims = _require_safe_path(standalone_dir, f"{runtime_base.name}/opt-mu300/bin/mu300-ims-go")
+    src_vowifi_svc = _require_safe_path(standalone_dir, f"{runtime_base.name}/systemd/mu300-vowifi.service")
+    installer = _require_safe_path(standalone_dir, "vowifi_install.py")
+    guard_path = _require_safe_path(standalone_dir, "legacy-panel.sh")
+    _require_safe_path(standalone_dir, "runtime_files.py")
+    for opt_rel in ("opt-mu300/bin/mu300-euicc", "opt-mu300/bin/lpac", "opt-mu300/bin/mu300-vowifi"):
+        opt_path = runtime_base / opt_rel
+        if opt_path.exists() or opt_path.is_symlink():
+            _require_safe_path(runtime_base, opt_rel)
+    vowifi_lib_dir = runtime_base / "opt-mu300/lib/vowifi"
+    if vowifi_lib_dir.exists() or vowifi_lib_dir.is_symlink():
+        _require_safe_path(runtime_base, "opt-mu300/lib/vowifi", expect_dir=True)
+        for vf in sorted(vowifi_lib_dir.glob("*.py")):
+            _require_safe_path(runtime_base, Path("opt-mu300/lib/vowifi") / vf.name)
     for py_file in (
         installer,
         LOCAL_DIR / "server.py",
         *(LOCAL_DIR / "modules").glob("*.py"),
         LOCAL_DIR / "bin" / "mu300-mihomo",
-        RUNTIME_BASE / "opt-mu300/bin/mu300-vowifi",
-        *(RUNTIME_BASE / "opt-mu300/lib/vowifi").glob("*.py"),
+        runtime_base / "opt-mu300/bin/mu300-vowifi",
+        *(runtime_base / "opt-mu300/lib/vowifi").glob("*.py"),
     ):
         if py_file.exists():
             compile(py_file.read_bytes(), str(py_file), "exec")
@@ -134,17 +207,23 @@ def deploy(target_host: str = None, check_only: bool = False, with_runtime: bool
             print("[CHECK OK] Local syntax & remote read-only check passed.")
             return
 
-        guard_path = RUNTIME_BASE.parent / "legacy-panel.sh"
+        guard_path = runtime_base.parent / "legacy-panel.sh"
         guard = guard_path.read_text(encoding="utf-8")
         run_sudo(ssh, password, guard + "\nlegacy_panel_check")
 
         runtime_sync_list = []
         if with_runtime:
-            if not RUNTIME_BASE.is_dir():
+            if not runtime_base.is_dir():
                 raise RuntimeError("The standalone runtime is missing from this checkout")
-            from standalone.runtime_files import IMS_TARGETS, runtime_files
-            runtime_sync_list = [item for item in runtime_files(RUNTIME_BASE)
+            rf_path = _require_safe_path(standalone_dir, "runtime_files.py")
+            rf_ns = {"__file__": str(rf_path), "__name__": "_u30_runtime_files"}
+            exec(compile(rf_path.read_bytes(), str(rf_path), "exec"), rf_ns)
+            IMS_TARGETS, runtime_files = rf_ns["IMS_TARGETS"], rf_ns["runtime_files"]
+            runtime_sync_list = [item for item in runtime_files(runtime_base)
                                  if item[1] not in (*IMS_TARGETS, "/opt/mu300/bin/mu300-vowifi")]
+            for lpath, _, _ in runtime_sync_list:
+                if lpath.exists() or lpath.is_symlink():
+                    _require_safe_path(runtime_base, lpath.relative_to(runtime_base))
 
         stage_out = run_sudo(
             ssh,
@@ -166,10 +245,10 @@ def deploy(target_host: str = None, check_only: bool = False, with_runtime: bool
                 upload_text_lf(sftp, ROOT_DIR / "install.sh", f"{remote_tmp}/install.sh")
                 upload_text_lf(sftp, ROOT_DIR / "uninstall.sh", f"{remote_tmp}/uninstall.sh")
                 upload_tree(sftp, LOCAL_DIR, f"{remote_tmp}/u30air-webui")
-                src_euicc = RUNTIME_BASE / "opt-mu300/bin/mu300-euicc"
-                src_lpac = RUNTIME_BASE / "opt-mu300/bin/lpac"
-                src_vowifi = RUNTIME_BASE / "opt-mu300/bin/mu300-vowifi"
-                src_vowifi_lib = RUNTIME_BASE / "opt-mu300/lib/vowifi"
+                src_euicc = runtime_base / "opt-mu300/bin/mu300-euicc"
+                src_lpac = runtime_base / "opt-mu300/bin/lpac"
+                src_vowifi = runtime_base / "opt-mu300/bin/mu300-vowifi"
+                src_vowifi_lib = runtime_base / "opt-mu300/lib/vowifi"
                 if src_euicc.exists():
                     upload_text_lf(sftp, src_euicc, f"{remote_tmp}/mu300-euicc")
                 if src_lpac.exists():
@@ -184,7 +263,7 @@ def deploy(target_host: str = None, check_only: bool = False, with_runtime: bool
                     sftp_mkdir_p(sftp, f"{remote_tmp}/vowifi_lib")
                     for vf in vowifi_lib_files:
                         upload_text_lf(sftp, vf, f"{remote_tmp}/vowifi_lib/{vf.name}")
-                if with_runtime and RUNTIME_BASE.exists():
+                if with_runtime and runtime_base.exists():
                     print("[*] Uploading standalone runtime & patched VPN scripts ...")
                     for idx, (lpath, _, _) in enumerate(runtime_sync_list):
                         if lpath.exists():
@@ -193,7 +272,7 @@ def deploy(target_host: str = None, check_only: bool = False, with_runtime: bool
                 sftp.close()
 
             rt_install_cmds = ""
-            if with_runtime and RUNTIME_BASE.exists():
+            if with_runtime and runtime_base.exists():
                 lines = []
                 for idx, (lpath, rdest, mode) in enumerate(runtime_sync_list):
                     if lpath.exists():
@@ -245,5 +324,15 @@ if __name__ == "__main__":
     parser.add_argument("--host", default=None, help="Override target SSH host")
     parser.add_argument("--check", action="store_true", help="Syntax & read-only connectivity check")
     parser.add_argument("--with-runtime", action="store_true", help="Also sync standalone/device-runtime scripts")
+    parser.add_argument(
+        "--allow-parent-standalone",
+        action="store_true",
+        help="Allow fallback to ../standalone from open-source/ checkout (or U30_ALLOW_PARENT_STANDALONE=1)",
+    )
     args = parser.parse_args()
-    deploy(target_host=args.host, check_only=args.check, with_runtime=args.with_runtime)
+    deploy(
+        target_host=args.host,
+        check_only=args.check,
+        with_runtime=args.with_runtime,
+        allow_parent_standalone=args.allow_parent_standalone,
+    )

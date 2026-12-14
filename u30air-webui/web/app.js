@@ -1,7 +1,7 @@
 // U30 Air WebUI — Core Shell, Global Event Delegation & Lazy ES Module Loader
 // Strict CSP compatible (script-src 'self', zero inline event attributes, zero personal strings)
 
-const MODULE_VERSIONS = {"cellular_sim.js": "39199ed4", "esim_vowifi.js": "15e1c970", "lan_wifi.js": "c3438f5e", "power_system.js": "0eff5e80", "sms_comm.js": "56201a60", "voice_pcm.js": "340a7634", "vpn.js": "7ea90b4c"};
+const MODULE_VERSIONS = {"cellular_sim.js": "2005016b", "esim_vowifi.js": "769ac6ff", "lan_wifi.js": "5770e949", "power_system.js": "6f0257c9", "sms_comm.js": "56201a60", "voice_pcm.js": "340a7634", "vpn.js": "22084a4d"};
 
 // Network, eSIM and IMS are loaded independently. A save invalidates reads
 // that started before it, so changing tabs cannot undo the standby lock.
@@ -168,6 +168,7 @@ const ACTION_MODULE_MAP = {
   touchSimKeepalive: 'esim_vowifi.js',
   resetStandbyEsimSlot: 'esim_vowifi.js',
   loadEsimOverview: 'esim_vowifi.js',
+  onEsimDownloadOptions: 'esim_vowifi.js',
   submitEsimDownload: 'esim_vowifi.js',
   toggleEsimProfile: 'esim_vowifi.js',
   promptEsimNickname: 'esim_vowifi.js',
@@ -182,6 +183,7 @@ const ACTION_MODULE_MAP = {
   stopVowifiPolling: 'esim_vowifi.js',
   loadVowifiStatus: 'esim_vowifi.js',
   renderVowifiStatus: 'esim_vowifi.js',
+  exportVowifiDiagnostics: 'esim_vowifi.js',
   readVowifiProfiles: 'esim_vowifi.js',
   endVowifiRecording: 'esim_vowifi.js',
   onVowifiMultiChange: 'esim_vowifi.js',
@@ -832,7 +834,8 @@ function showToast(msg, isSuccess = true) {
   const txtEl = document.getElementById('toast-text');
   const iconEl = document.getElementById('toast-icon');
   if (txtEl) txtEl.innerText = msg;
-  if (iconEl) iconEl.innerText = isSuccess ? '✅' : '⚠️';
+  const isOk = isSuccess !== false && isSuccess !== 'error';
+  if (iconEl) iconEl.innerText = isOk ? '✅' : '⚠️';
   if (!toast) return;
   if (_toastTimer) {
     clearTimeout(_toastTimer);
@@ -923,6 +926,7 @@ function handleAuthRequired(showNotice = false) {
   isAuthed = false;
   stopPolling();
   stopAllManagedPolls();
+  window.stopVowifiAudio?.();
   const modal = document.getElementById('login-modal');
   if (_authPromptActive && modal && !modal.classList.contains('hidden') && (now - _lastAuthPromptAt < 3000 || !wasAuthed)) {
     return;
@@ -1216,10 +1220,12 @@ async function switchTab(tabId) {
 // 格式化函数与首页概览 (Overview Dashboard + 实时流量 Canvas)
 // =========================================================================
 function formatBytes(bytes) {
-  if (!bytes || bytes <= 0) return '0 B';
+  const num = Number(bytes);
+  if (!Number.isFinite(num) || num <= 0) return '0 B';
+  if (num < 1) return num.toFixed(2) + ' B';
   const k = 1024, units = ['B', 'KB', 'MB', 'GB', 'TB'];
-  const i = Math.floor(Math.log(bytes) / Math.log(k));
-  return (bytes / Math.pow(k, i)).toFixed(i >= 2 ? 2 : 1) + ' ' + units[i];
+  const i = Math.max(0, Math.min(units.length - 1, Math.floor(Math.log(num) / Math.log(k))));
+  return (num / Math.pow(k, i)).toFixed(i >= 2 ? 2 : 1) + ' ' + units[i];
 }
 
 function formatUptime(seconds) {

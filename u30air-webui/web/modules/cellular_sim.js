@@ -174,10 +174,10 @@ async function toggleSimStandby() {
   showToast('已保存下次开机设置，当前网络保持不变');
 }
 
-async function loadSimOverview(refreshActive = false) {
+async function loadSimOverview(refreshActive = false, opts = {}) {
   const revision = sim2Standby.revision;
   const res = await apiCall('sim.overview', { refresh: !!refreshActive });
-  if (!res || !res.ok) return;
+  if (!res || !res.ok) return null;
   simOverviewCache = res;
   sim2Standby.update(res.sim2_standby, revision);
 
@@ -204,7 +204,7 @@ async function loadSimOverview(refreshActive = false) {
       : 'px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-amber-500/20 text-slate-300 hover:text-amber-300 border border-slate-700 text-xs font-medium transition';
   }
 
-  if (!apnSlotInitialized && document.getElementById('apn-target-slot')) {
+  if (!opts?.skipApnAutoLoad && !apnSlotInitialized && document.getElementById('apn-target-slot')) {
     apnSlotInitialized = true;
     document.getElementById('apn-target-slot').value = String(res.active_slot || 1);
     loadSlotApnForm(res.active_slot || 1);
@@ -215,6 +215,7 @@ async function loadSimOverview(refreshActive = false) {
   if ((res.switch && res.switch.running) || (res.flash && res.flash.running)) {
     startSimSwitchPolling();
   }
+  return res;
 }
 
 function renderSimSwitchBanner(sw, fl) {
@@ -395,7 +396,7 @@ async function enableDualSimHot() {
     showToast(res.msg || '双卡在线热切通道已激活！');
     loadSimOverview(true);
   } else {
-    showToast('激活失败: ' + ((res && res.msg) || ''), false);
+    showToast('激活失败: ' + ((res && (res.error || res.msg)) || '未知错误'), false);
   }
 }
 
@@ -615,18 +616,65 @@ async function submitSimProfile() {
 // =========================================================================
 // 移动网络 Tab 完整实现 (双卡中心 + 5步体检 + IP读取 + 频段锁定 + 分卡槽APN)
 // =========================================================================
-async function loadSlotApnForm(slotVal) {
-  const sl = parseInt(slotVal, 10) || 1;
-  renderApnProtection(sl);
-  const res = await apiCall('data.get', { slot: sl });
-  const selected = document.getElementById('apn-target-slot')?.value;
-  if (selected && Number(selected) !== sl) return;
+let apnFormSeq = 0;
+let apnPassEditSeq = 0;
+let networkTabSeq = 0;
+let apnLoadedSlot = 0;
+
+const _apnPassListeners = typeof WeakSet === 'function' ? new WeakSet() : null;
+function _bindApnPassDirtyListener() {
+  const passEl = document.getElementById('apn-pass');
+  if (!passEl || typeof passEl.addEventListener !== 'function') return;
+  if (_apnPassListeners) {
+    if (_apnPassListeners.has(passEl)) return;
+    _apnPassListeners.add(passEl);
+  } else if (passEl._apnDirtyBound) {
+    return;
+  } else {
+    passEl._apnDirtyBound = true;
+  }
+  const markDirty = () => {
+    apnPassEditSeq++;
+    if (passEl.dataset) {
+      passEl.dataset.dirty = '1';
+      passEl.dataset.slot = String(parseInt(document.getElementById('apn-target-slot')?.value || '1', 10) || 1);
+    }
+  };
+  passEl.addEventListener('input', markDirty);
+  passEl.addEventListener('change', markDirty);
+}
+_bindApnPassDirtyListener();
+if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+  document.addEventListener('input', ev => {
+    const target = ev?.target;
+    if (target?.id === 'apn-pass' && target.dataset) {
+      apnPassEditSeq++;
+      target.dataset.dirty = '1';
+      target.dataset.slot = String(parseInt(document.getElementById('apn-target-slot')?.value || '1', 10) || 1);
+    }
+  });
+}
+
+function _applyApnFormData(res, slot, opts = {}) {
   if (!res || !res.ok) return;
+  const sl = Number(slot) || Number(res.slot) || 1;
+  apnLoadedSlot = sl;
   if (document.getElementById('apn-name')) document.getElementById('apn-name').value = res.apn || '';
   if (document.getElementById('apn-pdp') && res.pdp) document.getElementById('apn-pdp').value = res.pdp;
   if (document.getElementById('apn-auth') && res.auth) document.getElementById('apn-auth').value = res.auth;
   if (document.getElementById('apn-user')) document.getElementById('apn-user').value = res.user || '';
-  if (document.getElementById('apn-pass')) document.getElementById('apn-pass').value = '';
+  const passEl = document.getElementById('apn-pass');
+  if (passEl) {
+    const passSlot = Number(passEl.dataset?.slot || 0);
+    const preserve = Boolean(passEl.dataset?.dirty === '1' && (passSlot === sl || (opts?.preserveDirtyPass && !passSlot)));
+    if (!preserve) {
+      passEl.value = '';
+      if (passEl.dataset) {
+        delete passEl.dataset.dirty;
+        passEl.dataset.slot = String(sl);
+      }
+    }
+  }
   const passHint = document.getElementById('apn-pass-hint');
   if (passHint) passHint.innerText = res.password_set ? '(已设置密码)' : '';
   const roamCb = document.getElementById('apn-roaming');
@@ -637,11 +685,55 @@ async function loadSlotApnForm(slotVal) {
   }
 }
 
+async function loadSlotApnForm(slotVal, opts) {
+  _bindApnPassDirtyListener();
+  const sl = parseInt(slotVal, 10) || 1;
+  const optObj = (opts && typeof opts === 'object' && !opts.nodeType) ? opts : {};
+  const preserveDirtyPass = Boolean(optObj.preserveDirtyPass);
+  const tabSeq = optObj.tabSeq;
+  apnSlotInitialized = true;
+  const seq = ++apnFormSeq;
+  if (!preserveDirtyPass) {
+    apnLoadedSlot = 0;
+    const passEl = document.getElementById('apn-pass');
+    if (passEl) {
+      passEl.value = '';
+      if (passEl.dataset) {
+        delete passEl.dataset.dirty;
+        passEl.dataset.slot = String(sl);
+      }
+    }
+  }
+  renderApnProtection(sl);
+  const res = await apiCall('data.get', { slot: sl });
+  if (seq !== apnFormSeq) return;
+  if (tabSeq !== undefined && tabSeq !== networkTabSeq) return;
+  const selected = document.getElementById('apn-target-slot')?.value;
+  if (selected && Number(selected) !== sl) return;
+  _applyApnFormData(res, sl, { preserveDirtyPass });
+}
+
 async function loadNetworkTab() {
-  loadSimOverview(false);
+  _bindApnPassDirtyListener();
+  const seq = ++networkTabSeq;
+  let formSeqBefore = apnFormSeq;
   loadCellularHealth(false);
 
-  const res = await apiCall('data.get');
+  const [ovRes, res] = await Promise.all([
+    loadSimOverview(false, { skipApnAutoLoad: true }),
+    apiCall('data.get')
+  ]);
+  if (seq !== networkTabSeq) return;
+
+  const activeSlot = Number(ovRes?.active_slot || simOverviewCache?.active_slot || res?.slot || 1);
+  const targetSlotEl = document.getElementById('apn-target-slot');
+  if (!apnSlotInitialized && targetSlotEl) {
+    apnSlotInitialized = true;
+    targetSlotEl.value = String(activeSlot);
+    renderApnProtection(activeSlot);
+  }
+  const selSlot = targetSlotEl ? (parseInt(targetSlotEl.value, 10) || activeSlot) : activeSlot;
+
   if (res && res.ok) {
     const localIpv4 = res.ipv4 || (res.address ? res.address.split('/')[0] : '');
     const pubIpv4 = res.public_ipv4 || '';
@@ -663,8 +755,11 @@ async function loadNetworkTab() {
     }
     const netRoamEl = document.getElementById('net-roaming');
     if (netRoamEl && res.roaming) {
-      netRoamEl.innerText = res.roaming.allowed ? '已允许' : '已关闭';
-      netRoamEl.className = res.roaming.allowed ? 'font-bold text-emerald-400 mt-0.5' : 'font-bold text-amber-400 mt-0.5';
+      const activeRoam = (Array.isArray(res.roaming.slots) && res.roaming.slots.length >= activeSlot)
+        ? !!res.roaming.slots[activeSlot - 1]
+        : !!res.roaming.allowed;
+      netRoamEl.innerText = activeRoam ? '已允许' : '已关闭';
+      netRoamEl.className = activeRoam ? 'font-bold text-emerald-400 mt-0.5' : 'font-bold text-amber-400 mt-0.5';
     }
 
     const btnData = document.getElementById('btn-toggle-data');
@@ -675,19 +770,25 @@ async function loadNetworkTab() {
         : 'px-3 py-1 rounded-lg bg-slate-800 text-slate-400 font-semibold text-xs border border-slate-700 transition';
     }
 
-    const targetSlotEl = document.getElementById('apn-target-slot');
-    const selSlot = targetSlotEl ? parseInt(targetSlotEl.value, 10) : (res.slot || 1);
-    if (selSlot === (res.slot || 1) && document.getElementById('apn-name')) {
-      document.getElementById('apn-name').value = res.apn || '';
-      if (res.pdp) document.getElementById('apn-pdp').value = res.pdp;
-      if (res.auth) document.getElementById('apn-auth').value = res.auth;
-      if (document.getElementById('apn-user')) document.getElementById('apn-user').value = res.user || '';
-      if (document.getElementById('apn-roaming') && res.roaming) document.getElementById('apn-roaming').checked = !!res.roaming.allowed;
+    if (apnFormSeq === formSeqBefore && document.getElementById('apn-name')) {
+      const resSlot = Number(res.slot) || activeSlot;
+      if (selSlot === resSlot) {
+        if (seq !== networkTabSeq) return;
+        formSeqBefore = ++apnFormSeq;
+        _applyApnFormData(res, selSlot, { preserveDirtyPass: true });
+      } else {
+        await loadSlotApnForm(selSlot, { preserveDirtyPass: true, tabSeq: seq });
+        if (seq !== networkTabSeq) return;
+      }
     }
+  } else if (apnFormSeq === formSeqBefore && targetSlotEl) {
+    await loadSlotApnForm(selSlot, { preserveDirtyPass: true, tabSeq: seq });
+    if (seq !== networkTabSeq) return;
   }
 
   // 读取频段锁定 (lock.get)
   const lockRes = await apiCall('lock.get');
+  if (seq !== networkTabSeq) return;
   if (lockRes && lockRes.data) {
     const nrLocked = String(lockRes.data.nr ? (lockRes.data.nr.locked || '') : '');
     const lteLocked = String(lockRes.data.lte ? (lockRes.data.lte.locked || '') : '');
@@ -716,6 +817,7 @@ async function loadNetworkTab() {
 
   // 获取签约状态与实时射频
   const qres = await fetchJson('/api/cellular_qos', {}, { timeout: 15000 });
+  if (seq !== networkTabSeq) return;
   if (qres && qres.ok && qres.data) {
     const qos = qres.data;
     const elNetOpName = document.getElementById('net-operator-name');
@@ -833,11 +935,20 @@ async function applyNetMode(mode) {
 async function saveApnConfig() {
   const slot = parseInt((document.getElementById('apn-target-slot') && document.getElementById('apn-target-slot').value) || '1', 10) || 1;
   if (blockStandbyAction(slot)) return;
+  if (apnLoadedSlot !== slot) {
+    showToast('卡槽参数尚未加载完成，请稍候或重新选择卡槽后再保存', false);
+    return;
+  }
+  const saveSeq = apnFormSeq;
+  const savePassSeq = apnPassEditSeq;
   const apn = document.getElementById('apn-name').value.trim();
   const pdp = document.getElementById('apn-pdp').value;
   const auth = document.getElementById('apn-auth').value;
   const user = (document.getElementById('apn-user') && document.getElementById('apn-user').value.trim()) || '';
-  const pass = (document.getElementById('apn-pass') && document.getElementById('apn-pass').value) || '';
+  const passEl = document.getElementById('apn-pass');
+  const passSlot = Number(passEl?.dataset?.slot || 0);
+  const pass = (passEl && (!passSlot || passSlot === slot)) ? (passEl.value || '') : '';
+  const submittedPass = pass;
   const roaming = document.getElementById('apn-roaming') ? document.getElementById('apn-roaming').checked : true;
 
   const req = { slot, apn, pdp, auth, user, roaming };
@@ -846,10 +957,23 @@ async function saveApnConfig() {
   const isAct = !simOverviewCache || simOverviewCache.active_slot === slot;
   showToast(isAct ? `正在保存 SIM ${slot} APN 并重拨生效...` : `正在预存 SIM ${slot} 专属 APN 与漫游设定 (不中断当前主卡网络)...`);
   const res = await apiCall('data.set', req);
+  const currentSlot = parseInt((document.getElementById('apn-target-slot') && document.getElementById('apn-target-slot').value) || '1', 10) || 1;
+  const formStillCurrent = (saveSeq === apnFormSeq && currentSlot === slot);
   if (res && res.ok) {
-    if (document.getElementById('apn-pass')) document.getElementById('apn-pass').value = '';
+    if (formStillCurrent) {
+      apnLoadedSlot = slot;
+      if (passEl && savePassSeq === apnPassEditSeq && (passEl.value || '') === submittedPass) {
+        passEl.value = '';
+        if (passEl.dataset) {
+          delete passEl.dataset.dirty;
+          passEl.dataset.slot = String(slot);
+        }
+      }
+    }
     showToast(isAct ? `SIM ${slot} APN 已应用并正在重连` : `SIM ${slot} 专属 APN 与漫游配置已保存，切换至该卡时将自动生效`);
-    setTimeout(() => { loadNetworkTab(); }, isAct ? 3000 : 600);
+    if (formStillCurrent) {
+      setTimeout(() => { loadNetworkTab(); }, isAct ? 3000 : 600);
+    }
   } else {
     showToast('保存失败: ' + (res.error || ''), false);
   }

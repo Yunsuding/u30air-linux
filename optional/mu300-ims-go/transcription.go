@@ -71,11 +71,25 @@ func transcribe(ctx context.Context, cfg VoiceConfig, audio []byte) (recognition
 	for _, part := range response.Candidates[0].Content.Parts {
 		text.WriteString(part.Text)
 	}
-	if json.Unmarshal([]byte(text.String()), &result) != nil || (result.Transcript == "" && result.Translation == "" && result.OTP == "") {
+	var decoded struct {
+		Transcript  string  `json:"transcript"`
+		Translation string  `json:"translation"`
+		OTP         *string `json:"otp_code"`
+	}
+	if json.Unmarshal([]byte(text.String()), &decoded) != nil || (decoded.Transcript == "" && decoded.Translation == "" && (decoded.OTP == nil || *decoded.OTP == "")) {
 		return recognition{}, errors.New("invalid ASR response")
 	}
-	result.OTP = strings.NewReplacer(" ", "", "-", "").Replace(result.OTP)
-	if !regexp.MustCompile("^[A-Za-z0-9]{4,12}$").MatchString(result.OTP) || !strings.ContainsAny(result.OTP, "0123456789") {
+	result.Transcript, result.Translation = decoded.Transcript, decoded.Translation
+	if decoded.OTP != nil {
+		cleaned := strings.NewReplacer(" ", "", "-", "").Replace(strings.TrimSpace(*decoded.OTP))
+		if cleaned != "" {
+			if regexp.MustCompile("^[A-Za-z0-9]{4,12}$").MatchString(cleaned) && strings.ContainsAny(cleaned, "0123456789") {
+				result.OTP = cleaned
+			} else {
+				result.OTP = extractOTPCode(cleaned + "\n" + result.Transcript + "\n" + result.Translation)
+			}
+		}
+	} else {
 		result.OTP = extractOTPCode(result.Transcript + "\n" + result.Translation)
 	}
 	return result, nil

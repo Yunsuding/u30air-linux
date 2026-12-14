@@ -3,9 +3,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -52,6 +54,45 @@ func (r *atFifoReader) profileSlotReady() bool {
 
 // A multi-line client must never evict another AT owner, even if a stale
 // timestamp might suggest it can. Release only our own directory inode.
+func tryReclaimProfileLockDir(dir string) bool {
+	reclaimPath := filepath.Clean(dir) + ".reclaim"
+	rf, err := os.OpenFile(reclaimPath, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
+	if err != nil {
+		return false
+	}
+	defer rf.Close()
+	if fi, err := rf.Stat(); err != nil || !fi.Mode().IsRegular() {
+		return false
+	}
+	if syscall.Flock(int(rf.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+		return false
+	}
+	defer syscall.Flock(int(rf.Fd()), syscall.LOCK_UN)
+
+	fiBefore, lerr := os.Lstat(dir)
+	if lerr != nil || !fiBefore.IsDir() {
+		return false
+	}
+	rawPID, rerr := os.ReadFile(filepath.Join(dir, "pid"))
+	if rerr != nil {
+		return false
+	}
+	pid, perr := strconv.Atoi(strings.TrimSpace(string(rawPID)))
+	if perr != nil || pid <= 0 || pid == os.Getpid() {
+		return false
+	}
+	if !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+		return false
+	}
+	fiAfter, aerr := os.Lstat(dir)
+	if aerr != nil || !os.SameFile(fiBefore, fiAfter) {
+		return false
+	}
+	forceRemoveLockDir(dir)
+	_, statErr := os.Lstat(dir)
+	return os.IsNotExist(statErr)
+}
+
 func (r *atFifoReader) profileLease(ctx context.Context) (func(), error) {
 	dir := r.atLockDir
 	deadline := time.Now().Add(5 * time.Second)
@@ -63,8 +104,15 @@ func (r *atFifoReader) profileLease(ctx context.Context) (func(), error) {
 		if err == nil {
 			break
 		}
-		if !os.IsExist(err) || time.Now().After(deadline) {
+		if !os.IsExist(err) {
 			return nil, errors.New("副卡 AT 通道已被占用")
+		}
+		reclaimed := tryReclaimProfileLockDir(dir)
+		if time.Now().After(deadline) {
+			return nil, errors.New("副卡 AT 通道已被占用")
+		}
+		if reclaimed {
+			continue
 		}
 		time.Sleep(60 * time.Millisecond)
 	}
@@ -99,15 +147,71 @@ func (r *atFifoReader) activeProfile(ctx context.Context) (string, error) {
 	return id, nil
 }
 
+func (r *atFifoReader) isdrCandidates(ctx context.Context) [][]byte {
+	var out [][]byte
+	seen := make(map[string]bool)
+	add := func(b []byte) {
+		if len(b) == 0 {
+			return
+		}
+		key := strings.ToUpper(hex.EncodeToString(b))
+		if !seen[key] {
+			seen[key] = true
+			out = append(out, b)
+		}
+	}
+	if len(r.isdrAID) > 0 {
+		add(r.isdrAID)
+	}
+	for rec := 1; rec <= 8; rec++ {
+		data, sw1, _, err := readEFDirRecord(func(size int) ([]byte, int, int, error) {
+			return r.crsmLocked(ctx, 178, 12032, rec, 4, size, "")
+		})
+		if err != nil || sw1 != 0x90 || len(data) == 0 {
+			break
+		}
+		for _, app := range parseEFDirRecord(data) {
+			if strings.HasPrefix(strings.ToUpper(hex.EncodeToString(app.AID)), isdRAIDPrefix) {
+				add(app.AID)
+			}
+		}
+	}
+	for _, s := range isdRFallbackAIDs {
+		if b, err := hex.DecodeString(s); err == nil {
+			add(b)
+		}
+	}
+	return out
+}
+
 func (r *atFifoReader) withISDR(ctx context.Context, fn func(string, int) error) error {
 	if err := r.ensureSimReadyLocked(ctx); err != nil {
 		return errProfileGuard
 	}
-	aid, _ := hex.DecodeString(isdRAID)
-	ch, err := r.openChannelLocked(ctx, aid)
+	defaultAID, _ := hex.DecodeString(isdRAID)
+	firstAID := defaultAID
+	if len(r.isdrAID) > 0 {
+		firstAID = r.isdrAID
+	}
+	ch, err := r.openChannelLocked(ctx, firstAID)
+	var openedAID []byte
+	if err == nil {
+		openedAID = firstAID
+	} else {
+		for _, cand := range r.isdrCandidates(ctx) {
+			if bytes.Equal(cand, firstAID) {
+				continue
+			}
+			if c, cerr := r.openChannelLocked(ctx, cand); cerr == nil {
+				ch, openedAID, err = c, cand, nil
+				break
+			}
+		}
+	}
 	if err != nil {
 		return errProfileGuard
 	}
+	r.isdrAID = bytes.Clone(openedAID)
 	defer r.closeChannelLocked(ctx, ch)
 	data, err := profileStore(ctx, ch, []byte(profileGetEID), r.sendATLocked)
 	if err != nil {
@@ -141,15 +245,46 @@ func (r *atFifoReader) enableProfile(ctx context.Context, expectedEID, id string
 		if eid != expectedEID {
 			return errProfileGuard
 		}
-		data, err := profileEnableRequest(id)
+		data, err := profileEnableRequestWithRefresh(id, true)
 		if err != nil {
 			return err
 		}
 		reply, err := profileStore(ctx, ch, data, r.sendATLocked)
-		if err != nil || string(reply) != "\xBF\x31\x03\x80\x01\x00" {
+		if err != nil {
 			return errProfileUncertain
 		}
-		return nil
+		code, perr := parseProfileEnableReply(reply)
+		if perr != nil {
+			return errProfileUncertain
+		}
+		if code == 0 {
+			return nil
+		}
+		if code >= 1 && code <= 4 {
+			return fmt.Errorf("%w (%d)", errProfileRefused, code)
+		}
+		if code != 5 && code != 6 {
+			return errProfileUncertain
+		}
+		dataNoRefresh, err := profileEnableRequestWithRefresh(id, false)
+		if err != nil {
+			return err
+		}
+		reply2, err := profileStore(ctx, ch, dataNoRefresh, r.sendATLocked)
+		if err != nil {
+			return errProfileUncertain
+		}
+		code2, perr2 := parseProfileEnableReply(reply2)
+		if perr2 != nil {
+			return errProfileUncertain
+		}
+		if code2 == 0 {
+			return nil
+		}
+		if code2 < 1 || code2 > 6 {
+			return errProfileUncertain
+		}
+		return fmt.Errorf("%w (%d)", errProfileRefused, code2)
 	})
 }
 
@@ -160,7 +295,7 @@ func writeProfileFIFO(ctx context.Context, path, line string) error {
 	// before writing any bytes. A failed write is always final.
 	var fd int
 	var err error
-	deadline := time.Now().Add(250 * time.Millisecond)
+	deadline := time.Now().Add(2 * time.Second)
 	for {
 		if err := ctx.Err(); err != nil {
 			return err

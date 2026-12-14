@@ -206,9 +206,28 @@ live_device() {
         case $DEV in sipa_eth[0-9]|sipa_eth[0-9][0-9]) return 0 ;; *) DEV= ;; esac
     fi
     for n in 0 8 1 9 2 10 3 11 4 12 5 13 6 14 7 15; do
-        st=; { read -r st < "$R/sys/class/net/sipa_eth$n/operstate"; } 2>/dev/null
-        [ "$st" = up ] && { DEV=sipa_eth$n; return 0; }
+        cand=sipa_eth$n
+        st=; { read -r st < "$R/sys/class/net/$cand/operstate"; } 2>/dev/null
+        [ "$st" = up ] && { DEV=$cand; return 0; }
     done
+    s=$(mu300-sim active 2>/dev/null)
+    case $s in
+        0|1)
+            cand=sipa_eth$((s * 8))
+            st=; { read -r st < "$R/sys/class/net/$cand/operstate"; } 2>/dev/null
+            if [ "$st" = unknown ] && ip addr show dev "$cand" scope global 2>/dev/null | grep -q "inet"; then
+                DEV=$cand; return 0
+            fi
+            ;;
+    esac
+    for n in 0 8 1 9 2 10 3 11 4 12 5 13 6 14 7 15; do
+        cand=sipa_eth$n
+        st=; { read -r st < "$R/sys/class/net/$cand/operstate"; } 2>/dev/null
+        if [ "$st" = unknown ] && ip addr show dev "$cand" scope global 2>/dev/null | grep -q "inet"; then
+            DEV=$cand; return 0
+        fi
+    done
+    case $s in 0|1) DEV=sipa_eth$((s * 8)); return 0 ;; esac
     for f in "$LIVE" "$DISK"; do
         [ -s "$f" ] || continue
         while read -r k _ _ dv _; do
@@ -216,8 +235,7 @@ live_device() {
             case $dv in sipa_eth[0-9]|sipa_eth[0-9][0-9]) DEV=$dv; return 0 ;; esac
         done < "$f"
     done
-    s=$(mu300-sim active 2>/dev/null)
-    case $s in 0|1) DEV=sipa_eth$((s * 8)) ;; *) DEV=sipa_eth0 ;; esac
+    DEV=sipa_eth0
     case $BOOT in *[!0-9a-f-]*) BOOT= ;; esac
 }
 # the clock is right: NTP said so (OpenWrt's hotplug, systemd-timesyncd), CLOCK=trust, or six hours went by without

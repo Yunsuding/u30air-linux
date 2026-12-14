@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -52,10 +54,18 @@ func TestRollbackReleaseAndPairing(t *testing.T) {
 	if _, err = rollbackRelease(root, name); err != nil {
 		t.Fatalf("legacy rollback rejected: %v", err)
 	}
-	// Verify prevStandby check rejects mixed versions across audited standby sets.
-	for k, h := range prevStandby {
-		if digest(got[k]) != h && len(h) != 64 {
-			t.Fatalf("invalid prevStandby digest for %s", k)
+	// Verify audited standby sets reject mixed versions and keep valid 64-hex digests.
+	for name, set := range map[string]map[string]string{"prevStandby": prevStandby, "deferredStandby": deferredStandby} {
+		if len(set) != len(priorStandby) {
+			t.Fatalf("%s key count mismatch", name)
+		}
+		for k, h := range set {
+			if _, ok := priorStandby[k]; !ok {
+				t.Fatalf("%s unexpected key %s", name, k)
+			}
+			if digest(got[k]) != h && len(h) != 64 {
+				t.Fatalf("invalid %s digest for %s", name, k)
+			}
 		}
 	}
 	if auditedStandbySet(release{}) {
@@ -171,5 +181,104 @@ func TestRuntimeSetDigestBindsPathsAndContents(t *testing.T) {
 		if runtimeSetDigest(invalid) == want {
 			t.Fatal("snapshot member change not detected")
 		}
+	}
+}
+
+func TestDeferredStandbyAndPriorPanelUnitRollback(t *testing.T) {
+	const root = "../.."
+	const legacy128MUnit = "[Unit]\nDescription=U30Air Linux Modern Lightweight WebUI Daemon\nAfter=network.target network-online.target\nWants=network-online.target\n\n[Service]\nType=simple\nUser=root\nWorkingDirectory=/opt/u30air-webui\nExecStart=/opt/mu300/bin/u30air-panel\nEnvironment=GOMEMLIMIT=48MiB\nRestart=always\nRestartSec=5\nMemoryHigh=64M\nMemoryMax=128M\nStandardOutput=journal\nStandardError=journal\n\n[Install]\nWantedBy=multi-user.target\n"
+	if digest([]byte(legacy128MUnit)) != priorPanelUnit {
+		t.Fatalf("legacy128MUnit fixture digest mismatch: %s", digest([]byte(legacy128MUnit)))
+	}
+	// Build a temporary release tree simulating bumped MemoryMax and updated standby scripts.
+	tempRoot := t.TempDir()
+	copyTree := func(src, dst string) []byte {
+		raw, e := os.ReadFile(src)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if e := os.MkdirAll(filepath.Dir(dst), 0755); e != nil {
+			t.Fatal(e)
+		}
+		if e := os.WriteFile(dst, raw, 0644); e != nil {
+			t.Fatal(e)
+		}
+		return raw
+	}
+	sums := map[string]string{}
+	for dest, rel := range map[string]string{
+		panelBin: "standalone/go-runtime/u30air-panel",
+		vpnTimer: "standalone/go-runtime/u30air-merge.conf",
+		imsBin:   "standalone/device-runtime/opt-mu300/bin/mu300-ims-go",
+		imsUnit:  "standalone/device-runtime/systemd/mu300-vowifi.service",
+	} {
+		raw := copyTree(filepath.Join(root, rel), filepath.Join(tempRoot, rel))
+		sums[dest] = digest(raw)
+	}
+	newUnit := []byte(strings.Replace(legacy128MUnit, "MemoryMax=128M", "MemoryMax=256M", 1))
+	if err := os.WriteFile(filepath.Join(tempRoot, "standalone/go-runtime/u30air-webui.service"), newUnit, 0644); err != nil {
+		t.Fatal(err)
+	}
+	sums[panelUnit] = digest(newUnit)
+	for k := range priorStandby {
+		rel := filepath.Join("standalone/device-runtime/opt-mu300/bin", filepath.Base(k))
+		raw := copyTree(filepath.Join(root, rel), filepath.Join(tempRoot, rel))
+		sums[k] = digest(raw)
+	}
+	sumsPath := filepath.Join(tempRoot, "standalone/go-runtime/checksums.json")
+	updatedSums, err := json.Marshal(sums)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sumsPath, updatedSums, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := loadRelease(tempRoot, false, false, false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	archiveFiles := release{}
+	for k, v := range got {
+		archiveFiles[k] = v
+	}
+	archiveFiles[panelUnit] = []byte(legacy128MUnit)
+	name := filepath.Join(t.TempDir(), "previous.tar.gz")
+	pack := func(f release) {
+		entries := [][2]string{{"paths", updatePaths(f)}, {"missing", ""}}
+		for p, b := range f {
+			entries = append(entries, [2]string{p[1:], string(b)})
+		}
+		raw := provisionTar(t, entries...)
+		provisionFixtureFile(t, name, raw)
+		provisionFixtureFile(t, name+".sha256", []byte(digest(raw)+"\n"))
+	}
+	pack(archiveFiles)
+	restored, err := rollbackRelease(tempRoot, name)
+	if err != nil {
+		t.Fatalf("expected rollback with priorPanelUnit to pass, got: %v", err)
+	}
+	if digest(restored[panelUnit]) != priorPanelUnit {
+		t.Fatalf("unexpected restored panelUnit digest: %s", digest(restored[panelUnit]))
+	}
+	// Mixing a standby script with an unapproved modification must still fail.
+	bad := release{}
+	for k, v := range archiveFiles {
+		bad[k] = v
+	}
+	bad["/opt/mu300/bin/mu300-ussd"] = append(bytes.Clone(got["/opt/mu300/bin/mu300-ussd"]), []byte("# mixed\n")...)
+	pack(bad)
+	if _, err := rollbackRelease(tempRoot, name); err == nil {
+		t.Fatal("mixed deferred standby archive should be rejected")
+	}
+	// Unapproved panelUnit (neither newUnit nor priorPanelUnit) must still fail.
+	badUnit := release{}
+	for k, v := range archiveFiles {
+		badUnit[k] = v
+	}
+	badUnit[panelUnit] = []byte(strings.Replace(legacy128MUnit, "MemoryMax=128M", "MemoryMax=999M", 1))
+	pack(badUnit)
+	if _, err := rollbackRelease(tempRoot, name); err == nil {
+		t.Fatal("unapproved panelUnit should be rejected")
 	}
 }

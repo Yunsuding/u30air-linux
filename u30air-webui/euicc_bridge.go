@@ -293,13 +293,30 @@ func (s *euNative) run(seconds int, args ...string) map[string]any {
 	if out.network == nil {
 		out.Write([]byte{'\n'})
 	}
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return pending(fmt.Sprintf("eSIM 操作超时 (%ds)", seconds))
-	}
 	b.issueMu.Lock()
 	issue := b.issue
 	b.issueMu.Unlock()
 	code, valid := out.result["code"].(float64)
+	if out.network != nil && out.network.download && !out.oversized && len(out.tail) == 0 && !out.network.packageStage &&
+		(out.network.count == 0 || (out.network.canceled && !out.network.failed)) && (err != nil || !valid || code != 0) {
+		reason, _ := out.result["message"].(string)
+		if !valid || reason == "" {
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				reason = fmt.Sprintf("连接 SM-DP+ 服务器或代理连接未就绪 (%ds)", seconds)
+			} else {
+				reason = "未能连接 SM-DP+ 服务器或下载已取消"
+			}
+		} else if v, ok := out.result["data"].(string); ok && v != "" {
+			reason += ": " + v
+		}
+		if issue != "" {
+			reason = issue + " (" + reason + ")"
+		}
+		return map[string]any{"ok": 0, "code": int(code), "error": reason}
+	}
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return pending(fmt.Sprintf("eSIM 操作超时 (%ds)", seconds))
+	}
 	if out.network != nil && (err != nil || !valid || code != 0 || len(out.tail) != 0 || !out.network.complete()) {
 		return pending("未能确认安全传输结果，请核对号码和回执，勿重复提交")
 	}

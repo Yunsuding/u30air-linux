@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -9,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 const logFile = "/opt/u30air-webui/log_policy.json"
@@ -65,15 +69,37 @@ func trimLog(path string, threshold int64) error {
 		return e
 	}
 	defer f.Close()
-	if actual, e := f.Stat(); e != nil || !os.SameFile(actual, info) {
+	actual, e := f.Stat()
+	if e != nil || !os.SameFile(actual, info) {
 		return fmt.Errorf("log changed")
 	}
-	b := make([]byte, threshold/2)
-	if _, e = f.ReadAt(b, info.Size()-int64(len(b))); e != nil {
+	size := actual.Size()
+	if size <= threshold {
+		return nil
+	}
+	keep := min(threshold/2, size)
+	if keep <= 0 {
+		return f.Truncate(0)
+	}
+	b := make([]byte, keep)
+	n, e := f.ReadAt(b, size-keep)
+	if e != nil && !errors.Is(e, io.EOF) {
 		return e
 	}
-	if _, e = f.WriteAt(b, 0); e != nil {
-		return e
+	b = b[:n]
+	if size > keep {
+		if idx := bytes.IndexByte(b, '\n'); idx >= 0 && idx+1 < len(b) {
+			b = b[idx+1:]
+		} else {
+			for len(b) > 0 && !utf8.RuneStart(b[0]) {
+				b = b[1:]
+			}
+		}
+	}
+	if len(b) > 0 {
+		if _, e = f.WriteAt(b, 0); e != nil {
+			return e
+		}
 	}
 	return f.Truncate(int64(len(b)))
 }
@@ -155,7 +181,8 @@ func updateLogs(q M) M {
 		return M{"ok": 0, "saved": false, "error": "无法保存策略"}
 	}
 	size := num(p["max_journal_mb"], 8)
-	body := fmt.Sprintf("[Journal]\nSyncIntervalSec=5min\nReadKMsg=no\nRuntimeMaxUse=%dM\nSystemMaxUse=%dM\nSystemMaxFileSize=%dM\nMaxRetentionSec=%dday\n", size, size, max(1, size/4), p["retention_days"])
+	fileMax := max(1, size/4)
+	body := fmt.Sprintf("[Journal]\nSyncIntervalSec=5min\nReadKMsg=no\nRuntimeMaxUse=%dM\nRuntimeMaxFileSize=%dM\nSystemMaxUse=%dM\nSystemMaxFileSize=%dM\nMaxRetentionSec=%dday\n", size, fileMax, size, fileMax, p["retention_days"])
 	path := "/etc/systemd/journald.conf.d/10-mu300.conf"
 	var err error
 	if strings.TrimSpace(body) != readText(path) {

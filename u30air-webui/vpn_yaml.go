@@ -187,9 +187,16 @@ func vpnParseYAML(text string) vpnDocument {
 func (p *vpnItem) parts() ([]string, bool) {
 	s := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(p.raw[0]), "-"))
 	if strings.HasPrefix(s, "{") {
-		s = vpnFields(strings.Join(append([]string{s}, p.raw[1:]...), " "), 0)[0]
-		if strings.HasSuffix(s, "}") {
-			return vpnFields(s[1:len(s)-1], ','), true
+		lines := make([]string, 0, len(p.raw))
+		for i, line := range append([]string{s}, p.raw[1:]...) {
+			cleaned := vpnFields(line, 0)[0]
+			if cleaned != "" || i == 0 {
+				lines = append(lines, cleaned)
+			}
+		}
+		joined := strings.TrimSpace(strings.Join(lines, " "))
+		if strings.HasSuffix(joined, "}") {
+			return vpnFields(joined[1:len(joined)-1], ','), true
 		}
 	}
 	return append([]string{s}, p.raw[1:]...), false

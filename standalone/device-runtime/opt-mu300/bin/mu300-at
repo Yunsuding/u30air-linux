@@ -19,7 +19,9 @@ if [ -n "$(read -t 1 _probe </dev/null 2>&1)" ]; then
     echo "mu300-at: need bash or busybox ash (this shell has no 'read -t')" >&2; exit 1
 fi
 SLOT=${MU300_SIM_SLOT:-0}
-[ ! -x /opt/mu300/bin/mu300-sim ] || SLOT=$(/opt/mu300/bin/mu300-sim active) || exit 1
+if [ -z "${MU300_SIM_SLOT:-}" ] && [ -x /opt/mu300/bin/mu300-sim ]; then
+    SLOT=$(/opt/mu300/bin/mu300-sim active) || exit 1
+fi
 SIM_NATIVE=0
 [ ! -e /run/mu300-radio-freeze ] || SIM_NATIVE=1
 case "$SLOT:$SIM_NATIVE" in

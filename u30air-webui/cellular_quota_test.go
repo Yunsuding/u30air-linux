@@ -2,7 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -156,4 +158,111 @@ func TestSIMQuotaRejectsWrongTrafficInterface(t *testing.T) {
 			t.Fatal("wrong slot trust", slot)
 		}
 	}
+}
+
+func TestSIMQuotaSwitchToFreshUnactivatedBackupCard(t *testing.T) {
+	setup := func(t *testing.T, withCard bool, withConf bool, corruptLedger bool) (int, []string, *simQuota) {
+		t.Helper()
+		simSandbox(t)
+		root := simTrafficStore()
+		simTestWrite(t, filepath.Join(root, "active-iccid"), euTestA)
+		simTestWrite(t, filepath.Join(root, "conf"), "DEVICE=sipa_eth0\n")
+		simTestWrite(t, filepath.Join(root, "ledger"), "mu300-traffic 1\n")
+		simTestWrite(t, filepath.Join(simTrafficLive, "ledger"), "mu300-traffic 1\n")
+		simTestWrite(t, cellBrokerDir(1)+"/cmd", "")
+		simTestWrite(t, cellBrokerDir(2)+"/cmd", "")
+		commFixture(t, simSlotFile, M{"0": M{"iccid": euTestA}})
+		cards := M{euTestA: M{"over_limit_action": "switch_sim"}}
+		if withCard {
+			cards[euTestB] = M{"nickname": "Spare", "cap_gb": 10}
+		}
+		commFixture(t, simCardsFile, M{"cards": cards})
+		byDir := filepath.Join(root, "by-iccid", euTestB)
+		if withConf {
+			simTestWrite(t, filepath.Join(byDir, "conf"), "RESET_DAY=1\nCOUNT=total\nCAP=10737418240\n")
+		}
+		if corruptLedger {
+			simTestWrite(t, filepath.Join(byDir, "ledger"), "broken-header\n")
+		}
+		active := 1
+		var switched []string
+		handle := func(env []string, bin string, args ...string) (string, error) {
+			switch bin {
+			case simATBin:
+				isSlot2 := slices.Contains(env, "MU300_SIM_SLOT=1")
+				cmd := args[len(args)-1]
+				if cmd == "AT+CCID" {
+					if isSlot2 {
+						return "+CCID: " + euTestB, nil
+					}
+					return "+CCID: " + euTestA, nil
+				}
+				switch cmd {
+				case "AT+CFUN?":
+					return "+CFUN: 1", nil
+				case "AT+CPIN?":
+					return "+CPIN: READY", nil
+				case "AT+CIMI":
+					return "460001234567890", nil
+				default:
+					return "OK", nil
+				}
+			case "/usr/local/bin/mu300-api":
+				if args[0] == "traffic.get" {
+					dev := simInterface(active)
+					return fmt.Sprintf(`{"ok":1,"traffic":{"clock":1,"available":1,"device":%q,"daily":{"used":0},"cycle":{"used":20},"cap":{"bytes":10}}}`, dev), nil
+				}
+				return `{"ok":1,"calls":[]}`, nil
+			case simTool:
+				switch args[0] {
+				case "active":
+					return fmt.Sprintf("%d", active-1), nil
+				case "status":
+					return fmt.Sprintf(`{"ok":1,"active":%d,"wan_up":true,"capabilities":{"temporary_switch":true}}`, active), nil
+				case "switch":
+					switched = append(switched, args[1])
+					active = num(args[1], 0)
+					simTestWrite(t, "/run/mu300/sim-slot", fmt.Sprintf("%d\n", active-1))
+					return "", nil
+				}
+			case simTrafficBin:
+				if args[0] == "json" {
+					return fmt.Sprintf(`{"clock":1,"available":1,"device":%q,"daily":{"used":0},"cycle":{"used":0},"cap":{"bytes":0}}`, simInterface(active)), nil
+				}
+				return "", nil
+			case "systemctl", "/opt/mu300/bin/mu300-sim-boot-prep":
+				return "", nil
+			}
+			t.Fatalf("unexpected command %s %v (env=%v)", bin, args, env)
+			return "", nil
+		}
+		commandEnvMock = func(_ time.Duration, env []string, _ []byte, bin string, args ...string) (string, error) {
+			return handle(env, bin, args...)
+		}
+		commandMock = func(_ time.Duration, _ []byte, bin string, args ...string) (string, error) {
+			return handle(nil, bin, args...)
+		}
+		q := &simQuota{switched: map[string]bool{}, cooldown: map[string]time.Time{}}
+		q.check(time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC))
+		return active, switched, q
+	}
+
+	t.Run("conf only", func(t *testing.T) {
+		active, switched, q := setup(t, false, true, false)
+		if active != 2 || len(switched) != 1 || switched[0] != "2" || len(q.switched) != 1 {
+			t.Fatalf("expected failover to fresh backup card with conf, active=%d switched=%v q=%+v", active, switched, q)
+		}
+	})
+	t.Run("cards record only", func(t *testing.T) {
+		active, switched, q := setup(t, true, false, false)
+		if active != 2 || len(switched) != 1 || switched[0] != "2" || len(q.switched) != 1 {
+			t.Fatalf("expected failover to fresh backup card with card record, active=%d switched=%v q=%+v", active, switched, q)
+		}
+	})
+	t.Run("corrupt ledger blocks switch", func(t *testing.T) {
+		active, switched, q := setup(t, true, true, true)
+		if active != 1 || len(switched) != 0 || len(q.switched) != 0 {
+			t.Fatalf("corrupt backup ledger must block failover, active=%d switched=%v q=%+v", active, switched, q)
+		}
+	})
 }

@@ -151,4 +151,18 @@ func TestEULinuxFIFOAndFlock(t *testing.T) {
 	if a, b := <-names, <-names; a == b || euExists(a) || euExists(b) {
 		t.Error("responses reused or leaked")
 	}
+
+	// An empty answer.<id> file written on daemon timeout must surface as an AT timeout error.
+	go func() {
+		rd := bufio.NewReader(server)
+		line, err := rd.ReadString('\n')
+		fields := strings.Fields(line)
+		if err != nil || len(fields) != 3 {
+			return
+		}
+		_ = os.WriteFile(fields[1], []byte("  \r\n"), 0600)
+	}()
+	if reply, err := euSendFIFO(ctx, root, "AT+CPIN?", 1, busy); err == nil || reply != "" {
+		t.Fatalf("expected timeout error on empty answer file, got reply=%q err=%v", reply, err)
+	}
 }

@@ -22,8 +22,10 @@ Modes:
 from __future__ import annotations
 
 import argparse
+import base64
 import getpass
 import hashlib
+import hmac
 import io
 import json
 import os
@@ -190,11 +192,94 @@ trap - EXIT
 """
 
 
-def connect_target(host: str, port: int, user: str, password: str) -> paramiko.SSHClient:
+def _ssh_fingerprint(key) -> str:
+    digest = hashlib.sha256(key.asbytes()).digest()
+    return "SHA256:" + base64.b64encode(digest).decode("ascii").rstrip("=")
+
+
+def _resolve_known_hosts(known_hosts: str = "") -> Path:
+    raw = known_hosts or os.environ.get("SSH_KNOWN_HOSTS_FILE") or ".ssh_known_hosts"
+    path = Path(raw).expanduser()
+    return path if path.is_absolute() else ROOT / path
+
+
+def connect_target(
+    host: str,
+    port: int,
+    user: str,
+    password: str,
+    *,
+    known_hosts: str = "",
+    pin: str = "",
+    persist_pin: bool = True,
+):
     import paramiko
+
+    kh_path = _resolve_known_hosts(known_hosts)
+    sys_kh = Path.home() / ".ssh" / "known_hosts"
+    explicit_kh = bool(known_hosts or os.environ.get("SSH_KNOWN_HOSTS_FILE"))
     ssh = paramiko.SSHClient()
-    ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-    ssh.connect(host, port=port, username=user, password=password, timeout=12)
+
+    if pin:
+        class _PinPolicy(paramiko.MissingHostKeyPolicy):
+            def missing_host_key(self, client, hostname, key):
+                actual = _ssh_fingerprint(key)
+                if not hmac.compare_digest(actual, pin.strip()):
+                    raise paramiko.SSHException(
+                        f"SSH host key fingerprint mismatch for {hostname}: expected {pin.strip()}, got {actual}"
+                    )
+                if persist_pin:
+                    pinned = paramiko.HostKeys()
+                    if kh_path.is_file():
+                        pinned.load(str(kh_path))
+                    pinned.add(hostname, key.get_name(), key)
+                    kh_path.parent.mkdir(parents=True, exist_ok=True)
+                    pinned.save(str(kh_path))
+                    try:
+                        os.chmod(kh_path, 0o600)
+                    except OSError:
+                        pass
+                    print(f"[OK] 已核对并固定设备 SSH 指纹 {actual} -> {kh_path}")
+                else:
+                    print(f"[OK] 已核对设备 SSH 指纹 {actual} (--check 只读模式，未写入 {kh_path})")
+
+        ssh.set_missing_host_key_policy(_PinPolicy())
+    else:
+        candidates = (kh_path,) if explicit_kh else (kh_path, sys_kh)
+        for candidate in candidates:
+            if candidate.is_file():
+                ssh.load_host_keys(str(candidate))
+        ssh.set_missing_host_key_policy(paramiko.RejectPolicy())
+
+    try:
+        ssh.connect(host, port=port, username=user, password=password, timeout=12)
+    except paramiko.BadHostKeyException:
+        ssh.close()
+        kh_hint = f"{kh_path}" if explicit_kh else f"{kh_path} / {sys_kh}"
+        print(
+            f"[!] 拒绝连接：{host}:{port} 的 SSH 主机公钥与已知指纹不匹配（可能存在中间人攻击或设备已重刷）。\n"
+            f"    请核对目标主机密钥后检查 {kh_hint}。",
+            file=sys.stderr,
+        )
+        raise
+    except paramiko.SSHException as exc:
+        ssh.close()
+        msg = str(exc)
+        if "fingerprint mismatch" in msg:
+            print(
+                f"[!] 拒绝连接：{host}:{port} 的 SSH 主机指纹与 --pin 不匹配（{msg}）。",
+                file=sys.stderr,
+            )
+        elif "not found in known_hosts" in msg:
+            port_flag = f"-p {port} " if int(port) != 22 else ""
+            print(
+                f"[!] 未知的设备 SSH 主机指纹，已拒绝连接。\n"
+                f"    请先在可信本地终端核对设备指纹：\n"
+                f"      ssh-keyscan {port_flag}{host} | ssh-keygen -lf -\n"
+                f"    核对无误后使用 `--pin SHA256:<指纹>` 固定到 {kh_path}，或写入 known_hosts 后重试。",
+                file=sys.stderr,
+            )
+        raise
     return ssh
 
 
@@ -218,6 +303,8 @@ def main():
     parser.add_argument("--host", default="192.168.78.1", help="目标 U30 Air IP 地址（USB/Wi-Fi 默认 192.168.78.1）")
     parser.add_argument("--port", type=int, default=22, help="SSH 端口（默认 22）")
     parser.add_argument("--user", default="ubuntu", help="SSH 用户名（默认 ubuntu）")
+    parser.add_argument("--known-hosts", default="", help="SSH known_hosts 文件路径（默认读取 SSH_KNOWN_HOSTS_FILE 或 .ssh_known_hosts）")
+    parser.add_argument("--pin", default="", help="首次连接核对并固定的设备 SSH SHA256 指纹（例如 SHA256:...）")
     parser.add_argument("--use-env-password", action="store_true", help="优先读取本地 .env 中的 SSH_PASSWORD / SSH_KEY_PASS")
     parser.add_argument("--check", action="store_true", help="只读预检目标设备状态，不写入任何文件")
     parser.add_argument("--mode", choices=["clean", "restore-backup", "clone-personal"], default="clean", help="clean=异机干净初始化（默认）；restore-backup=从本地备份导入 VPN 订阅与分流配置")
@@ -244,6 +331,8 @@ def main():
         import manage
         cfg = manage.load_env()
         password = cfg.get("SSH_PASSWORD") or cfg.get("SSH_KEY_PASS", "")
+        if not args.known_hosts:
+            args.known_hosts = cfg.get("SSH_KNOWN_HOSTS_FILE", "")
     if not password:
         password = getpass.getpass(f"请输入目标设备 {args.user}@{args.host} 的登录密码: ")
 
@@ -259,7 +348,15 @@ def main():
             raise SystemExit("错误：恢复备份模式需要指定本地备份归档（请通过 --backup <backup.tar.gz> 指定）。")
 
     print(f"[*] 正在连接 {args.user}@{args.host}:{args.port} ...")
-    ssh = connect_target(args.host, args.port, args.user, password)
+    ssh = connect_target(
+        args.host,
+        args.port,
+        args.user,
+        password,
+        known_hosts=args.known_hosts,
+        pin=args.pin,
+        persist_pin=not args.check,
+    )
     try:
         probe_script = r"""
 set -e

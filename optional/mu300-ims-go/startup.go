@@ -12,6 +12,7 @@ import (
 
 	"github.com/damonto/ims-go/swu/tunnel"
 	usim "github.com/damonto/wwan-go/sim"
+	simcard "github.com/damonto/wwan-go/sim/card"
 )
 
 func envOr(name, fallback string) string {
@@ -64,8 +65,12 @@ func readStartupSettings(path string) (*startupSettings, error) {
 }
 
 func (s *startupSettings) selectedFields(iccid string) (map[string]json.RawMessage, error) {
-	raw := s.policies[strings.ToUpper(reNonHex.ReplaceAllString(iccid, ""))]
-	if iccid == "" || raw == nil {
+	clean := strings.ToUpper(reNonHex.ReplaceAllString(iccid, ""))
+	raw := s.policies[clean]
+	if raw == nil {
+		raw = s.policies[strings.TrimRight(clean, "F")]
+	}
+	if clean == "" || raw == nil {
 		return s.fields, nil
 	}
 	var policy map[string]json.RawMessage
@@ -83,6 +88,16 @@ func (s *startupSettings) selectedFields(iccid string) (map[string]json.RawMessa
 		if v, ok := policy[k]; ok {
 			fields[k] = v
 		}
+	}
+	var globalHost, policyHost, globalUser, policyUser string
+	_ = json.Unmarshal(s.fields["socks5_host"], &globalHost)
+	_ = json.Unmarshal(fields["socks5_host"], &policyHost)
+	_ = json.Unmarshal(s.fields["socks5_user"], &globalUser)
+	_ = json.Unmarshal(fields["socks5_user"], &policyUser)
+	globalHost, policyHost = strings.TrimSpace(globalHost), strings.TrimSpace(policyHost)
+	if (globalHost != "" && policy["socks5_host"] != nil && !strings.EqualFold(globalHost, policyHost)) ||
+		(globalUser != "" && policy["socks5_user"] != nil && globalUser != policyUser) {
+		delete(fields, "socks5_pass")
 	}
 	return fields, nil
 }
@@ -219,7 +234,7 @@ func (cfg RuntimeConfig) tunnelConfig(hasIMS bool) tunnel.Config {
 		t.LivenessTimeout = time.Duration(cfg.DPDInterval) * time.Second
 	}
 	switch cfg.DHGroup {
-	case 2, 5, 14, 15, 16:
+	case 2, 5, 14, 15, 16, 19, 20, 21:
 		if !hasIMS || cfg.DHGroup != 14 {
 			t.DHGroups = []uint16{uint16(cfg.DHGroup)}
 		}
@@ -275,7 +290,7 @@ func cardIdentity(card *usim.Card) simIdentity {
 		gid = strings.TrimSuffix(gid, "FF")
 	}
 	return simIdentity{
-		iccid: card.ICCID(), mcc: card.MCC(), mnc: card.MNC(), spn: card.SPN(),
+		iccid: normalizeCacheICCID(card.ICCID()), mcc: card.MCC(), mnc: card.MNC(), spn: card.SPN(),
 		gid1: gid, homeDomain: card.HomeDomain(),
 	}
 }
@@ -286,18 +301,31 @@ func blankSIM(iccid, imsi string) bool {
 		(len(imsi) >= 10 && repeated(imsi)) || imsi == "001010123456063" || imsi == "001010000000001"
 }
 
-func (m *DaemonManager) prepareSessionConfig(ctx context.Context, reader *atFifoReader) error {
+func (m *DaemonManager) prepareSessionConfig(ctx context.Context, reader simcard.Reader) error {
+	inv, _ := reader.(simCacheInvalidator)
 	card, err := usim.New(ctx, reader, imsLogger())
 	if err != nil {
+		if inv != nil {
+			inv.invalidateSIMCache(true)
+		}
 		return errors.New("读取 SIM 卡资料失败，等待重试")
 	}
 	defer card.Close()
-	if blankSIM(card.ICCID(), card.IMSI()) {
+	id := cardIdentity(card)
+	if blankSIM(id.iccid, card.IMSI()) {
+		if inv != nil {
+			inv.invalidateSIMCache(true)
+		}
 		return errors.New("SIM 尚未启用有效号码，等待重试")
 	}
-	if m.lineICCID != "" && m.lineICCID != card.ICCID() {
+	if m.lineICCID != "" && m.lineICCID != id.iccid {
+		if inv != nil {
+			inv.invalidateSIMCache(true)
+		}
 		return errors.New("副卡与待机号码不匹配")
 	}
-	reader.expectedICCID = card.ICCID()
-	return m.applySessionIdentity(cardIdentity(card))
+	if setter, ok := reader.(simExpectedBinder); ok {
+		setter.setExpectedICCID(id.iccid)
+	}
+	return m.applySessionIdentity(id)
 }

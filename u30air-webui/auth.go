@@ -17,7 +17,10 @@ import (
 	"unicode/utf8"
 )
 
-const sessionsFile = "/opt/u30air-webui/.sessions.json"
+const (
+	sessionsFile = "/opt/u30air-webui/.sessions.json"
+	maxSessions  = 64
+)
 
 var validUser = regexp.MustCompile("^[a-z_][a-z0-9_-]{0,31}$")
 
@@ -72,15 +75,60 @@ func newAuth(shadow bool) *authStore {
 	if !shadow {
 		_ = os.Chmod(pathFor(sessionsFile), 0600)
 	}
-	a.expire(time.Now().Unix())
+	changed := a.expire(time.Now().Unix())
+	if a.capSessions(maxSessions) {
+		changed = true
+	}
+	if !shadow && changed {
+		_ = a.save()
+	}
 	return a
 }
-func (a *authStore) expire(now int64) {
+func (a *authStore) capSessions(limit int) bool {
+	evicted := false
+	for len(a.sessions) > limit {
+		oldestTok := ""
+		var oldestExp int64
+		for k, v := range a.sessions {
+			exp := int64(num(obj(v)["expire"], 0))
+			if oldestTok == "" || exp < oldestExp || (exp == oldestExp && k < oldestTok) {
+				oldestTok, oldestExp = k, exp
+			}
+		}
+		if oldestTok == "" {
+			break
+		}
+		delete(a.sessions, oldestTok)
+		evicted = true
+	}
+	return evicted
+}
+func clientKey(remoteAddr string) string {
+	host := strings.TrimSpace(remoteAddr)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.Trim(host, "[]")
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return host
+	}
+	addr = addr.WithZone("").Unmap()
+	if addr.Is6() {
+		p, _ := addr.Prefix(64)
+		return p.Masked().String()
+	}
+	return addr.String()
+}
+func (a *authStore) expire(now int64) bool {
+	removed := false
 	for tok, v := range a.sessions {
 		if int64(num(obj(v)["expire"], 0)) <= now {
 			delete(a.sessions, tok)
+			removed = true
 		}
 	}
+	return removed
 }
 func (a *authStore) save() error {
 	if a.shadow {
@@ -140,7 +188,7 @@ func (a *authStore) auth(w http.ResponseWriter, r *http.Request, q M) (int, M) {
 	a.changes.Lock()
 	defer a.changes.Unlock()
 	tok := requestToken(r)
-	ip, _, _ := net.SplitHostPort(r.RemoteAddr)
+	ip := clientKey(r.RemoteAddr)
 	if r.URL.Path == "/api/logout" {
 		a.mu.Lock()
 		defer a.mu.Unlock()
@@ -216,6 +264,7 @@ func (a *authStore) auth(w http.ResponseWriter, r *http.Request, q M) (int, M) {
 		res["revoked_sessions"] = revoked
 		res["msg"] = "系统与面板密码已同步更新"
 	}
+	a.capSessions(maxSessions - 1)
 	var raw [32]byte
 	rand.Read(raw[:])
 	next := hex.EncodeToString(raw[:])

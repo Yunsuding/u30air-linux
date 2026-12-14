@@ -214,3 +214,25 @@ func TestMultilineControlAndIdempotency(t *testing.T) {
 	release()
 	release()
 }
+
+func TestMultilineResetsGlobalProxyAndRouteMode(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("MU300_VOWIFI_PROFILES_DIR", dir)
+	a := "894450123456789012FF"
+	b := "8944501234567890134"
+	raw, _ := json.Marshal(map[string]any{
+		"slot": 2, "multi_enabled": true, "multi_profiles": []string{a, b},
+		"route_mode": "socks5", "socks5_host": "global.proxy", "socks5_port": 1080, "socks5_user": "guser", "socks5_pass": "gpass",
+		"card_policies": map[string]any{
+			"894450123456789012": map[string]any{"route_mode": "direct"},
+		},
+	})
+	m := startupManager(t, string(raw), RunOptions{MessagesPath: filepath.Join(dir, "messages"), EventsPath: filepath.Join(dir, "events"), StatusPath: filepath.Join(dir, "status")})
+	lineA, lineB := m.group.lines[0], m.group.lines[1]
+	if lineA.lineICCID != "894450123456789012" || lineA.cfg.RouteMode != "direct" || lineA.underlay.socks5Host != "" || lineA.underlay.socks5Pass != "" {
+		t.Fatalf("unexpected lineA config: iccid=%q cfg=%+v underlay=%+v", lineA.lineICCID, lineA.cfg, lineA.underlay)
+	}
+	if lineB.cfg.RouteMode != "auto" || lineB.routeMode != "default" || lineB.underlay.socks5Host != "" || lineB.underlay.socks5User != "" || lineB.underlay.socks5Pass != "" {
+		t.Fatalf("lineB inherited global socks5/route settings: cfg=%+v underlay=%+v", lineB.cfg, lineB.underlay)
+	}
+}

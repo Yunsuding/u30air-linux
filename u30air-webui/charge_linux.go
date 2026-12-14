@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 )
@@ -80,6 +81,11 @@ func chargeTune(enabled bool) error {
 	for _, dev := range []string{"bq2560x_charger", "battery"} {
 		usb := readText(supplyDir + dev + "/usb_type")
 		if strings.Contains(usb, "[SDP]") {
+			if r[0]&31 > 4 {
+				if e = updateRegister(0, r[0]&^31|4); e != nil {
+					return e
+				}
+			}
 			break
 		}
 		if strings.Contains(usb, "[DCP]") || strings.Contains(usb, "[CDP]") || strings.Contains(usb, "[C]") || strings.Contains(usb, "[PD]") || strings.Contains(usb, "[PD_DRP]") || strings.Contains(usb, "[BrickID]") {
@@ -123,14 +129,27 @@ func setCharge(f *os.File, v int) (err error) {
 	if e != nil {
 		return e
 	}
-	if current == v && ((r[1]>>4)&1) == v {
-		return chargeTune(v == 1)
-	}
 	defer func() {
 		if err != nil && v == 1 {
 			_ = chargeWrite(f, 0)
 		}
 	}()
+	if current == v && ((r[1]>>4)&1) == v {
+		if v == 1 && r[5]&48 != 0 {
+			if e = updateRegister(5, r[5]&^48); e != nil {
+				return e
+			}
+			after, e := checkedRegs()
+			if e != nil {
+				return e
+			}
+			got, e := chargeRead(f)
+			if e != nil || got != v || after[1]>>4&1 != v || after[0]&128 != r[0]&128 || after[1]&32 != r[1]&32 || after[5]&48 != 0 {
+				return errors.New("SQC hardware verification failed")
+			}
+		}
+		return chargeTune(v == 1)
+	}
 	if e = chargeWrite(f, v); e != nil {
 		return e
 	}
@@ -138,8 +157,8 @@ func setCharge(f *os.File, v int) (err error) {
 	if e != nil {
 		return e
 	}
-	if v == 1 && after[5]&48 != r[5]&48 {
-		if e = updateRegister(5, after[5]&^48|r[5]&48); e != nil {
+	if v == 1 && after[5]&48 != 0 {
+		if e = updateRegister(5, after[5]&^48); e != nil {
 			return e
 		}
 		after, e = checkedRegs()
@@ -148,13 +167,28 @@ func setCharge(f *os.File, v int) (err error) {
 		}
 	}
 	got, e := chargeRead(f)
-	if e != nil || got != v || after[1]>>4&1 != v || after[0]&128 != r[0]&128 || after[1]&32 != r[1]&32 || v == 1 && after[5]&48 != r[5]&48 {
+	if e != nil || got != v || after[1]>>4&1 != v || after[0]&128 != r[0]&128 || after[1]&32 != r[1]&32 || v == 1 && after[5]&48 != 0 {
 		return errors.New("SQC hardware verification failed")
 	}
 	return chargeTune(v == 1)
 }
 func chargeRun(cmd string) (int, error) {
-	f, e := chargeOpen(cmd != "get" && cmd != "hiz-get")
+	write := cmd != "get" && cmd != "hiz-get"
+	if write {
+		lockPath := pathFor("/run/mu300-sqc-charge.lock")
+		if e := os.MkdirAll(filepath.Dir(lockPath), 0755); e != nil {
+			return -1, e
+		}
+		lf, e := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0600)
+		if e != nil {
+			return -1, e
+		}
+		defer lf.Close()
+		if e = syscall.Flock(int(lf.Fd()), syscall.LOCK_EX); e != nil {
+			return -1, e
+		}
+	}
+	f, e := chargeOpen(write)
 	if e != nil {
 		return -1, e
 	}

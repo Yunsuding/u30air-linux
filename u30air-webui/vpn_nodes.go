@@ -314,7 +314,9 @@ func (n *vpnNetwork) delay(id, node string) vpnMap {
 			continue
 		}
 		start := time.Now()
-		conn, e := net.DialTimeout("tcp", net.JoinHostPort(p.fields["server"], vpnOr(p.fields["port"], "443")), 2500*time.Millisecond)
+		d := &net.Dialer{Timeout: 2500 * time.Millisecond}
+		vpnMark(d)
+		conn, e := d.Dial("tcp", net.JoinHostPort(p.fields["server"], vpnOr(p.fields["port"], "443")))
 		if e == nil {
 			conn.Close()
 			return vpnMap{"ok": 1, "delay": max(1, time.Since(start).Milliseconds())}

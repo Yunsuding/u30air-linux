@@ -209,6 +209,9 @@ func slicesAny(s string, keys []string) bool {
 	return false
 }
 func (n *vpnNetwork) exitIPs() vpnMap {
+	if !n.enabled() {
+		return M{"ok": 0, "vpn_enabled": false, "error": "VPN 未启用"}
+	}
 	names := []string{}
 	for _, g := range vpnParseYAML(n.profileText("mihomo")).groups {
 		names = append(names, g.name)

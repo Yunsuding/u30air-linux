@@ -206,6 +206,19 @@ func simTrafficPct(used, limit int) float64 {
 	return math.RoundToEven(float64(used)*1000/float64(limit)) / 10
 }
 
+func simHasArchiveHistory(dir string) bool {
+	entries, err := os.ReadDir(pathFor(dir))
+	if err != nil {
+		return !errors.Is(err, os.ErrNotExist)
+	}
+	for _, entry := range entries {
+		if entry.Name() != "conf" {
+			return true
+		}
+	}
+	return false
+}
+
 var simReadArchive = func(dir string) (string, error) {
 	return runEnv(16*time.Second, []string{"MU300_TRAFFIC_STORE=" + dir}, nil, simTrafficBin, "archive-json")
 }
@@ -215,7 +228,15 @@ func simArchiveSummary(cid string, now time.Time) M {
 		return M{"active": false, "trusted": false, "warning": "未确认卡片身份", "today_bytes": 0, "cycle_bytes": 0, "cap_bytes": 0, "daily_cap_bytes": 0, "pct": 0, "used_pct": 0, "warn_pct": 90, "reset_day": 1, "plan": ""}
 	}
 	dir := filepath.Join(simTrafficStore(), "by-iccid", cid)
-	conf := simTrafficConf(filepath.Join(dir, "conf"))
+	confPath := filepath.Join(dir, "conf")
+	ledgerPath := filepath.Join(dir, "ledger")
+	conf := simTrafficConf(confPath)
+	_, ledgerErr := os.Stat(pathFor(ledgerPath))
+	_, confErr := os.Stat(pathFor(confPath))
+	_, hasCard := obj(simCardDB()["cards"])[cid].(M)
+	if errors.Is(ledgerErr, os.ErrNotExist) && errors.Is(confErr, os.ErrNotExist) && hasCard {
+		conf = simTrafficValues([]byte(simInitialConf(obj(obj(simCardDB()["cards"])[cid]), "")))
+	}
 	reset := min(31, max(1, num(conf["RESET_DAY"], 1)))
 	warn := num(conf["WARN"], 90)
 	if warn == 0 {
@@ -226,7 +247,6 @@ func simArchiveSummary(cid string, now time.Time) M {
 	if _, present := conf["COUNT"]; !present {
 		mode = "total"
 	}
-	cyc, tdy, warning := simLedgerTotals(filepath.Join(dir, "ledger"), simCycleStart(now, reset), now.Format(time.DateOnly), mode)
 	valid := len(conf) > 0 && simTrafficMode(mode)
 	if val, ok := conf["RESET_DAY"]; ok && val != strconv.Itoa(reset) {
 		valid = false
@@ -236,6 +256,12 @@ func simArchiveSummary(cid string, now time.Time) M {
 			valid = false
 		}
 	}
+	if errors.Is(ledgerErr, os.ErrNotExist) && valid && !simHasArchiveHistory(dir) && (confErr == nil || (errors.Is(confErr, os.ErrNotExist) && hasCard)) {
+		return M{"active": false, "trusted": true, "warning": "", "yearly_cap_bytes": yearly, "yearly_bytes": 0,
+			"today_bytes": 0, "cycle_bytes": 0, "cap_bytes": capB, "daily_cap_bytes": daily, "pct": 0.0, "used_pct": 0.0,
+			"warn_pct": min(100, max(1, warn)), "reset_day": reset, "plan": conf["PLAN"], "device": conf["DEVICE"], "cut_active": false}
+	}
+	cyc, tdy, warning := simLedgerTotals(ledgerPath, simCycleStart(now, reset), now.Format(time.DateOnly), mode)
 	if warning == "" && !valid {
 		warning = "套餐配置不可用"
 	}

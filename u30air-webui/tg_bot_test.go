@@ -118,3 +118,67 @@ func TestTGGoColdStartAndSavedPosition(t *testing.T) {
 		t.Fatal("did not restore independent offset")
 	}
 }
+
+func TestTGGoCallbackReadOnlyAuthAndAckOrder(t *testing.T) {
+	commSandbox(t)
+	cfg := M{"tg_bot_token": "tok1", "tg_chat_id": "-99", "tg_bot_enabled": true}
+	commFixture(t, commConf, cfg)
+	var s tgSession
+	s.activate(cfg)
+	s.offset = 10
+	chat := M{"id": -99, "type": "group"}
+
+	for _, ro := range []string{"cb:cmd:status", "cb:cmd:sms:5", "cb:cmd:keepalive", "cb:cmd:help", "cb:sms:42"} {
+		if !tgCallbackReadOnly(ro) {
+			t.Fatalf("expected %q to be read-only", ro)
+		}
+	}
+	for _, rw := range []string{"cb:cmd:esim", "cb:ok:abc", "cb:no:abc", "cb:esim:abc"} {
+		if tgCallbackReadOnly(rw) {
+			t.Fatalf("expected %q to require sensitive auth", rw)
+		}
+	}
+	if !tgAuth(cfg, chat, "1", !tgCallbackReadOnly("cb:cmd:help")) {
+		t.Fatal("read-only nav callback should pass group auth")
+	}
+	if tgAuth(cfg, chat, "1", !tgCallbackReadOnly("cb:cmd:esim")) {
+		t.Fatal("sensitive callback should fail group auth when disabled")
+	}
+
+	tok := s.hold(M{"kind": "sms", "to": "+12345", "text": "hi"}, "-99", "1")
+	var events []string
+	commPipe(t, func(req M) M {
+		events = append(events, "pipe:"+str(req["cmd"]))
+		return M{"ok": 1}
+	})
+	cfg["tg_allowed_user_ids"] = []any{1}
+	commFixture(t, commConf, cfg)
+	updates := []M{
+		// Unauthorized sender clicking cb:ok -> must still answerCallbackQuery
+		{"update_id": 10, "callback_query": M{"id": "q-unauth", "message": M{"chat": chat, "message_id": 1}, "from": M{"id": 2}, "data": "cb:ok:" + tok}},
+		// Authorized sender clicking cb:ok -> answerCallbackQuery must fire BEFORE send_sms and editMessageText
+		{"update_id": 11, "callback_query": M{"id": "q-ok", "message": M{"chat": chat, "message_id": 2}, "from": M{"id": 1}, "data": "cb:ok:" + tok}},
+	}
+	commHTTP = func(_ context.Context, endpoint string, b []byte, _ map[string]string, _ time.Duration) (int, M) {
+		switch {
+		case strings.HasSuffix(endpoint, "/getUpdates"):
+			return 200, M{"ok": true, "result": updates}
+		case strings.HasSuffix(endpoint, "/answerCallbackQuery"):
+			var req M
+			_ = json.Unmarshal(b, &req)
+			events = append(events, "ack:"+str(req["callback_query_id"]))
+			return 200, M{"ok": true}
+		case strings.HasSuffix(endpoint, "/editMessageText"):
+			events = append(events, "edit")
+			return 200, M{"ok": true}
+		}
+		return 0, nil
+	}
+	if !s.poll(context.Background(), cfg) {
+		t.Fatal("poll failed")
+	}
+	want := []string{"ack:q-unauth", "ack:q-ok", "pipe:send_sms", "edit"}
+	if strings.Join(events, ",") != strings.Join(want, ",") {
+		t.Fatalf("unexpected callback execution order: got %v want %v", events, want)
+	}
+}

@@ -30,6 +30,7 @@ var (
 		regexp.MustCompile(`(?i)(?:^|[\s:：(\['"])([A-Z]{1,4}\d[A-Z0-9]{2,6}|\d[A-Z0-9]{3,7})(?:['"\s.,!?)\]]|$)`),
 		regexp.MustCompile(`(?:^|[^0-9])(\d{4,8})(?:[^0-9]|$)`),
 	}
+	reOTPGate  = regexp.MustCompile(`(?i)验证码|动态码|校验码|安全码|一次性密码|one[\s-]*time|passcode|verification|confirm|code|otp|pin`)
 	reHasDigit = regexp.MustCompile(`\d`)
 )
 
@@ -218,7 +219,7 @@ func maskICCID(iccid string) string {
 
 func extractOTPCode(text string) string {
 	s := strings.TrimSpace(text)
-	if s == "" {
+	if s == "" || !reOTPGate.MatchString(s) {
 		return ""
 	}
 	for _, pat := range reOTPPatterns {

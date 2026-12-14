@@ -266,6 +266,26 @@ func powerChange(method string, q M) M {
 		if !regexp.MustCompile(`^(CHARGE_TO|RESUME_AT|SAVER_BELOW|CHARGE_PAUSE|FULL_ONCE|POWER_ON_CHARGER|(plugged|battery|saver)\.(WIFI_IDLE|LEDS_IDLE|CPU))$`).MatchString(key) {
 			return muAPI(method, q)
 		}
+		if key == "CHARGE_TO" || key == "RESUME_AT" {
+			conf := powerConfig()
+			chargeTo := num(conf["CHARGE_TO"], 80)
+			resume := num(conf["RESUME_AT"], 75)
+			n := num(q["value"], -1)
+			if key == "CHARGE_TO" {
+				if n < 50 || n > 100 {
+					return failure("无效的电源设置")
+				}
+				chargeTo = n
+			} else {
+				if n < 0 || n > 99 {
+					return failure("无效的电源设置")
+				}
+				resume = n
+			}
+			if resume >= chargeTo {
+				return failure("恢复充电阈值必须小于充电上限")
+			}
+		}
 		set(key, q["value"])
 	} else {
 		action := str(q["action"])
@@ -293,6 +313,10 @@ func powerChange(method string, q M) M {
 			perf := perfSet(M{"cpu_eco_active": action == "cpu_eco_on"})
 			return M{"ok": perf["ok"], "partial": perf["partial"], "error": perf["error"], "msg": perf["msg"], "conf": powerConfig(), "perf": perf}
 		default:
+			conf := powerConfig()
+			chargeTo := num(conf["CHARGE_TO"], 80)
+			resume := num(conf["RESUME_AT"], 75)
+			hasThreshold := false
 			for _, spec := range []struct {
 				key    string
 				lo, hi int
@@ -303,19 +327,21 @@ func powerChange(method string, q M) M {
 					continue
 				}
 				n := num(val, -1)
-				if n < 0 {
+				if n < spec.lo || n > spec.hi {
 					return failure("无效的电源设置")
 				}
-				n = max(spec.lo, min(spec.hi, n))
-				if k == "resume_at" && q["charge_to"] != nil {
-					limit := min(100, max(50, num(q["charge_to"], 100)))
-					if limit == 100 {
-						n = 0
-					} else if n >= limit {
-						n = limit - 5
-					}
+				switch k {
+				case "charge_to":
+					chargeTo = n
+					hasThreshold = true
+				case "resume_at":
+					resume = n
+					hasThreshold = true
 				}
 				set(spec.key, n)
+			}
+			if hasThreshold && resume >= chargeTo {
+				return failure("恢复充电阈值必须小于充电上限")
 			}
 		}
 	}

@@ -3,6 +3,7 @@ package main
 import (
 	"compress/gzip"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -116,23 +117,54 @@ func (n *vpnNetwork) engines(result vpnMap) vpnMap {
 	}
 	return result
 }
+var vpnUpdateClient = vpnHTTPClient
+
 func vpnRelease(repo string) (vpnMap, error) {
-	req, err := http.NewRequest("GET", "https://api.github.com/repos/MetaCubeX/"+repo+"/releases/latest", nil)
-	if err != nil {
-		return nil, err
+	var firstErr error
+	for _, direct := range []bool{false, true} {
+		req, err := http.NewRequest("GET", "https://api.github.com/repos/MetaCubeX/"+repo+"/releases/latest", nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("User-Agent", "u30air-webui")
+		resp, e := vpnUpdateClient(14*time.Second, direct, false, nil).Do(req)
+		if e != nil {
+			if !direct && vpnShouldDirectRetry(e, 0) {
+				firstErr = e
+				continue
+			}
+			return nil, e
+		}
+		if resp.StatusCode != 200 {
+			status := resp.StatusCode
+			resp.Body.Close()
+			roundErr := fmt.Errorf("版本查询 HTTP %d", status)
+			if !direct && vpnShouldDirectRetry(nil, status) {
+				firstErr = roundErr
+				continue
+			}
+			return nil, roundErr
+		}
+		const limit = 4 << 20
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+		resp.Body.Close()
+		if readErr != nil {
+			if !direct && vpnShouldDirectRetry(readErr, 0) {
+				firstErr = readErr
+				continue
+			}
+			return nil, readErr
+		}
+		if len(body) > limit {
+			return nil, fmt.Errorf("版本查询响应超过 4 MiB")
+		}
+		var data vpnMap
+		if err := json.Unmarshal(body, &data); err != nil {
+			return nil, err
+		}
+		return data, nil
 	}
-	req.Header.Set("User-Agent", "u30air-webui")
-	resp, e := (&http.Client{Timeout: 14 * time.Second}).Do(req)
-	if e != nil {
-		return nil, e
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("版本查询 HTTP %d", resp.StatusCode)
-	}
-	var data vpnMap
-	err = json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&data)
-	return data, err
+	return nil, firstErr
 }
 func vpnCheckRelease() (vpnMap, error) {
 	rel, err := vpnRelease("mihomo")
@@ -290,33 +322,68 @@ func vpnFetchAsset(raw, sha, path string) error {
 	if !vpnAssetValid(raw, sha) {
 		return fmt.Errorf("下载地址或 SHA256 摘要无效")
 	}
-	resp, err := (&http.Client{Timeout: 240 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+	redirect := func(req *http.Request, via []*http.Request) error {
 		if req.URL.Scheme != "https" || len(via) > 6 {
-			return fmt.Errorf("下载地址重定向无效")
+			return fmt.Errorf("%w: 下载地址重定向无效", errVPNDeterministic)
 		}
 		return nil
-	}}).Get(raw)
-	if err != nil {
-		return fmt.Errorf("下载失败，请检查网络")
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return fmt.Errorf("下载 HTTP %d", resp.StatusCode)
+	var firstErr error
+	for _, direct := range []bool{false, true} {
+		resp, err := vpnUpdateClient(240*time.Second, direct, false, redirect).Get(raw)
+		var roundErr error
+		status := 0
+		shouldRetry := false
+		if err != nil {
+			if !vpnShouldDirectRetry(err, 0) {
+				var certErr *tls.CertificateVerificationError
+				if errors.As(err, &certErr) {
+					return fmt.Errorf("下载服务器 TLS 证书校验失败")
+				}
+				if errors.Is(err, errVPNDeterministic) {
+					return err
+				}
+				return fmt.Errorf("下载失败，请检查网络")
+			}
+			roundErr = fmt.Errorf("下载失败，请检查网络")
+			shouldRetry = true
+		} else if resp.StatusCode != 200 {
+			status = resp.StatusCode
+			resp.Body.Close()
+			roundErr = fmt.Errorf("下载 HTTP %d", status)
+			shouldRetry = vpnShouldDirectRetry(nil, status)
+		} else {
+			f, openErr := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
+			if openErr != nil {
+				resp.Body.Close()
+				return openErr
+			}
+			hash := sha256.New()
+			size, e := io.Copy(io.MultiWriter(f, hash), io.LimitReader(resp.Body, (128<<20)+1))
+			resp.Body.Close()
+			closeErr := f.Close()
+			if e == nil && closeErr == nil {
+				if size == 0 || size > 128<<20 || !strings.EqualFold(sha, hex.EncodeToString(hash.Sum(nil))) {
+					_ = os.Remove(path)
+					return fmt.Errorf("文件大小或 SHA256 校验失败")
+				}
+				return nil
+			}
+			_ = os.Remove(path)
+			rawErr := errors.Join(e, closeErr)
+			if !vpnShouldDirectRetry(rawErr, 0) {
+				return rawErr
+			}
+			roundErr = rawErr
+			shouldRetry = true
+		}
+		if !direct && shouldRetry {
+			firstErr = roundErr
+			continue
+		}
+		return roundErr
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
-	if err != nil {
-		return err
-	}
-	hash := sha256.New()
-	size, e := io.Copy(io.MultiWriter(f, hash), io.LimitReader(resp.Body, (128<<20)+1))
-	err = errors.Join(e, f.Close())
-	if err != nil {
-		return err
-	}
-	if size == 0 || size > 128<<20 || !strings.EqualFold(sha, hex.EncodeToString(hash.Sum(nil))) {
-		return fmt.Errorf("文件大小或 SHA256 校验失败")
-	}
-	return nil
+	return firstErr
 }
 
 type vpnStaged struct {
@@ -350,7 +417,7 @@ func (n *vpnNetwork) stageKernel(dir, target, version string) (string, error) {
 		}
 	}()
 	size, e := io.Copy(f, io.LimitReader(r, (256<<20)+1))
-	e = errors.Join(e, f.Chmod(0755), f.Close())
+	e = errors.Join(e, f.Chmod(0755), f.Sync(), f.Close())
 	if e != nil {
 		return "", e
 	}
@@ -386,13 +453,7 @@ func (n *vpnNetwork) installUpdate(files []vpnStaged) vpnMap {
 		return vpnError(fmt.Sprintf("%v，已回滚到升级前版本", err))
 	}
 	for _, file := range files {
-		f, e := os.Open(file.src)
-		if e != nil {
-			return fail(e, false)
-		}
-		e = t.replace(n.path(file.dest), file.mode, f)
-		f.Close()
-		if e != nil {
+		if e := t.replaceFile(n.path(file.dest), file.mode, file.src); e != nil {
 			return fail(e, false)
 		}
 	}

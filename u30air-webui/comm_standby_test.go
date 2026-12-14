@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -375,5 +377,160 @@ func TestStandbyRejectedInboxBackoff(t *testing.T) {
 		time.Sleep(2 * time.Minute)
 		rejected()
 		poll(false, 5)
+	})
+}
+
+func TestShellSMSAndATScriptHardening(t *testing.T) {
+	shell, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("requires POSIX sh")
+	}
+	runtimeDir, err := filepath.Abs("../standalone/device-runtime/opt-mu300")
+	if err != nil {
+		t.Fatal(err)
+	}
+	smsBin := filepath.Join(runtimeDir, "bin", "sms")
+	atBin := filepath.Join(runtimeDir, "bin", "mu300-at")
+	atdBin := filepath.Join(runtimeDir, "bin", "mu300-atd")
+	if _, err := os.Stat(smsBin); err != nil {
+		t.Skip("standalone runtime not packaged")
+	}
+
+	t.Run("pick_store SM used=0, two-arg ME fallback, 18-digit CCID, watch trim", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := exec.Command("mkfifo", filepath.Join(dir, "cmd")).Run(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := exec.LookPath("sha256sum"); err != nil {
+			_ = os.WriteFile(filepath.Join(dir, "sha256sum"), []byte("#!/bin/sh\nexec shasum -a 256\n"), 0700)
+		}
+		atMock := `#!/bin/sh
+set -eu
+cmd=""
+for a in "$@"; do cmd="$a"; done
+echo "$cmd" >> at.log
+case "$cmd" in
+    'AT+CPIN?') echo '+CPIN: READY'; echo OK ;;
+    'AT+CCID') echo '+CCID: "894450123456789012FF"'; echo OK ;;
+    'AT+CPMS?') echo '+CPMS: "SM",0,50,"SM",0,50,"SM",0,50'; echo OK ;;
+    'AT+CPMS="SM","SM","SM"')
+        if [ "${FAIL_SM:-0}" = 1 ]; then echo 'ERROR'; exit 0; fi
+        echo '+CPMS: 0,50,0,50,0,50'; echo OK ;;
+    'AT+CPMS="ME","ME","SM"')
+        used="${ME_USED:-0}"
+        echo "+CPMS: $used,30,$used,30,0,50"; echo OK ;;
+    'AT+CPMS="ME","ME"')
+        echo '+CPMS: 0,30,0,30'; echo OK ;;
+    'AT+CPMS="ME","ME","ME"')
+        echo 'THREE_ARG_ME_FORBIDDEN' >&2; exit 1 ;;
+    'AT+CNMI?') echo '+CNMI: 2,1,0,1,1'; echo OK ;;
+    'AT+CMGF?') echo '+CMGF: 0'; echo OK ;;
+    'AT+CMGF=0') echo OK ;;
+    'AT+CMGL=4')
+        if [ "${WATCH_SCRIPTED:-0}" = 1 ]; then
+            round=$(cat cmgl.round 2>/dev/null || echo 0)
+            round=$((round + 1))
+            echo "$round" > cmgl.round
+            case "$round" in
+                1) echo '+CMS ERROR: 500'; exit 0 ;;
+                2) echo '+CMGL: 6,0,,17'; echo '000004912143000862101000000000020041'; echo '+CMGL: 7,0,,17'; echo '000004912143000862101000000000020042'; echo OK; exit 0 ;;
+                3) echo '+CMGL: 6,0,,17'; echo '000004912143000862101000000000020041'; echo '+CMGL: 8,0,,17'; echo '000004912143000862101000000000020043'; echo OK; exit 0 ;;
+                *)
+                    [ -f watch.pid ] && kill -KILL "$(cat watch.pid)" 2>/dev/null || true
+                    echo '+CMS ERROR: 500'; exit 0 ;;
+            esac
+        fi
+        echo OK ;;
+    *) echo "ERROR: unexpected $cmd" >&2; exit 1 ;;
+esac
+`
+		if err := os.WriteFile(filepath.Join(dir, "mu300-at"), []byte(atMock), 0700); err != nil {
+			t.Fatal(err)
+		}
+		state := filepath.Join(dir, "state")
+		runSMS := func(extraEnv []string, args ...string) ([]byte, error) {
+			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			defer cancel()
+			cmdArgs := append([]string{"-c", `PATH="$PWD:$PATH" MU300_AT_DIR="$PWD" MU300_SMS_STATE="$PWD/state" "$1" "$2" "${@:3}" & p=$!; echo "$p" > watch.pid; wait "$p"`, "_", shell, filepath.ToSlash(smsBin)}, args...)
+			cmd := exec.CommandContext(ctx, shell, cmdArgs...)
+			cmd.Dir = dir
+			cmd.WaitDelay = 500 * time.Millisecond
+			cmd.Env = append([]string{
+				"PATH=" + os.Getenv("PATH"),
+				"MU300_SIM_SLOT=1",
+				"MU300_SMS_AWK=" + filepath.ToSlash(filepath.Join(runtimeDir, "lib", "sms-pdu.awk")),
+			}, extraEnv...)
+			return cmd.CombinedOutput()
+		}
+
+		// 1) Standby mode with 18-digit ICCID (+CCID: "894450123456789012FF").
+		out, err := runSMS([]string{"MU300_SMS_STANDBY=1"}, "json")
+		if err != nil || !strings.Contains(string(out), `"store":"SM"`) || !strings.Contains(string(out), "894450") {
+			t.Fatalf("standby 18-digit json failed: err=%v out=%s", err, out)
+		}
+
+		// 2) Normal mode pick_store with used=0 on SM and used=0 on ME checks ME with mem3="SM", then switches back to SM.
+		_ = os.Remove(filepath.Join(dir, "at.log"))
+		out, err = runSMS(nil, "json")
+		if err != nil || !strings.Contains(string(out), `"store":"SM"`) {
+			t.Fatalf("pick_store SM used=0 failed: err=%v out=%s", err, out)
+		}
+		logBytes, _ := os.ReadFile(filepath.Join(dir, "at.log"))
+		wantSeq := "AT+CPMS=\"SM\",\"SM\",\"SM\"\nAT+CPMS=\"ME\",\"ME\",\"SM\"\nAT+CPMS=\"SM\",\"SM\",\"SM\"\n"
+		if !strings.HasPrefix(string(logBytes), wantSeq) {
+			t.Fatalf("expected SM->ME(mem3=SM)->SM probe sequence, got %s", logBytes)
+		}
+
+		// 2b) SM used=0 and ME used=2 selects ME without switching back to SM.
+		_ = os.Remove(filepath.Join(dir, "at.log"))
+		out, err = runSMS([]string{"ME_USED=2"}, "json")
+		if err != nil || !strings.Contains(string(out), `"store":"ME"`) {
+			t.Fatalf("pick_store ME used=2 failed: err=%v out=%s", err, out)
+		}
+		logBytes, _ = os.ReadFile(filepath.Join(dir, "at.log"))
+		if strings.Count(string(logBytes), `AT+CPMS="SM","SM","SM"`) != 1 {
+			t.Fatalf("expected SM not re-selected when ME had messages: %s", logBytes)
+		}
+
+		// 3) FAIL_SM=1 must fall back to AT+CPMS="ME","ME","SM" (never 3-arg ME,ME,ME).
+		_ = os.Remove(filepath.Join(dir, "at.log"))
+		out, err = runSMS([]string{"FAIL_SM=1"}, "json")
+		if err != nil || !strings.Contains(string(out), `"store":"ME"`) {
+			t.Fatalf("ME fallback failed: err=%v out=%s", err, out)
+		}
+
+		// 4) watch: preserves active key at top of seen when pruning >800 lines, trims historical keys to 400, clears quiet properly.
+		_ = os.MkdirAll(state, 0700)
+		var seed strings.Builder
+		seed.WriteString("+1234|2026-01-01 00:00:00|6\n")
+		for i := range 805 {
+			fmt.Fprintf(&seed, "k%04d\n", i)
+		}
+		_ = os.WriteFile(filepath.Join(state, "seen"), []byte(seed.String()), 0600)
+		out, _ = runSMS([]string{"MU300_SMS_WATCH_FROM_NOW=1", "WATCH_SCRIPTED=1", "MU300_SMS_POLL=0"}, "watch")
+		// Index 6 ("A") was pre-seeded as active; index 7 ("B") was suppressed during quiet round 2; index 8 ("C") printed in round 3.
+		if strings.Contains(string(out), "\n    A\n") || strings.Contains(string(out), "\n    B\n") || !strings.Contains(string(out), "from ") || !strings.Contains(string(out), "    C") {
+			t.Fatalf("unexpected watch quiet transition output: %s", out)
+		}
+		seenAfter, _ := os.ReadFile(filepath.Join(state, "seen"))
+		seenLines := strings.Split(strings.TrimSpace(string(seenAfter)), "\n")
+		if len(seenLines) != 403 || !strings.Contains(string(seenAfter), "+1234|2026-01-01 00:00:00|6\n") || !strings.Contains(string(seenAfter), "k0804\n") || strings.Contains(string(seenAfter), "k0000\n") {
+			t.Fatalf("expected active SIM key preserved + 400 newest historical keys (403 total), got %d lines: %q", len(seenLines), seenLines[:min(5, len(seenLines))])
+		}
+	})
+
+	t.Run("mu300-at skips mu300-sim when MU300_SIM_SLOT set and mu300-atd URCLOG SIM_SLOT=1", func(t *testing.T) {
+		atBytes, _ := os.ReadFile(atBin)
+		if !strings.Contains(string(atBytes), `if [ -z "${MU300_SIM_SLOT:-}" ]`) {
+			t.Fatal("mu300-at missing empty guard on MU300_SIM_SLOT")
+		}
+		atdBytes, _ := os.ReadFile(atdBin)
+		if !strings.Contains(string(atdBytes), `$((SIM_SLOT * 3))`) {
+			t.Fatal("mu300-atd line 263 missing SIM_SLOT * 3 URCLOG offset")
+		}
+		out, err := exec.Command(shell, "-c", `SIM_SLOT=1; DEV=/dev/stty_nr4; URCDIR=/run/mu300-at4/urc; echo "$URCDIR/$(basename "${DEV%[0-9]}$((SIM_SLOT * 3))").log"`).Output()
+		if err != nil || strings.TrimSpace(string(out)) != "/run/mu300-at4/urc/stty_nr3.log" {
+			t.Fatalf("unexpected URCLOG expansion: %q err=%v", out, err)
+		}
 	})
 }

@@ -233,12 +233,15 @@ func simFlashFinish(orig int, held bool, captured []M, issue string) M {
 func simFlashWorker(ctx context.Context, orig, target, duration int, early, radio bool) (result M) {
 	held := simHeld()
 	captured := []M{}
+	confirmedCaptured := 0
 	fail := func(msg string) M { return simObservation{slot: orig}.finish("failed", msg, msg) }
 	if e := simLiveBrokers(true); e != nil {
 		return fail("双卡通道未就绪")
 	}
 	card := commSMSCard(target)
 	seen := map[string]bool{}
+	var switchStart time.Time
+	baseline := false
 	read := func(initial bool) bool {
 		messages := callBackend("comm", "sms.list", M{"slot": target})
 		if !truth(messages["ok"]) || commSMSCard(target) != card {
@@ -251,15 +254,32 @@ func simFlashWorker(ctx context.Context, orig, target, duration int, early, radi
 		for _, msg := range rows {
 			key := commSMSKey(card, msg)
 			if !initial && !seen[key] {
-				captured = append(captured, msg)
+				if !baseline {
+					cutoff := switchStart.Add(-15 * time.Second)
+					ts, err := time.ParseInLocation(time.DateTime, strings.TrimSpace(str(msg["time"])), time.Local)
+					if err == nil {
+						if ts.Before(cutoff) {
+							commTrackSMS(target, card, []M{msg}, "")
+							seen[key] = true
+							continue
+						}
+						captured = append(captured, msg)
+						if !ts.Before(switchStart) {
+							confirmedCaptured++
+						}
+					} else {
+						captured = append(captured, msg)
+					}
+				} else {
+					captured = append(captured, msg)
+					confirmedCaptured++
+				}
 			}
 			seen[key] = true
 		}
 		return true
 	}
-	if !read(true) {
-		return fail("未读取到备用卡短信列表，已取消闪切")
-	}
+	baseline = read(true)
 	if ctx.Err() != nil || simObserve().slot != orig || simCallsBusy(orig) {
 		return fail("闪切已取消、正在通话或卡槽状态已变化")
 	}
@@ -269,18 +289,76 @@ func simFlashWorker(ctx context.Context, orig, target, duration int, early, radi
 		return fail("无法保存闪切恢复信息")
 	}
 	issue := ""
+	note := ""
 	defer func() {
 		result = simFlashFinish(orig, held, captured, issue)
+		if note != "" {
+			result["note"] = note
+			if issue == "" {
+				result["msg"] = str(result["msg"]) + "（" + note + "）"
+			}
+		}
 		if len(captured) != 0 {
 			commTrackSMS(target, card, captured, "flash_sms")
 		}
 	}()
+	switchStart = time.Now()
 	if e := simSwitch(target, 25, false, radio || held); e != nil || simObserve().slot != target {
 		issue = "切往接码卡失败"
 		return
 	}
+	if !baseline {
+		card = commSMSCard(target)
+		messages := callBackend("comm", "sms.list", M{"slot": target})
+		if !truth(messages["ok"]) || commSMSCard(target) != card {
+			issue = "闪切期间短信读取失败"
+			return
+		}
+		cutoff := switchStart.Add(-15 * time.Second)
+		rows := commListOf(messages["messages"])
+		var baseRows []M
+		unparsed := false
+		for _, msg := range rows {
+			key := commSMSKey(card, msg)
+			ts, err := time.ParseInLocation(time.DateTime, strings.TrimSpace(str(msg["time"])), time.Local)
+			if err != nil {
+				unparsed = true
+				baseRows = append(baseRows, msg)
+				seen[key] = true
+				continue
+			}
+			if ts.Before(cutoff) {
+				baseRows = append(baseRows, msg)
+				seen[key] = true
+				continue
+			}
+			if !seen[key] {
+				captured = append(captured, msg)
+				if !ts.Before(switchStart) {
+					confirmedCaptured++
+				}
+				seen[key] = true
+			}
+		}
+		commTrackSMS(target, card, baseRows, "")
+		if len(baseRows) == len(rows) && (unparsed || len(rows) == 0) {
+			note = "目标卡切前未就绪，已按保守基线建档"
+		} else {
+			note = "目标卡切前未就绪，已保留切卡期间疑似新短信"
+		}
+		if len(captured) > 0 {
+			simUpdate(true, M{"captured_sms": append([]M{}, captured...), "note": note, "msg": fmt.Sprintf("已捕获 %d 条新短信", len(captured))})
+			if early && confirmedCaptured > 0 {
+				return
+			}
+		}
+	}
 	end := time.Now().Add(time.Duration(duration) * time.Second)
-	simUpdate(true, M{"phase": "listening", "deadline": end.Unix(), "msg": fmt.Sprintf("SIM %d 正在驻网监听短信", target)})
+	listening := M{"phase": "listening", "deadline": end.Unix(), "msg": fmt.Sprintf("SIM %d 正在驻网监听短信", target)}
+	if note != "" {
+		listening["note"] = note
+	}
+	simUpdate(true, listening)
 	ticker := time.NewTicker(4500 * time.Millisecond)
 	defer ticker.Stop()
 	timer := time.NewTimer(time.Until(end))
@@ -298,7 +376,7 @@ func simFlashWorker(ctx context.Context, orig, target, duration int, early, radi
 			}
 			if len(captured) > 0 {
 				simUpdate(true, M{"captured_sms": append([]M{}, captured...), "msg": fmt.Sprintf("已捕获 %d 条新短信", len(captured))})
-				if early {
+				if early && confirmedCaptured > 0 {
 					return
 				}
 			}

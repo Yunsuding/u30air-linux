@@ -32,22 +32,35 @@ const (
 	vpnRefreshFile   = vpnBase + "/sub-auto-refresh.json"
 )
 
+type mihomoConn struct {
+	Upload   int64    `json:"upload"`
+	Download int64    `json:"download"`
+	Chains   []string `json:"chains"`
+	Metadata struct {
+		SourceIP string `json:"sourceIP"`
+	} `json:"metadata"`
+}
+type mihomoConnsResp struct {
+	Connections []mihomoConn `json:"connections"`
+}
+
 type vpnMap = map[string]any
 type vpnNetwork struct {
-	path                                                     func(string) string
-	panel                                                    string
-	cmd                                                      func(int, ...string) (string, error)
-	controller                                               func(string, string, vpnMap, time.Duration) (int, vpnMap)
-	download                                                 func(string, bool) (string, error)
-	configMu, refreshMu, stationsMu, blockMu, updateMu, ipMu sync.Mutex
-	stationCount                                             int
-	countAt                                                  time.Time
-	stations                                                 []vpnMap
-	stationAt                                                time.Time
-	lastIP                                                   map[string]lanIP
-	update, upstream                                         vpnMap
-	upstreamAt                                               time.Time
-	retryDelay                                               time.Duration
+	path                                                             func(string) string
+	panel                                                            string
+	cmd                                                              func(int, ...string) (string, error)
+	controller                                                       func(string, string, vpnMap, time.Duration) (int, vpnMap)
+	download                                                         func(string, bool) (string, error)
+	configMu, refreshMu, stationsMu, blockMu, updateMu, ipMu, sockMu sync.Mutex
+	sockTransports                                                   map[string]*http.Transport
+	stationCount                                                     int
+	countAt                                                          time.Time
+	stations                                                         []vpnMap
+	stationAt                                                        time.Time
+	lastIP                                                           map[string]lanIP
+	update, upstream                                                 vpnMap
+	upstreamAt                                                       time.Time
+	retryDelay                                                       time.Duration
 }
 
 func vpnNew(path func(string) string, panel string) *vpnNetwork {
@@ -167,6 +180,52 @@ type vpnTxn struct {
 	dirs  []string
 }
 
+func (t *vpnTxn) commitTemp(path, name string) error {
+	backup := ""
+	if st, e := os.Lstat(path); e == nil {
+		if !st.Mode().IsRegular() {
+			return fmt.Errorf("目标文件类型不支持: %s", path)
+		}
+		backup = name + ".old"
+		if err := os.Link(path, backup); err != nil {
+			return err
+		}
+	} else if !os.IsNotExist(e) {
+		return e
+	}
+	if err := os.Rename(name, path); err != nil {
+		if backup != "" {
+			os.Remove(backup)
+		}
+		return err
+	}
+	t.files = append(t.files, vpnOldFile{path, backup})
+	return nil
+}
+func (t *vpnTxn) replaceFile(path string, mode os.FileMode, srcPath string) error {
+	dir := filepath.Dir(path)
+	if filepath.Dir(srcPath) == dir && strings.HasPrefix(filepath.Base(srcPath), ".mihomo.new-") {
+		if st, e := os.Lstat(srcPath); e == nil && st.Mode().IsRegular() {
+			if tmp, e := os.CreateTemp(dir, ".panel-"); e == nil {
+				name := tmp.Name()
+				_ = tmp.Close()
+				_ = os.Remove(name)
+				if os.Link(srcPath, name) == nil {
+					defer os.Remove(name)
+					if e = os.Chmod(name, mode); e == nil {
+						return t.commitTemp(path, name)
+					}
+				}
+			}
+		}
+	}
+	f, e := os.Open(srcPath)
+	if e != nil {
+		return e
+	}
+	defer f.Close()
+	return t.replace(path, mode, f)
+}
 func (t *vpnTxn) replace(path string, mode os.FileMode, src io.Reader) error {
 	dir := filepath.Dir(path)
 	if !vpnExists(dir) {
@@ -195,26 +254,7 @@ func (t *vpnTxn) replace(path string, mode os.FileMode, src io.Reader) error {
 	if closeErr != nil {
 		return closeErr
 	}
-	backup := ""
-	if st, e := os.Lstat(path); e == nil {
-		if !st.Mode().IsRegular() {
-			return fmt.Errorf("目标文件类型不支持: %s", path)
-		}
-		backup = name + ".old"
-		if err = os.Link(path, backup); err != nil {
-			return err
-		}
-	} else if !os.IsNotExist(e) {
-		return e
-	}
-	if err = os.Rename(name, path); err != nil {
-		if backup != "" {
-			os.Remove(backup)
-		}
-		return err
-	}
-	t.files = append(t.files, vpnOldFile{path, backup})
-	return nil
+	return t.commitTemp(path, name)
 }
 func (t *vpnTxn) write(path, data string, mode os.FileMode) error {
 	return t.replace(path, mode, strings.NewReader(data))
@@ -269,6 +309,36 @@ func (n *vpnNetwork) locked(refresh bool, fn func() vpnMap) vpnMap {
 	return fn()
 }
 
+func (n *vpnNetwork) mihomoTransport(sockPath string) *http.Transport {
+	n.sockMu.Lock()
+	defer n.sockMu.Unlock()
+	if n.sockTransports == nil {
+		n.sockTransports = map[string]*http.Transport{}
+	}
+	if tr, ok := n.sockTransports[sockPath]; ok {
+		return tr
+	}
+	tr := &http.Transport{
+		MaxIdleConnsPerHost: 2,
+		IdleConnTimeout:     30 * time.Second,
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", sockPath)
+		},
+	}
+	n.sockTransports[sockPath] = tr
+	return tr
+}
+
+func (n *vpnNetwork) closeMihomoIdle() {
+	sockPath := n.path("/run/mu300-vpn/mihomo-control.sock")
+	n.sockMu.Lock()
+	tr := n.sockTransports[sockPath]
+	n.sockMu.Unlock()
+	if tr != nil {
+		tr.CloseIdleConnections()
+	}
+}
+
 func (n *vpnNetwork) mihomoRequest(method, path string, body vpnMap, timeout time.Duration) (int, vpnMap) {
 	var stream io.Reader
 	if body != nil {
@@ -279,17 +349,24 @@ func (n *vpnNetwork) mihomoRequest(method, path string, body vpnMap, timeout tim
 		return 0, nil
 	}
 	req.Header.Set("Content-Type", "application/json")
-	transport := &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "unix", n.path("/run/mu300-vpn/mihomo-control.sock"))
-	}}
-	client := http.Client{Transport: transport, Timeout: timeout}
+	tr := n.mihomoTransport(n.path("/run/mu300-vpn/mihomo-control.sock"))
+	client := http.Client{Transport: tr, Timeout: timeout}
 	resp, err := client.Do(req)
 	if err != nil {
+		tr.CloseIdleConnections()
 		return 0, nil
 	}
 	defer resp.Body.Close()
 	var obj vpnMap
-	_ = json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&obj)
+	if method == "GET" && path == "/connections" {
+		var conns mihomoConnsResp
+		if json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&conns) == nil {
+			obj = vpnMap{"connections": conns.Connections}
+		}
+	} else {
+		_ = json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&obj)
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	return resp.StatusCode, obj
 }
 
@@ -348,11 +425,13 @@ func (n *vpnNetwork) restart(profile string, wait bool) error {
 			return err
 		}
 	}
+	n.closeMihomoIdle()
 	if profile != "" {
 		_, err = n.cmd(15, "/opt/mu300/bin/mu300-vpn", "use", profile)
 	} else {
 		_, err = n.cmd(25, "systemctl", "restart", "mu300-vpn.service")
 	}
+	n.closeMihomoIdle()
 	if err != nil {
 		return fmt.Errorf("服务重启失败: %w", err)
 	}

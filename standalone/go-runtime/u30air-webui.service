@@ -11,8 +11,8 @@ ExecStart=/opt/mu300/bin/u30air-panel
 Environment=GOMEMLIMIT=48MiB
 Restart=always
 RestartSec=5
-MemoryHigh=64M
-MemoryMax=128M
+MemoryHigh=96M
+MemoryMax=192M
 StandardOutput=journal
 StandardError=journal
 

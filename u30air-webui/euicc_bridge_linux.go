@@ -209,7 +209,7 @@ func euSendFIFO(ctx context.Context, dir, cmd string, seconds int, busy func() b
 	if err != nil || n != len(request) {
 		return "", errors.New("AT 通道写入失败")
 	}
-	expires := time.NewTimer(time.Duration(seconds+12) * time.Second)
+	expires := time.NewTimer(time.Duration(seconds+31) * time.Second)
 	defer expires.Stop()
 	tick := time.NewTicker(8 * time.Millisecond)
 	defer tick.Stop()
@@ -222,7 +222,11 @@ func euSendFIFO(ctx context.Context, dir, cmd string, seconds int, busy func() b
 		case <-tick.C:
 			data, e := os.ReadFile(answer)
 			if e == nil {
-				return strings.TrimSpace(strings.ReplaceAll(string(data), "\r", "")), nil
+				reply := strings.TrimSpace(strings.ReplaceAll(string(data), "\r", ""))
+				if reply == "" {
+					return "", errors.New("AT 命令响应超时")
+				}
+				return reply, nil
 			}
 			if !os.IsNotExist(e) {
 				return "", e

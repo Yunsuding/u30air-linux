@@ -14,16 +14,17 @@ type euExchange func(context.Context, string, []string, M) (M, error)
 // One lpac v2.3.0 command, driven synchronously by os/exec's stdout writer.
 // driver/http/stdio.c sends one JSON line, then waits for a line on stdin.
 type euStdio struct {
-	ctx      context.Context
-	in       io.WriteCloser
-	args     []string
-	proxy    string
-	exchange euExchange
-	download bool
-	failed   bool
-	canceled bool
-	count    int
-	receipts map[[32]byte]bool
+	ctx          context.Context
+	in           io.WriteCloser
+	args         []string
+	proxy        string
+	exchange     euExchange
+	download     bool
+	packageStage bool
+	failed       bool
+	canceled     bool
+	count        int
+	receipts     map[[32]byte]bool
 }
 
 // EOF makes lpac fail the exchange and lets it finish local card cleanup.
@@ -51,7 +52,13 @@ func (s *euStdio) accept(payload M) bool {
 			s.canceled = true // Native cleanup after an eUICC/SM-DP+ refusal.
 			return true
 		}
-		return s.count < len(euDownloadSteps) && strings.HasSuffix(url, euES9Path+euDownloadSteps[s.count])
+		if s.count < len(euDownloadSteps) && strings.HasSuffix(url, euES9Path+euDownloadSteps[s.count]) {
+			if strings.HasSuffix(url, euES9Path+"getBoundProfilePackage") {
+				s.packageStage = true
+			}
+			return true
+		}
+		return false
 	}
 	if !strings.HasSuffix(url, euES9Path+"handleNotification") || s.count > 0 && !slices.Contains(s.args, "-a") {
 		return false
