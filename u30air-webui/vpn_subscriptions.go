@@ -73,6 +73,8 @@ func vpnShouldDirectRetry(err error, statusCode int) bool {
 	var pathErr *os.PathError
 	var syntaxErr *json.SyntaxError
 	var typeErr *json.UnmarshalTypeError
+	var escErr url.EscapeError
+	var invHost url.InvalidHostError
 	if errors.Is(err, errVPNDeterministic) ||
 		errors.Is(err, context.Canceled) ||
 		errors.Is(err, http.ErrUseLastResponse) ||
@@ -82,11 +84,16 @@ func vpnShouldDirectRetry(err error, statusCode int) bool {
 		errors.As(err, &hostErr) ||
 		errors.As(err, &pathErr) ||
 		errors.As(err, &syntaxErr) ||
-		errors.As(err, &typeErr) {
+		errors.As(err, &typeErr) ||
+		errors.As(err, &escErr) ||
+		errors.As(err, &invHost) {
 		return false
 	}
 	var urlErr *url.Error
 	if errors.As(err, &urlErr) {
+		if urlErr.Op == "parse" {
+			return false
+		}
 		if urlErr.Timeout() {
 			return true
 		}
@@ -125,7 +132,12 @@ func vpnShouldDirectRetry(err error, statusCode int) bool {
 		return true
 	}
 	msg := strings.ToLower(err.Error())
-	for _, kw := range []string{"timeout", "timed out", "connection refused", "connection reset", "broken pipe", "network is unreachable", "no such host", "proxy", "tls handshake timeout", "eof"} {
+	for _, det := range []string{"failed to parse location header", "invalid control character", "missing protocol scheme", "unsupported protocol scheme"} {
+		if strings.Contains(msg, det) {
+			return false
+		}
+	}
+	for _, kw := range []string{"i/o timeout", "dial tcp timeout", "client.timeout", "tls handshake timeout", "timed out", "connection refused", "connection reset", "broken pipe", "network is unreachable", "no such host", "proxyconnect", "proxy error", "proxy broken", "unexpected eof", "eof"} {
 		if strings.Contains(msg, kw) {
 			return true
 		}

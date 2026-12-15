@@ -542,7 +542,7 @@ func TestVPNDownloadFallbackAndSubIDValidation(t *testing.T) {
 	}
 
 	var tlsConns atomic.Int32
-	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	tlsSrv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, vpnFixture)
 	}))
 	tlsSrv.Config.ConnState = func(_ net.Conn, s http.ConnState) {
@@ -550,9 +550,21 @@ func TestVPNDownloadFallbackAndSubIDValidation(t *testing.T) {
 			tlsConns.Add(1)
 		}
 	}
+	tlsSrv.StartTLS()
 	defer tlsSrv.Close()
 	if _, err := vpnDownload(tlsSrv.URL, false); err == nil || !strings.Contains(err.Error(), "TLS") || tlsConns.Load() != 1 {
 		t.Fatalf("expected immediate TLS verification failure without direct retry, got err=%v conns=%d", err, tlsConns.Load())
+	}
+
+	var badRedirHits atomic.Int32
+	badRedirSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		badRedirHits.Add(1)
+		w.Header().Set("Location", "http://proxy\x7f/timeout")
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer badRedirSrv.Close()
+	if _, err := vpnDownload(badRedirSrv.URL, false); err == nil || badRedirHits.Load() != 1 {
+		t.Fatalf("expected malformed redirect containing proxy/timeout not to retry direct, got err=%v hits=%d", err, badRedirHits.Load())
 	}
 }
 
@@ -617,6 +629,8 @@ func TestVPNUpdateDirectFallback(t *testing.T) {
 		vpnShouldDirectRetry(&url.Error{Op: "Get", URL: "https://example.invalid", Err: &net.OpError{Op: "dial", Err: syscall.EINVAL}}, 0) ||
 		vpnShouldDirectRetry(&url.Error{Op: "Get", URL: "https://example.invalid", Err: &net.OpError{Op: "dial", Err: os.NewSyscallError("connect", syscall.EACCES)}}, 0) ||
 		vpnShouldDirectRetry(&url.Error{Op: "Get", URL: "https://example.invalid", Err: errors.New("stopped after 10 redirects")}, 0) ||
+		vpnShouldDirectRetry(&url.Error{Op: "parse", URL: "http://proxy\x7f/timeout", Err: errors.New("invalid control character in URL")}, 0) ||
+		vpnShouldDirectRetry(&url.Error{Op: "Get", URL: "https://example.invalid", Err: errors.New(`failed to parse Location header "http://proxy\x7f/timeout"`)}, 0) ||
 		vpnShouldDirectRetry(&net.OpError{Op: "dial"}, 0) ||
 		vpnShouldDirectRetry(syscall.EACCES, 0) ||
 		vpnShouldDirectRetry(nil, 403) ||

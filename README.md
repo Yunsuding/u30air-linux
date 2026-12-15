@@ -92,6 +92,18 @@ The Go console and IMS service run without Python. The platform still uses syste
 - **Routing and Wi-Fi** — Combine Mihomo subscriptions, assign per-client IPv4 and IPv6 policies, manage hotspots and inspect connected devices.
 - **Power and system** — Set charging thresholds and plug-in discharge policies, inspect thermal sensors and adjust CPU, LED and Wi-Fi idle settings.
 
+### Choosing between Dual-Standby and Wi-Fi Calling
+
+- **How they differ** — Wi-Fi Calling (`mu300-ims-go`) only reads SIM 2 over the local AT/APDU channel for EAP-AKA authentication and carries all SWu and IMS traffic over SIM 1 data; it does **not** require SIM 2 cellular RF. Experimental **Dual-Standby (`sim2-standby=1`, off by default)** keeps SIM 1 as the sole data SIM (`sipa_eth0`) while bringing up SIM 2 cellular RF on cold boot strictly to receive cellular SMS on the currently enabled SIM 2 profile (`sipa_eth8` stays `DOWN` with zero IP, route or cellular data usage).
+
+| Your SIM 2 scenario | Recommended mode | Notes & limits |
+|---|---|---|
+| All SIM 2 profiles support Wi-Fi Calling | **Normal mode (Dual-Standby off) + single- or experimental multi-line VoWiFi** | Keeps SIM 2 cellular RF off to save power without lockouts; multi-line standby time-shares profile authentication across separate IMS sessions (not hardware MEP) and requires per-carrier verification |
+| A SIM 2 profile cannot use VoWiFi and needs continuous cellular SMS while keeping SIM 1 online | **Enable Dual-Standby (`sim2-standby=1`)** | SIM 1 provides 5G data while the single active SIM 2 profile stays registered on cellular for SMS; after per-boot confirmation, you may also run single-line VoWiFi on that **same enabled profile** |
+| Mostly VoWiFi profiles, with occasional OTP needs on a cellular-only profile | **Normal mode (Dual-Standby off) + on-demand flash-switch** | Stay in normal mode for VoWiFi and trigger a flash-switch only when cellular OTP reception is needed |
+
+- **Mutual exclusivity and how to exit** — Because a physical eUICC can enable only one profile at a time, Dual-Standby cannot keep one cellular-only profile camped on SIM 2 while switching to other profiles for multi-line VoWiFi. For the current boot, Dual-Standby locks SIM switching, quota auto-switch, SIM 2 APN/data edits, cellular outbound sends, eSIM profile changes/downloads and multi-line standby. To switch eSIM profiles or return to normal mode, disable Dual-Standby in the Network tab and perform a normal reboot (see [Dual-Standby rules (中文)](standalone/GO.md#ubuntu-双卡双待实验功能默认关闭)).
+
 ## 📸 Screenshots
 
 | **Overview Dashboard (5G SA, Live Throughput & 0mA Bypass)** | **Reader-Free Web eSIM QR Provisioning (`lpac` + Offline `jsQR`)** |

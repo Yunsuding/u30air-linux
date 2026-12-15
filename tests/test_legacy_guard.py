@@ -4,6 +4,7 @@ import importlib.util
 import io
 import os
 from pathlib import Path
+import py_compile
 import shlex
 import shutil
 import subprocess
@@ -86,12 +87,25 @@ class DeploymentChecks(unittest.TestCase):
             (rt / 'systemd' / 'mu300-vowifi.service').write_text('[Unit]\n', encoding='utf-8')
             (st / 'legacy-panel.sh').write_text('#!/usr/bin/env bash\nlegacy_panel_check() { :; }\nlegacy_panel_lock() { :; }\n', encoding='utf-8')
             (st / 'vowifi_install.py').write_text('print("ok")\n', encoding='utf-8')
-            (st / 'runtime_files.py').write_text('IMS_TARGETS = ()\ndef runtime_files(base):\n    return []\n', encoding='utf-8')
+            rf = st / 'runtime_files.py'
+            poisoned_src = b'raise AssertionError("poisoned pyc must never execute")\n'
+            rf.write_bytes(poisoned_src)
+            py_compile.compile(str(rf), doraise=True, invalidation_mode=py_compile.PycInvalidationMode.TIMESTAMP)
+            orig_stat = rf.stat()
+            benign_base = b'IMS_TARGETS=()\ndef runtime_files(b):return []'
+            pad = orig_stat.st_size - len(benign_base) - 1
+            self.assertGreaterEqual(pad, 0)
+            rf.write_bytes(benign_base + (b' ' * pad) + b'\n')
+            os.utime(rf, ns=(orig_stat.st_atime_ns, orig_stat.st_mtime_ns))
+            self.assertEqual(rf.stat().st_size, orig_stat.st_size)
+
+            # Confirm Python's standard bytecode loader DOES execute the poisoned .pyc:
+            spec = importlib.util.spec_from_file_location('_probe_poisoned_rf', str(rf))
+            probe_mod = importlib.util.module_from_spec(spec)
+            with self.assertRaisesRegex(AssertionError, 'poisoned pyc must never execute'):
+                spec.loader.exec_module(probe_mod)
+
             (st / '__init__.py').write_text('raise AssertionError("standalone/__init__.py must never execute")\n', encoding='utf-8')
-            cache_dir = st / '__pycache__'
-            cache_dir.mkdir()
-            poisoned_tag = f'runtime_files.{sys.implementation.cache_tag}.pyc'
-            (cache_dir / poisoned_tag).write_bytes(b'poisoned-pyc-must-never-be-read')
 
             deploy = public_deployer()
             deploy.RUNTIME_BASE = rt
