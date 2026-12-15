@@ -236,3 +236,47 @@ func TestMultilineResetsGlobalProxyAndRouteMode(t *testing.T) {
 		t.Fatalf("lineB inherited global socks5/route settings: cfg=%+v underlay=%+v", lineB.cfg, lineB.underlay)
 	}
 }
+
+func TestMultilineSharedSocks5PasswordAuthorization(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("MU300_VOWIFI_PROFILES_DIR", dir)
+	cids := []string{
+		"894450123456789001",
+		"894450123456789002",
+		"894450123456789003",
+		"894450123456789004",
+		"894450123456789005",
+		"894450123456789006",
+	}
+	raw, _ := json.Marshal(map[string]any{
+		"slot": 2, "multi_enabled": true, "multi_profiles": cids,
+		"route_mode": "socks5", "socks5_host": "proxy.example", "socks5_port": 1080, "socks5_user": "u1", "socks5_pass": "shared-secret",
+		"card_policies": map[string]any{
+			cids[0]: map[string]any{"route_mode": "socks5", "socks5_host": "PROXY.EXAMPLE", "socks5_port": 1080, "socks5_user": "u1", "socks5_pass": "evil"},
+			cids[1]: map[string]any{"route_mode": "auto", "socks5_host": "proxy.example", "socks5_port": 1080, "socks5_user": "u1"},
+			cids[2]: map[string]any{"route_mode": "socks5", "socks5_host": "proxy.example", "socks5_port": 1081, "socks5_user": "u1"},
+			cids[3]: map[string]any{"route_mode": "socks5", "socks5_host": "proxy.example", "socks5_port": 1080, "socks5_user": "other"},
+			cids[4]: map[string]any{"route_mode": "direct", "socks5_host": "proxy.example", "socks5_port": 1080, "socks5_user": "u1"},
+		},
+	})
+	m := startupManager(t, string(raw), RunOptions{MessagesPath: filepath.Join(dir, "messages"), EventsPath: filepath.Join(dir, "events"), StatusPath: filepath.Join(dir, "status")})
+	l1, l2, l3, l4, l5, l6 := m.group.lines[0], m.group.lines[1], m.group.lines[2], m.group.lines[3], m.group.lines[4], m.group.lines[5]
+	if l1.underlay.socks5Pass != "shared-secret" || l1.routeMode != "socks5" {
+		t.Fatalf("line1 failed shared socks5 pass injection: %+v", l1.underlay)
+	}
+	if l2.underlay.socks5Pass != "shared-secret" || l2.routeMode != "socks5" {
+		t.Fatalf("line2 auto mode failed shared socks5 pass injection: %+v routeMode=%s", l2.underlay, l2.routeMode)
+	}
+	if l3.underlay.socks5Pass != "" {
+		t.Fatalf("line3 port mismatch leaked shared socks5 pass: %+v", l3.underlay)
+	}
+	if l4.underlay.socks5Pass != "" {
+		t.Fatalf("line4 user mismatch leaked shared socks5 pass: %+v", l4.underlay)
+	}
+	if l5.underlay.socks5Pass != "" || l5.routeMode != "direct" {
+		t.Fatalf("line5 direct mode leaked shared socks5 pass: %+v routeMode=%s", l5.underlay, l5.routeMode)
+	}
+	if l6.underlay.socks5Host != "" || l6.underlay.socks5User != "" || l6.underlay.socks5Pass != "" {
+		t.Fatalf("line6 unconfigured policy inherited global socks5 settings: %+v", l6.underlay)
+	}
+}

@@ -428,12 +428,16 @@ func voChange(action string, q M) M {
 		if allowIMS && saveJSON(standbyIMS, 1) != nil {
 			return failure("无法保存本次开机的激活确认")
 		}
+		multiRelated := truth(voConfig()["multi_enabled"]) || len(arr(voLive()["lines"])) > 0
 		simVoiceVersion++
 		if err := voService(action); err != nil {
 			if allowIMS {
 				_ = simRemove(standbyIMS)
 			}
 			return failure("VoWiFi 服务操作失败，请检查服务状态")
+		}
+		if multiRelated {
+			euCachePut(2, nil)
 		}
 		if testRoot == "" {
 			time.Sleep(600 * time.Millisecond)

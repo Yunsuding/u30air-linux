@@ -19,48 +19,299 @@ import (
 
 var euOperationID = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
+const (
+	euCacheFreshTTL = 10 * time.Minute
+	euCacheStaleTTL = 24 * time.Hour
+)
+
+type euCacheDiskRecord struct {
+	Version  int   `json:"version"`
+	Slot     int   `json:"slot"`
+	CachedAt int64 `json:"cached_at"`
+	View     M     `json:"view"`
+}
+
 var euState = struct {
 	sync.Mutex
-	view      [3]M
-	at        [3]time.Time
-	attempted [3]bool
-	job       M
+	view       [3]M
+	at         [3]time.Time
+	gen        [3]uint64
+	refreshing [3]bool
+	diskInfo   [3]os.FileInfo
+	attempted  [3]bool
+	swrWG      sync.WaitGroup
+	job        M
 	// Keep only IDs after a job is replaced. Never retain activation codes.
 	accepted map[string]bool
 	request  [sha256.Size]byte
 }{job: M{"running": false, "slot": 2, "phase": "idle", "smdp": "", "msg": "", "ok": nil, "error": "", "apdu_count": 0, "logs": []string{}, "started_at": 0, "finished_at": 0, "new_iccid": "", "new_iccid_masked": ""}}
 
-func euCacheGet(slot int) M {
+func euCachePath(slot int) string {
+	return fmt.Sprintf("/run/mu300/euicc-cache-slot%d.json", slot)
+}
+
+func euViewEnabledICCID(view M) string {
+	if cid := str(view["enabled_iccid"]); cid != "" {
+		return cid
+	}
+	for _, raw := range arr(view["profiles"]) {
+		p := obj(raw)
+		if truth(p["enabled"]) {
+			return str(p["iccid"])
+		}
+	}
+	return ""
+}
+
+func euCacheClearLocked(slot int) {
+	if slot != 1 && slot != 2 {
+		return
+	}
+	euState.gen[slot]++
+	euState.view[slot] = nil
+	euState.at[slot] = time.Time{}
+	euState.diskInfo[slot] = nil
+	_ = os.Remove(pathFor(euCachePath(slot)))
+}
+
+func euCacheWriteLocked(slot int, view M) time.Time {
+	now := time.Now()
+	cloned := maps.Clone(view)
+	rec := euCacheDiskRecord{Version: 1, Slot: slot, CachedAt: now.Unix(), View: cloned}
+	var fi os.FileInfo
+	if data, err := json.Marshal(rec); err == nil {
+		if err = writeAtomic(euCachePath(slot), append(data, '\n'), 0600); err == nil {
+			fi, _ = os.Stat(pathFor(euCachePath(slot)))
+		}
+	}
+	euState.gen[slot]++
+	euState.view[slot] = cloned
+	euState.at[slot] = now
+	euState.diskInfo[slot] = fi
+	return now
+}
+
+func euCacheLoadLocked(slot int) (M, time.Time) {
+	if slot != 1 && slot != 2 {
+		return nil, time.Time{}
+	}
+	fi, err := os.Stat(pathFor(euCachePath(slot)))
+	if err != nil {
+		if euState.view[slot] != nil || !euState.at[slot].IsZero() || euState.diskInfo[slot] != nil {
+			euState.gen[slot]++
+		}
+		euState.view[slot] = nil
+		euState.at[slot] = time.Time{}
+		euState.diskInfo[slot] = nil
+		return nil, time.Time{}
+	}
+	if euState.view[slot] != nil && euState.diskInfo[slot] != nil &&
+		os.SameFile(euState.diskInfo[slot], fi) &&
+		euState.diskInfo[slot].ModTime().Equal(fi.ModTime()) &&
+		euState.diskInfo[slot].Size() == fi.Size() {
+		return euState.view[slot], euState.at[slot]
+	}
+	raw, err := os.ReadFile(pathFor(euCachePath(slot)))
+	var rec euCacheDiskRecord
+	if err != nil || json.Unmarshal(raw, &rec) != nil || rec.Version != 1 || rec.Slot != slot ||
+		rec.CachedAt <= 0 || !truth(rec.View["ok"]) || truth(rec.View["partial"]) {
+		euCacheClearLocked(slot)
+		return nil, time.Time{}
+	}
+	ts := time.Unix(rec.CachedAt, 0)
+	age := time.Since(ts)
+	if age < -60*time.Second || age >= euCacheStaleTTL {
+		euCacheClearLocked(slot)
+		return nil, time.Time{}
+	}
+	euState.gen[slot]++
+	euState.view[slot] = rec.View
+	euState.at[slot] = ts
+	euState.diskInfo[slot] = fi
+	return rec.View, ts
+}
+
+func euCacheUsableLocked(slot int, view M, at time.Time, maxAge time.Duration) bool {
+	if view == nil || !truth(view["ok"]) || truth(view["partial"]) || at.IsZero() {
+		return false
+	}
+	age := time.Since(at)
+	if age < -60*time.Second || age >= maxAge {
+		return false
+	}
+	if euSwitchBusy(pathFor) {
+		return false
+	}
+	if num(euState.job["slot"], 0) == slot && (truth(euState.job["running"]) || truth(euState.job["needs_confirmation"])) {
+		return false
+	}
+	if slot == 2 {
+		if voPending() || len(arr(voLive()["lines"])) > 0 {
+			return false
+		}
+		live := voLive()
+		if num(live["slot"], 0) == 2 && str(live["iccid_masked"]) != "" && truth(view["profiles_ok"]) {
+			enabled := euViewEnabledICCID(view)
+			if enabled == "" || simMaskICCID(enabled) != str(live["iccid_masked"]) {
+				euCacheClearLocked(slot)
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func euCacheGetMaxAge(slot int, maxAge time.Duration) (M, time.Time) {
+	if slot != 1 && slot != 2 {
+		return nil, time.Time{}
+	}
 	euState.Lock()
 	defer euState.Unlock()
-	if time.Since(euState.at[slot]) >= 20*time.Second {
+	view, at := euCacheLoadLocked(slot)
+	if !euCacheUsableLocked(slot, view, at, maxAge) {
+		return nil, time.Time{}
+	}
+	return maps.Clone(view), at
+}
+
+func euCachedViewRaw(slot int, maxAge time.Duration) M {
+	if slot != 1 && slot != 2 {
 		return nil
 	}
-	return maps.Clone(euState.view[slot])
+	euState.Lock()
+	defer euState.Unlock()
+	view, at := euCacheLoadLocked(slot)
+	if view == nil || !truth(view["ok"]) || truth(view["partial"]) || at.IsZero() {
+		return nil
+	}
+	age := time.Since(at)
+	if age < -60*time.Second || age >= maxAge {
+		return nil
+	}
+	return maps.Clone(view)
 }
+
+func euCacheGet(slot int) M {
+	view, _ := euCacheGetMaxAge(slot, euCacheFreshTTL)
+	return view
+}
+
 func euCachedProfiles() []M {
 	euState.Lock()
 	defer euState.Unlock()
 	var out []M
 	for slot := 1; slot <= 2; slot++ {
-		for _, p := range arr(euState.view[slot]["profiles"]) {
+		view, at := euCacheLoadLocked(slot)
+		if view == nil || time.Since(at) >= euCacheStaleTTL {
+			continue
+		}
+		for _, p := range arr(view["profiles"]) {
 			out = append(out, obj(p))
 		}
 	}
 	return out
 }
+
 func euCachePut(slot int, view M) {
+	if slot != 1 && slot != 2 {
+		return
+	}
 	euState.Lock()
 	defer euState.Unlock()
 	if truth(view["ok"]) {
 		euState.attempted[slot] = false
 	}
 	if !truth(view["ok"]) || truth(view["partial"]) {
-		euState.view[slot] = nil
+		euCacheClearLocked(slot)
 		return
 	}
-	euState.view[slot] = maps.Clone(view)
-	euState.at[slot] = time.Now()
+	euCacheWriteLocked(slot, view)
+}
+
+func euCachePutIfGen(slot int, view M, gen uint64) bool {
+	if slot != 1 && slot != 2 {
+		return false
+	}
+	euState.Lock()
+	defer euState.Unlock()
+	_, _ = euCacheLoadLocked(slot)
+	if euState.gen[slot] != gen || !truth(view["ok"]) || truth(view["partial"]) || euSwitchBusy(pathFor) {
+		return false
+	}
+	if num(euState.job["slot"], 0) == slot && (truth(euState.job["running"]) || truth(euState.job["needs_confirmation"])) {
+		return false
+	}
+	if slot == 2 && (voPending() || len(arr(voLive()["lines"])) > 0) {
+		return false
+	}
+	euState.attempted[slot] = false
+	euCacheWriteLocked(slot, view)
+	return true
+}
+
+func euCacheInvalidateAll() {
+	euCachePut(1, nil)
+	euCachePut(2, nil)
+}
+
+func euAttachCacheMeta(r M, cached, stale, refreshing bool, at time.Time) M {
+	if !truth(r["ok"]) {
+		return r
+	}
+	r["cached"] = cached
+	r["stale"] = stale
+	r["refreshing"] = refreshing
+	if !at.IsZero() {
+		r["cached_at"] = at.Unix()
+	}
+	return r
+}
+
+func euTriggerSWR(slot int, gen uint64, quiet bool) bool {
+	if slot != 1 && slot != 2 {
+		return false
+	}
+	euState.Lock()
+	if euState.refreshing[slot] {
+		euState.Unlock()
+		return true
+	}
+	if euState.gen[slot] != gen || euSwitchBusy(pathFor) || simVoiceBusy() ||
+		(num(euState.job["slot"], 0) == slot && (truth(euState.job["running"]) || truth(euState.job["needs_confirmation"]))) ||
+		(slot == 2 && (voPending() || len(arr(voLive()["lines"])) > 0)) {
+		euState.Unlock()
+		return false
+	}
+	euState.refreshing[slot] = true
+	euState.swrWG.Add(1)
+	euState.Unlock()
+
+	go func() {
+		defer func() {
+			euState.Lock()
+			euState.refreshing[slot] = false
+			euState.Unlock()
+			euState.swrWG.Done()
+		}()
+		unlock, err := simATGuard(slot, 2)
+		if err != nil {
+			return
+		}
+		defer unlock()
+		var s euSession
+		if quiet {
+			s, err = voQuietOpen(slot)
+		} else {
+			s, err = euOpen(slot, nil, true)
+		}
+		if err != nil {
+			return
+		}
+		view := euOverview(s, slot)
+		s.close()
+		euCachePutIfGen(slot, view, gen)
+	}()
+	return true
 }
 func euJobStatus() M {
 	euState.Lock()
@@ -107,7 +358,14 @@ func euWith(slot int, progress euProgress, noReset bool, fn func(euSession) M) M
 
 func euEnrich(raw M) M {
 	r := maps.Clone(raw)
+	if v, ok := r["slot"]; ok && v != nil {
+		r["slot"] = num(v, 0)
+	}
 	labels, phones, owners := simContactIndex(voLive(), false)
+	simDBLock.Lock()
+	nick := obj(simMap(readJSON(euMetaFile))["nicknames"])
+	cards := obj(simCardDB()["cards"])
+	simDBLock.Unlock()
 	for _, key := range []string{"profiles", "notifications"} {
 		rows := []any{}
 		for _, item := range arr(raw[key]) {
@@ -117,6 +375,7 @@ func euEnrich(raw M) M {
 			ph := phones[identity]
 			row["phone"] = ph
 			if key == "profiles" {
+				row["nickname"] = simFirst(nick[cid], obj(cards[cid])["nickname"], row["chip_nickname"], row["nickname"])
 				row["line_id"] = voLineID(cid)
 				row["msisdn"] = ph
 				if owner, known := owners[im]; known && (owner == "" || owner != cid) {
@@ -134,7 +393,7 @@ func euEnrich(raw M) M {
 }
 func euView(slot int, force bool) M {
 	if !force {
-		if cached := euCacheGet(slot); cached != nil {
+		if cached, _ := euCacheGetMaxAge(slot, euCacheFreshTTL); cached != nil {
 			return euEnrich(cached)
 		}
 	}
@@ -356,6 +615,12 @@ func euChange(slot int, verb string, q M, postDownload, autoReset bool) (res M) 
 		simProbe(slot, false, true)
 	}
 	view := euView(slot, true)
+	if truth(view["ok"]) {
+		euState.Lock()
+		at := euState.at[slot]
+		euState.Unlock()
+		euAttachCacheMeta(view, false, false, false, at)
+	}
 	res["overview"] = view
 	if paused && (verb == "disable" || verb == "delete") && truth(view["profiles_ok"]) {
 		for _, raw := range arr(view["profiles"]) {
@@ -445,6 +710,7 @@ func euStartDownload(slot int, q M, async bool) M {
 		"apdu_count": 0, "started_at": now.Unix(), "finished_at": 0, "ok": nil, "error": "", "new_iccid": "", "new_iccid_masked": "",
 		"enable_result": nil, "notification_sync": nil, "warning": "", "needs_confirmation": false, "logs": []string{"[" + now.Format("15:04:05") + "] 启动写卡任务"}}
 	euState.Unlock()
+	euCachePut(slot, nil)
 	progress := func(phase, msg string, count int) {
 		euState.Lock()
 		defer euState.Unlock()
@@ -582,12 +848,38 @@ func euAPI(method string, q M) M {
 		return euStartDownload(slot, q, true)
 	case "overview":
 		force := truth(q["force"])
-		quiet := q["no_reset"] == true || slot == 2 && (simStandbyActive() || voPending() || len(arr(voLive()["lines"])) > 0)
+		multiActive := slot == 2 && (voPending() || len(arr(voLive()["lines"])) > 0)
+		quiet := q["no_reset"] == true || slot == 2 && simStandbyActive() || multiActive
+		if !force && !multiActive {
+			euState.Lock()
+			raw, at := euCacheLoadLocked(slot)
+			usable := euCacheUsableLocked(slot, raw, at, euCacheStaleTTL)
+			var cloned M
+			var gen uint64
+			var alreadyRef bool
+			if usable {
+				cloned = maps.Clone(raw)
+				gen = euState.gen[slot]
+				alreadyRef = euState.refreshing[slot]
+			}
+			euState.Unlock()
+			if usable {
+				stale := time.Since(at) >= euCacheFreshTTL
+				refreshing := false
+				if stale {
+					refreshing = euTriggerSWR(slot, gen, quiet) || alreadyRef
+				}
+				view := euAttachCacheMeta(euEnrich(cloned), true, stale, refreshing, at)
+				view["download"] = euJobStatus()
+				view["download_proxies"] = euHTTPSChoices()
+				return view
+			}
+		}
 		var view M
 		if quiet {
 			view = voQuietOverview(slot)
 		} else {
-			view = euView(slot, force)
+			view = euView(slot, true)
 		}
 		if !quiet && force && !voPending() && !truth(voConfig()["multi_enabled"]) && !truth(view["ok"]) && truth(view["can_reset"]) && simActive() == 3-slot {
 			release, err := euBeginWrite()
@@ -620,6 +912,12 @@ func euAPI(method string, q M) M {
 		if force {
 			euCheckRecovered(slot, view)
 		}
+		if truth(view["ok"]) {
+			euState.Lock()
+			at := euState.at[slot]
+			euState.Unlock()
+			euAttachCacheMeta(view, false, false, false, at)
+		}
 		view["download"] = euJobStatus()
 		view["download_proxies"] = euHTTPSChoices()
 		return view
@@ -629,8 +927,28 @@ func euAPI(method string, q M) M {
 		}
 		r := simSaveCard(M{"slot": slot, "iccid": q["iccid"], "phone": q["phone"]})
 		if truth(r["ok"]) {
-			euCachePut(slot, nil)
-			r["overview"] = euView(slot, true)
+			multiActive := slot == 2 && (voPending() || len(arr(voLive()["lines"])) > 0)
+			if multiActive {
+				euCachePut(slot, nil)
+				ov := voQuietOverview(slot)
+				euState.Lock()
+				at := euState.at[slot]
+				euState.Unlock()
+				r["overview"] = euAttachCacheMeta(ov, false, false, false, at)
+			} else if raw, at := euCacheGetMaxAge(slot, euCacheFreshTTL); raw != nil {
+				r["overview"] = euAttachCacheMeta(euEnrich(raw), true, false, false, at)
+			} else {
+				var ov M
+				if slot == 2 && simStandbyActive() {
+					ov = voQuietOverview(slot)
+				} else {
+					ov = euView(slot, true)
+				}
+				euState.Lock()
+				freshAt := euState.at[slot]
+				euState.Unlock()
+				r["overview"] = euAttachCacheMeta(ov, false, false, false, freshAt)
+			}
 			r["phone"] = simCardPhones()[str(q["iccid"])]
 		}
 		return r
@@ -690,7 +1008,14 @@ func euAPI(method string, q M) M {
 		})
 		euCachePut(slot, nil)
 		if verb == "nickname" && truth(res["ok"]) {
-			res["overview"] = euView(slot, true)
+			ov := euView(slot, true)
+			if truth(ov["ok"]) {
+				euState.Lock()
+				at := euState.at[slot]
+				euState.Unlock()
+				euAttachCacheMeta(ov, false, false, false, at)
+			}
+			res["overview"] = ov
 		}
 		return res
 	}

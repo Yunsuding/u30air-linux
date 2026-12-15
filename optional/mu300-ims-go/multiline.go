@@ -51,6 +51,7 @@ func (m *DaemonManager) configureLines() error {
 	// Global carrier/SMSC and proxy overrides for a single SIM cannot safely be
 	// inherited by unrelated subscriptions. Use per-card policy or PLMN.
 	settings := *m.startup
+	settings.multi = true
 	settings.fields = maps.Clone(m.startup.fields)
 	for _, key := range strings.Fields("epdg_host ims_domain apn smsc epdg_port force_natt ip_family pdn_type dh_group ipsec_3gpp sip_transport dpd_interval nat_keepalive reg_expires route_mode socks5_host socks5_port socks5_user socks5_pass") {
 		delete(settings.fields, key)

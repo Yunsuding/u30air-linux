@@ -4,7 +4,24 @@
 let esimOverviewCache = null;
 let esimOverviewReqSeq = 0;
 let esimOverviewPendingSlot = null;
+let esimSwrTimer = null;
 let jsqrLoadPromise = null;
+
+function clearEsimSwrTimer() {
+  if (esimSwrTimer) {
+    if (typeof clearTimeout === 'function') clearTimeout(esimSwrTimer);
+    esimSwrTimer = null;
+  }
+}
+
+function formatEsimCacheAge(tsSec) {
+  const sec = Number(tsSec);
+  if (!Number.isFinite(sec) || sec <= 0) return '已缓存';
+  const diff = Math.max(0, Math.floor(Date.now() / 1000 - sec));
+  if (diff < 60) return '刚刚更新';
+  if (diff < 3600) return `${Math.floor(diff / 60)} 分钟前`;
+  return `${Math.floor(diff / 3600)} 小时前`;
+}
 
 function normalizeEsimSlot(value) {
   if (value === 1 || value === '1') return 1;
@@ -57,7 +74,7 @@ async function jumpToEsimTab(slotNum = 2) {
 }
 
 function onEsimSlotChange() {
-  return loadEsimOverview(true);
+  return loadEsimOverview(false);
 }
 
 function copyEsimEid() {
@@ -402,12 +419,13 @@ async function resetStandbyEsimSlot() {
   }, '⏳ 复位中...', 'euicc.sim_reset');
 }
 
-async function loadEsimOverview(force = false, afterDownload = false) {
+async function loadEsimOverview(force = false, afterDownload = false, quietSwr = false) {
+  clearEsimSwrTimer();
   const revision = sim2Standby.revision;
   renderEsimStandbyProtection();
   gateEsimForwardConfig();
   const slot = getSelectedEsimSlot();
-  if (esimOverviewPendingSlot !== slot && normalizeEsimSlot(esimOverviewCache?.slot) !== slot) {
+  if (!quietSwr && esimOverviewPendingSlot !== slot && normalizeEsimSlot(esimOverviewCache?.slot) !== slot) {
     esimOverviewCache = null;
     renderSelectedEsimPhone();
     const title = document.getElementById('esim-hero-active-card');
@@ -416,6 +434,11 @@ async function loadEsimOverview(force = false, afterDownload = false) {
     if (chip) {
       chip.className = '';
       chip.innerText = '等待读取芯片…';
+    }
+    const cacheMeta = document.getElementById('esim-cache-meta');
+    if (cacheMeta) {
+      cacheMeta.textContent = '';
+      cacheMeta.classList.add('hidden');
     }
     const count = document.getElementById('esim-tab-prof-count');
     if (count) count.innerText = '--';
@@ -431,7 +454,11 @@ async function loadEsimOverview(force = false, afterDownload = false) {
   const reqSeq = ++esimOverviewReqSeq;
   esimOverviewPendingSlot = slot;
   const btn = document.getElementById('btn-esim-refresh');
-  if (btn && force) { btn.disabled = true; (document.getElementById('eu-refresh-label') || btn).innerText = '读取中…'; }
+  const cacheBtn = document.getElementById('btn-esim-cache-refresh');
+  if (force) {
+    if (btn) { btn.disabled = true; (document.getElementById('eu-refresh-label') || btn).innerText = '读卡中…'; }
+    if (cacheBtn) { cacheBtn.disabled = true; cacheBtn.innerText = '读卡中…'; }
+  }
   try {
     loadSimKeepalive(true);
     if (force) loadVowifiStatus(false, true);
@@ -443,7 +470,7 @@ async function loadEsimOverview(force = false, afterDownload = false) {
     if ((res?.ok || res?.slot != null) && normalizeEsimSlot(res.slot) !== slot) return;
     if (res && res.ok) {
       renderEsimOverview(res, revision);
-      if (force) showToast(res.partial ? `SIM ${slot} 部分列表读取失败，请稍后刷新` : `SIM ${slot} eUICC 芯片与号码列表已刷新`, !res.partial);
+      if (force) showToast(res.partial ? `SIM ${slot} 部分列表读取失败，缓存未更新，请稍后刷新` : `SIM ${slot} eUICC 芯片与缓存已更新`, !res.partial);
     } else {
       esimOverviewCache = null;
       sim2Standby.update(res?.sim2_standby, revision);
@@ -459,7 +486,9 @@ async function loadEsimOverview(force = false, afterDownload = false) {
 function finishEsimOverviewRead() {
   esimOverviewPendingSlot = null;
   const btn = document.getElementById('btn-esim-refresh');
-  if (btn) { btn.disabled = false; (document.getElementById('eu-refresh-label') || btn).innerText = '刷新'; }
+  if (btn) { btn.disabled = false; (document.getElementById('eu-refresh-label') || btn).innerText = '刷新芯片'; }
+  const cacheBtn = document.getElementById('btn-esim-cache-refresh');
+  if (cacheBtn) { cacheBtn.disabled = false; cacheBtn.innerText = '更新芯片缓存'; }
 }
 
 function refreshEsimAfterWrite(slot, overview, reqSeq) {
@@ -474,12 +503,18 @@ function refreshEsimAfterWrite(slot, overview, reqSeq) {
 }
 
 function renderEsimErrorState(slot, errMsg) {
+  clearEsimSwrTimer();
   slot = normalizeEsimSlot(slot);
   if (!slot) return;
   const badge = document.getElementById('esim-chip-badge');
   if (badge) {
     badge.innerText = `SIM ${slot} 未检出 eUICC`;
     badge.className = 'px-2.5 py-0.5 rounded-full text-[11px] font-mono bg-rose-500/15 text-rose-300 border border-rose-500/30';
+  }
+  const cacheMeta = document.getElementById('esim-cache-meta');
+  if (cacheMeta) {
+    cacheMeta.textContent = '';
+    cacheMeta.classList.add('hidden');
   }
   const eidEl = document.getElementById('esim-eid-text');
   if (eidEl) eidEl.innerText = '未检测到 ISD-R 容器';
@@ -630,6 +665,37 @@ function renderEsimOverview(res, revision = sim2Standby.revision) {
   if (badge) {
     badge.innerText = `SIM ${slot} 已就绪`;
     badge.className = 'px-2.5 py-0.5 rounded-full text-[11px] font-mono bg-emerald-500/15 text-emerald-300 border border-emerald-500/30';
+  }
+  const cacheMeta = document.getElementById('esim-cache-meta');
+  clearEsimSwrTimer();
+  if (res.cached === true) {
+    if (cacheMeta) cacheMeta.classList.remove('hidden');
+    if (res.refreshing === true) {
+      if (cacheMeta) {
+        cacheMeta.innerText = '缓存 · 后台同步中…';
+        cacheMeta.title = '已秒开上次芯片缓存，后台正在静默重读物理芯片';
+      }
+      if (typeof setTimeout === 'function') {
+        esimSwrTimer = setTimeout(() => {
+          esimSwrTimer = null;
+          if (isEsimWorkspaceVisible() && isEsimCardSubtab() && getSelectedEsimSlot() === slot && !esimOverviewPendingSlot) {
+            return loadEsimOverview(false, false, true);
+          }
+        }, 4200);
+      }
+    } else if (cacheMeta) {
+      cacheMeta.innerText = res.cached_at ? `缓存 · ${formatEsimCacheAge(res.cached_at)}` : '芯片缓存';
+      cacheMeta.title = '当前展示芯片快照缓存，点击「刷新芯片」或「更新芯片缓存」可手动重读物理芯片';
+    }
+  } else if (res.cached === false) {
+    if (cacheMeta) {
+      cacheMeta.classList.remove('hidden');
+      cacheMeta.innerText = '实时读卡 · 刚刚';
+      cacheMeta.title = '刚刚从物理 eUICC 芯片实时读取并已写入缓存';
+    }
+  } else if (cacheMeta) {
+    cacheMeta.textContent = '';
+    cacheMeta.classList.add('hidden');
   }
 
   const navCnt = document.getElementById('nav-esim-count');
@@ -1615,6 +1681,7 @@ async function openCardInbox(cardKeyOrName, lineID = '') {
 }
 
 function stopVowifiPolling() {
+  clearEsimSwrTimer();
   stopManagedPoll('vowifi_status');
   stopManagedPoll('vowifi_inbox');
 }

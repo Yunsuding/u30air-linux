@@ -429,6 +429,7 @@ func simBegin(q M, flash bool, reason string) M {
 			"ok": nil, "return_on_sms": early, "radio_only": radio, "captured_sms": []M{}, "msg": fmt.Sprintf("正在临时切往 SIM %d 驻网接码", target), "error": ""}
 		simState.Unlock()
 		started = true
+		euCacheInvalidateAll()
 		go func() {
 			res := simFlashWorker(ctx, orig, target, duration, early, radio)
 			cancel()
@@ -443,6 +444,7 @@ func simBegin(q M, flash bool, reason string) M {
 	simState.live = M{"running": true, "phase": "preparing", "from_slot": orig, "target_slot": target, "started_at": now.Unix(), "finished_at": 0, "ok": nil, "msg": fmt.Sprintf("正在准备切换至 SIM %d", target), "error": "", "reason": reason}
 	simState.Unlock()
 	started = true
+	euCacheInvalidateAll()
 	go func() {
 		defer simChangeLock.Unlock()
 		res := simLiveWorker(orig, target, wait, persist)

@@ -44,11 +44,8 @@ func voPublicLines(cfg M) []string {
 func voCandidates(cfg M) ([]M, map[string]string) {
 	rows := []M{}
 	known := map[string]string{}
-	euState.Lock()
-	view := euState.view[2]
-	fresh := time.Since(euState.at[2]) < 5*time.Minute
-	euState.Unlock()
-	if fresh && truth(view["profiles_ok"]) {
+	view := euCachedViewRaw(2, 5*time.Minute)
+	if truth(view["profiles_ok"]) {
 		for _, p := range commListOf(view["profiles"]) {
 			cid := voProfileCID(str(p["iccid"]))
 			id := voLineID(cid)
@@ -233,5 +230,6 @@ func voAcknowledgeSwitch(q M) M {
 	if err := os.Remove(pathFor(voPendingSwitch)); err != nil {
 		return failure("未能解除切换锁定，请重新核对状态")
 	}
+	euCachePut(2, nil)
 	return M{"ok": 1, "msg": "已解除切换锁定，服务保持停止"}
 }

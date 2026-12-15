@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>U30Air Linux · 智能控制台</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='1' x2='1' y2='0'%3E%3Cstop offset='0' stop-color='%2306b6d4'/%3E%3Cstop offset='1' stop-color='%234f46e5'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Ctext x='32' y='41' text-anchor='middle' fill='%23fff' font-family='system-ui,sans-serif' font-weight='900' font-size='26'%3E5G%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/app.css?v=79574d87">
+  <link rel="stylesheet" href="/app.css?v=ec8e0276">
 </head>
 <body class="bg-[#0b0f19] text-slate-200 font-sans antialiased min-h-screen flex flex-col scrollbar-thin selection:bg-cyan-500 selection:text-white relative">
 
@@ -889,7 +889,7 @@
                 <button id="esim-hero-msisdn" data-action="copyHeroVowifiMsisdn" type="button" class="hidden" title="复制本机号码">--</button>
               </div>
               <div class="eu-inline eu-note">
-                <span id="eu-chip-label"><span id="esim-chip-badge">正在读取芯片…</span></span>
+                <span id="eu-chip-label"><span id="esim-chip-badge">正在读取芯片…</span><span id="esim-cache-meta" class="hidden ml-1.5 px-2 py-0.5 rounded-full text-[10px] font-mono bg-slate-800/80 text-slate-300 border border-slate-700"></span></span>
                 <button id="esim-hero-vowifi-pill" type="button" data-action="switchEsimSubtab" data-arg="vowifi">查看 Wi-Fi 通话</button>
               </div>
             </div>
@@ -899,7 +899,7 @@
               <option value="2" selected>SIM 2 · 内置卡槽</option>
               <option value="1">SIM 1 · 外置卡槽</option>
             </select>
-            <button type="button" data-action="refreshEsimWorkspace" id="btn-esim-refresh" class="eu-action"><svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 7v5h-5 M4 17v-5h5 M5 8a8 8 0 0 1 15 4 M4 12a8 8 0 0 0 15 4"/></svg><span id="eu-refresh-label">刷新</span></button>
+            <button type="button" data-action="refreshEsimWorkspace" id="btn-esim-refresh" title="跳过缓存，手动重新读取物理 eUICC 芯片并更新缓存" class="eu-action"><svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 7v5h-5 M4 17v-5h5 M5 8a8 8 0 0 1 15 4 M4 12a8 8 0 0 0 15 4"/></svg><span id="eu-refresh-label">刷新芯片</span></button>
           </div>
         </div>
         <nav class="eu-nav" aria-label="eSIM 和 Wi-Fi 通话">
@@ -971,9 +971,9 @@
                 <div id="esim-svn-text" class="text-[10px] text-slate-400 font-mono">SGP.22 -- · FW --</div>
               </div>
             </div>
-            <div class="eu-row"><p class="eu-note">仅在待机卡槽无响应时尝试复位。</p><button type="button" data-sim2-write data-action="resetStandbyEsimSlot" id="btn-esim-sim-reset" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-amber-950/60 text-amber-300 border border-slate-700 text-xs font-semibold transition" title="当待机副卡 AT/芯片偶发无响应时单次软复位卡槽（不影响主流量卡）">
+            <div class="eu-row"><p class="eu-note">平时展示芯片快照缓存（10 分钟内秒开）；支持手动重读更新缓存，仅在待机卡槽无响应时尝试复位。</p><div class="flex flex-wrap items-center gap-2"><button type="button" data-action="refreshEsimWorkspace" id="btn-esim-cache-refresh" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-cyan-950/60 text-cyan-300 border border-slate-700 text-xs font-semibold transition" title="跳过缓存并重新读取物理 eUICC 芯片快照">更新芯片缓存</button><button type="button" data-sim2-write data-action="resetStandbyEsimSlot" id="btn-esim-sim-reset" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-amber-950/60 text-amber-300 border border-slate-700 text-xs font-semibold transition" title="当待机副卡 AT/芯片偶发无响应时单次软复位卡槽（不影响主流量卡）">
                 复位待机副卡
-              </button></div>
+              </button></div></div>
           </div>
         </details>
       </div>
@@ -3243,6 +3243,6 @@
   </div>
 
   <!-- 核心逻辑脚本 (模块化外置强缓存) -->
-  <script src="/app.js?v=2137a448" defer></script>
+  <script src="/app.js?v=22237045" defer></script>
 </body>
 </html>

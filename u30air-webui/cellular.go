@@ -56,7 +56,9 @@ func simAPI(method string, q M) M {
 			return muAPI("sim.select", q)
 		}
 		if method == "sim.probe_slot" {
-			return simProbe(simSlot(q, 2), simOpt(q, "power_sim", true), simOpt(q, "check_euicc", true))
+			targetSlot := simSlot(q, 2)
+			euCachePut(targetSlot, nil)
+			return simProbe(targetSlot, simOpt(q, "power_sim", true), simOpt(q, "check_euicc", true))
 		}
 		if err := simLiveBrokers(true); err != nil {
 			return failure("双卡守护通道未就绪")

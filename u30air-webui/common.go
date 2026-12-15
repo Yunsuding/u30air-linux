@@ -245,6 +245,7 @@ func backupJobRevision() string {
 
 func muAPI(method string, q M) M {
 	var env []string
+	targetSlot := 0
 	if q == nil {
 		q = M{}
 	}
@@ -255,6 +256,7 @@ func muAPI(method string, q M) M {
 			q["slot"] = simActive()
 		}
 		if slot, ok := q["slot"]; ok {
+			targetSlot = simSlot(q, 0)
 			q = maps.Clone(q)
 			delete(q, "slot")
 			if str(slot) != "1" && str(slot) != "2" {
@@ -321,8 +323,28 @@ func muAPI(method string, q M) M {
 	if method == "backup.import" && len(b) > maxBackupRequest {
 		return M{"ok": 0, "accepted": false, "error": "payload_too_large"}
 	}
+	invalidateCache := func(res M) {
+		switch method {
+		case "at.send":
+			if targetSlot == 1 || targetSlot == 2 {
+				euCachePut(targetSlot, nil)
+			} else {
+				euCacheInvalidateAll()
+			}
+		case "backup.import":
+			if !truth(q["dry_run"]) && res != nil && truth(res["ok"]) {
+				euCacheInvalidateAll()
+			}
+		case "job.status":
+			job := obj(res["job"])
+			if job["kind"] == "backup-import" && !truth(job["running"]) {
+				euCacheInvalidateAll()
+			}
+		}
+	}
 	out, e := runEnv(timeout, env, b, "/usr/local/bin/mu300-api", method)
 	if errors.Is(e, context.DeadlineExceeded) {
+		invalidateCache(nil)
 		return failure("timeout")
 	}
 	lines := strings.Split(out, "\n")
@@ -356,9 +378,11 @@ func muAPI(method string, q M) M {
 					result["job_revision"] = revision
 				}
 			}
+			invalidateCache(result)
 			return result
 		}
 	}
+	invalidateCache(nil)
 	if e != nil {
 		return failure(e.Error())
 	}

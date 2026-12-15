@@ -35,10 +35,19 @@ func defaultRuntimeConfig() RuntimeConfig {
 
 // One immutable snapshot per daemon start. Each session (including a retry
 // after replacing the SIM) starts from the global settings, not the last card.
+type sharedSocksAuth struct {
+	host string
+	port int
+	user string
+	pass json.RawMessage
+}
+
 type startupSettings struct {
-	fields   map[string]json.RawMessage
-	policies map[string]json.RawMessage
-	profiles []carrierPreset
+	fields     map[string]json.RawMessage
+	policies   map[string]json.RawMessage
+	profiles   []carrierPreset
+	sharedAuth sharedSocksAuth
+	multi      bool
 }
 
 func readStartupSettings(path string) (*startupSettings, error) {
@@ -59,6 +68,23 @@ func readStartupSettings(path string) (*startupSettings, error) {
 				return nil, errors.New("VoWiFi 卡策略格式无效")
 			}
 			delete(s.fields, "card_policies")
+		}
+		var gHost, gUser, gPass string
+		var gPort int
+		_ = json.Unmarshal(s.fields["socks5_host"], &gHost)
+		_ = json.Unmarshal(s.fields["socks5_port"], &gPort)
+		_ = json.Unmarshal(s.fields["socks5_user"], &gUser)
+		_ = json.Unmarshal(s.fields["socks5_pass"], &gPass)
+		if gPort <= 0 {
+			gPort = 1080
+		}
+		if gPass != "" {
+			s.sharedAuth = sharedSocksAuth{
+				host: strings.TrimSpace(gHost),
+				port: gPort,
+				user: gUser,
+				pass: s.fields["socks5_pass"],
+			}
 		}
 	}
 	return s, nil
@@ -89,15 +115,30 @@ func (s *startupSettings) selectedFields(iccid string) (map[string]json.RawMessa
 			fields[k] = v
 		}
 	}
-	var globalHost, policyHost, globalUser, policyUser string
-	_ = json.Unmarshal(s.fields["socks5_host"], &globalHost)
+	var policyHost, policyUser, policyMode string
+	var policyPort int
 	_ = json.Unmarshal(fields["socks5_host"], &policyHost)
-	_ = json.Unmarshal(s.fields["socks5_user"], &globalUser)
+	_ = json.Unmarshal(fields["socks5_port"], &policyPort)
 	_ = json.Unmarshal(fields["socks5_user"], &policyUser)
-	globalHost, policyHost = strings.TrimSpace(globalHost), strings.TrimSpace(policyHost)
-	if (globalHost != "" && policy["socks5_host"] != nil && !strings.EqualFold(globalHost, policyHost)) ||
-		(globalUser != "" && policy["socks5_user"] != nil && globalUser != policyUser) {
-		delete(fields, "socks5_pass")
+	_ = json.Unmarshal(fields["route_mode"], &policyMode)
+	policyHost = strings.TrimSpace(policyHost)
+	policyMode = strings.ToLower(strings.TrimSpace(policyMode))
+	if policyPort <= 0 {
+		policyPort = 1080
+	}
+	if s.multi {
+		usesSocks := policyHost != "" && (policyMode == "" || policyMode == "auto" || policyMode == "socks5")
+		hostOK := s.sharedAuth.host == "" || (strings.EqualFold(s.sharedAuth.host, policyHost) && s.sharedAuth.port == policyPort)
+		userOK := s.sharedAuth.user == "" || s.sharedAuth.user == policyUser
+		if len(s.sharedAuth.pass) > 0 && usesSocks && hostOK && userOK {
+			fields["socks5_pass"] = s.sharedAuth.pass
+		}
+	} else {
+		if (s.sharedAuth.host != "" && policy["socks5_host"] != nil && !strings.EqualFold(s.sharedAuth.host, policyHost)) ||
+			(s.sharedAuth.host != "" && policy["socks5_port"] != nil && s.sharedAuth.port != policyPort) ||
+			(s.sharedAuth.user != "" && policy["socks5_user"] != nil && s.sharedAuth.user != policyUser) {
+			delete(fields, "socks5_pass")
+		}
 	}
 	return fields, nil
 }

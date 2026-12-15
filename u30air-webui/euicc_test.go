@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -27,18 +28,24 @@ func simSandbox(t *testing.T) {
 	testRoot = t.TempDir()
 	commandEnvMock = nil
 	oldCache, oldAt, oldJob := euState.view, euState.at, euState.job
+	oldGen, oldRef, oldDisk := euState.gen, euState.refreshing, euState.diskInfo
 	oldAccepted, oldRequest := euState.accepted, euState.request
 	euState.accepted = nil
 	euState.view = [3]M{}
 	euState.at = [3]time.Time{}
+	euState.gen = [3]uint64{}
+	euState.refreshing = [3]bool{}
+	euState.diskInfo = [3]os.FileInfo{}
 	euState.job = M{"running": false, "phase": "idle"}
 	oldLive, oldFlash := simState.live, simState.flash
 	simState.live = M{"phase": "idle", "running": false}
 	simState.flash = M{"phase": "idle", "running": false}
 	simClearTraffic()
 	t.Cleanup(func() {
+		euState.swrWG.Wait()
 		testRoot, commandMock, commandEnvMock, euOpen = oldRoot, oldRun, oldEnvMock, oldOpen
 		euState.view, euState.at, euState.job = oldCache, oldAt, oldJob
+		euState.gen, euState.refreshing, euState.diskInfo = oldGen, oldRef, oldDisk
 		euState.accepted, euState.request = oldAccepted, oldRequest
 		simState.live, simState.flash = oldLive, oldFlash
 		simClearTraffic()
@@ -466,5 +473,234 @@ func TestEULPAFragmentedOutput(t *testing.T) {
 	}
 	if !slices.Equal(steps, []string{"es10x_init"}) || !maps.Equal(M{"code": w.result["code"]}, M{"code": float64(0)}) {
 		t.Fatal(w.result, steps)
+	}
+}
+
+func TestEUCacheDiskReloadAndCLIInvalidation(t *testing.T) {
+	simSandbox(t)
+	s := euMock(t,
+		euChip(), euRows(euActiveRow(), euIdleRow()), euRows(),
+		euChip(), euRows(euActiveRow(), euIdleRow()), euRows(),
+		euChip(), euRows(euActiveRow(), euIdleRow()), euRows(),
+	)
+	r1 := simAPI("euicc.overview", M{"slot": 2, "force": false})
+	if !truth(r1["ok"]) || r1["cached"] != false || r1["stale"] != false || r1["refreshing"] != false || len(s.commands) != 3 {
+		t.Fatalf("expected cold miss, got %#v cmds=%d", r1, len(s.commands))
+	}
+	fi, err := os.Stat(pathFor(euCachePath(2)))
+	if err != nil {
+		t.Fatalf("missing tmpfs cache file: %v", err)
+	}
+	if runtime.GOOS != "windows" && fi.Mode().Perm() != 0600 {
+		t.Fatalf("expected 0600 cache file, got %v", fi.Mode().Perm())
+	}
+
+	r2 := simAPI("euicc.overview", M{"slot": 2, "force": false})
+	if r2["cached"] != true || r2["stale"] != false || r2["refreshing"] != false || len(s.commands) != 3 || r2["cached_at"] != r1["cached_at"] {
+		t.Fatalf("expected memory cache hit, got %#v cmds=%d", r2, len(s.commands))
+	}
+
+	// Simulate daemon restart while shared tmpfs snapshot remains on disk.
+	euState.Lock()
+	euState.view[2] = nil
+	euState.at[2] = time.Time{}
+	euState.diskInfo[2] = nil
+	euState.Unlock()
+
+	r3 := simAPI("euicc.overview", M{"slot": 2, "force": false})
+	if r3["cached"] != true || len(s.commands) != 3 || len(arr(r3["profiles"])) != 2 || r3["slot"] != 2 {
+		t.Fatalf("expected disk cache reload without lpac calls, got %#v cmds=%d", r3, len(s.commands))
+	}
+
+	// Simulate external CLI (mu300-euicc) mutation removing tmpfs cache file.
+	if err := os.Remove(pathFor(euCachePath(2))); err != nil {
+		t.Fatal(err)
+	}
+	r4 := simAPI("euicc.overview", M{"slot": 2, "force": false})
+	if r4["cached"] != false || len(s.commands) != 6 {
+		t.Fatalf("expected re-read after CLI cache removal, got cached=%v cmds=%d", r4["cached"], len(s.commands))
+	}
+
+	// Manual force=true must bypass fresh cache.
+	r5 := simAPI("euicc.overview", M{"slot": 2, "force": true})
+	if r5["cached"] != false || len(s.commands) != 9 {
+		t.Fatalf("expected force bypass, got cached=%v cmds=%d", r5["cached"], len(s.commands))
+	}
+}
+
+func TestEUCacheDynamicOverlayAndInvalidationHooks(t *testing.T) {
+	simSandbox(t)
+	s := euMock(t,
+		euChip(), euRows(euActiveRow(), euIdleRow()), euRows(),
+		euChip(), euRows(euActiveRow(), euIdleRow()), euRows(),
+		euChip(), euRows(euActiveRow(), euIdleRow()), euRows(),
+		euChip(), euRows(euActiveRow(), euIdleRow()), euRows(),
+		euChip(), euRows(euActiveRow(), euIdleRow()), euRows(),
+	)
+	simTestWrite(t, cellBrokerDir(2)+"/cmd", "")
+	commandMock = func(_ time.Duration, _ []byte, bin string, _ ...string) (string, error) {
+		if bin == simATBin {
+			return "+CPIN: READY\nOK", nil
+		}
+		return `{"ok":1}`, nil
+	}
+
+	_ = simAPI("euicc.overview", M{"slot": 2})
+	if len(s.commands) != 3 {
+		t.Fatalf("expected 3 cmds, got %d", len(s.commands))
+	}
+
+	// 1. Dynamic sim.card_save nickname + phone overlay requires zero lpac calls.
+	if r := simAPI("sim.card_save", M{"iccid": euTestA, "nickname": "工作副号", "phone": "+447700900111"}); !truth(r["ok"]) {
+		t.Fatal(r)
+	}
+	r := simAPI("euicc.overview", M{"slot": 2})
+	first := obj(arr(r["profiles"])[0])
+	if r["cached"] != true || len(s.commands) != 3 || first["nickname"] != "工作副号" || first["phone"] != "+447700900111" {
+		t.Fatalf("expected live metadata overlay on cached response, got first=%#v cached=%v cmds=%d", first, r["cached"], len(s.commands))
+	}
+
+	// 2. sim.probe_slot must invalidate slot 2 cache.
+	if p := simAPI("sim.probe_slot", M{"slot": 2, "power_sim": false, "check_euicc": false}); !truth(p["ok"]) {
+		t.Fatal(p)
+	}
+	if euCacheGet(2) != nil {
+		t.Fatal("sim.probe_slot left stale slot 2 cache")
+	}
+	_ = simAPI("euicc.overview", M{"slot": 2})
+	if len(s.commands) != 6 {
+		t.Fatalf("expected re-read after sim.probe_slot, cmds=%d", len(s.commands))
+	}
+
+	// 3. at.send must invalidate slot 2 cache.
+	_ = muAPI("at.send", M{"slot": 2, "cmd": "AT"})
+	if euCacheGet(2) != nil {
+		t.Fatal("at.send left stale slot 2 cache")
+	}
+	_ = simAPI("euicc.overview", M{"slot": 2})
+	if len(s.commands) != 9 {
+		t.Fatalf("expected re-read after at.send, cmds=%d", len(s.commands))
+	}
+
+	// 4. backup.import (non-dry-run) must invalidate caches.
+	simTestWrite(t, "/run/mu300-api/job/started", "1\n")
+	commandMock = func(_ time.Duration, _ []byte, bin string, _ ...string) (string, error) {
+		if bin == simATBin {
+			return "+CPIN: READY\nOK", nil
+		}
+		if err := writeAtomic("/run/mu300-api/job/started", []byte("2\n"), 0600); err != nil {
+			return "", err
+		}
+		return `{"ok":1,"job":"backup-import"}`, nil
+	}
+	_ = muAPI("backup.import", M{"file": "fixture"})
+	if euCacheGet(2) != nil {
+		t.Fatal("backup.import left stale slot 2 cache")
+	}
+	_ = simAPI("euicc.overview", M{"slot": 2})
+	if len(s.commands) != 12 {
+		t.Fatalf("expected re-read after backup.import, cmds=%d", len(s.commands))
+	}
+
+	// 5. Live single-line VoWiFi iccid_masked mismatch auto-invalidates cache.
+	simTestWrite(t, "/proc/4321", "")
+	commFixture(t, voState, M{"pid": 4321, "slot": 2, "state": "registered", "iccid_masked": simMaskICCID(euTestB)})
+	r2 := simAPI("euicc.overview", M{"slot": 2})
+	if r2["cached"] != false || len(s.commands) != 15 {
+		t.Fatalf("expected cache self-heal on VoWiFi line mismatch, got cached=%v cmds=%d", r2["cached"], len(s.commands))
+	}
+}
+
+func TestEUCacheSWRAndGenerationGuard(t *testing.T) {
+	simSandbox(t)
+	s := euMock(t,
+		euChip(), euRows(euActiveRow()), euRows(),
+		euChip(), euRows(euActiveRow(), euIdleRow()), euRows(),
+	)
+	_ = simAPI("euicc.overview", M{"slot": 2})
+	if len(s.commands) != 3 {
+		t.Fatal(len(s.commands))
+	}
+
+	// Backdate both memory and disk beyond fresh TTL (10m) but within stale TTL (24h).
+	past := time.Now().Add(-15 * time.Minute)
+	euState.Lock()
+	euState.at[2] = past
+	euState.Unlock()
+
+	staleResp := simAPI("euicc.overview", M{"slot": 2, "force": false})
+	if staleResp["cached"] != true || staleResp["stale"] != true || staleResp["refreshing"] != true || len(arr(staleResp["profiles"])) != 1 {
+		t.Fatalf("expected immediate stale SWR response with refreshing=true, got %#v", staleResp)
+	}
+	euState.swrWG.Wait()
+	if len(s.commands) != 6 {
+		t.Fatalf("expected background SWR to run 3 commands, got %d", len(s.commands))
+	}
+	freshResp := simAPI("euicc.overview", M{"slot": 2, "force": false})
+	if freshResp["cached"] != true || freshResp["stale"] != false || freshResp["refreshing"] != false || len(arr(freshResp["profiles"])) != 2 {
+		t.Fatalf("expected refreshed 2-profile cache after SWR, got %#v", freshResp)
+	}
+
+	// Generation guard must discard SWR result if cache was invalidated mid-flight.
+	euState.Lock()
+	euState.at[2] = time.Now().Add(-15 * time.Minute)
+	euState.Unlock()
+	entered := make(chan struct{})
+	proceed := make(chan struct{})
+	s2 := &euScript{t: t, steps: []M{euChip(), euRows(euActiveRow(), euIdleRow()), euRows()}}
+	euOpen = func(slot int, _ euProgress, noReset bool) (euSession, error) {
+		if !noReset {
+			t.Error("SWR must always pass noReset=true")
+		}
+		close(entered)
+		<-proceed
+		return s2, nil
+	}
+	swrResp := simAPI("euicc.overview", M{"slot": 2, "force": false})
+	if swrResp["refreshing"] != true {
+		t.Fatalf("expected SWR started, got %#v", swrResp)
+	}
+	<-entered
+	euCachePut(2, nil)
+	close(proceed)
+	euState.swrWG.Wait()
+	if euCacheGet(2) != nil {
+		t.Fatal("stale SWR overwritten an invalidated generation")
+	}
+}
+
+func TestEUCacheQuietStandbyVsMultiBypass(t *testing.T) {
+	simSandbox(t)
+	simTestWrite(t, standbyMode, "1")
+	simTestWrite(t, cellBrokerDir(2)+"/cmd", "")
+	orig := voQuietOpen
+	t.Cleanup(func() { voQuietOpen = orig })
+	script := &euScript{t: t, steps: []M{
+		euChip(), euRows(euActiveRow()), euRows(),
+		euChip(), euRows(euActiveRow()), euRows(),
+		euChip(), euRows(euActiveRow()), euRows(),
+	}}
+	voQuietOpen = func(slot int) (euSession, error) { return script, nil }
+
+	r1 := simAPI("euicc.overview", M{"slot": 2})
+	r2 := simAPI("euicc.overview", M{"slot": 2})
+	if r1["cached"] != false || r2["cached"] != true || len(script.commands) != 3 {
+		t.Fatalf("standby overview should use cache on repeat read: r1=%v r2=%v cmds=%d", r1["cached"], r2["cached"], len(script.commands))
+	}
+
+	// voPending must bypass cache.
+	commFixture(t, voPendingSwitch, M{"version": 1, "slot": 2})
+	r3 := simAPI("euicc.overview", M{"slot": 2})
+	if r3["cached"] != false || len(script.commands) != 6 {
+		t.Fatalf("voPending must bypass cache: r3=%v cmds=%d", r3["cached"], len(script.commands))
+	}
+	_ = os.Remove(pathFor(voPendingSwitch))
+
+	// Live multi-profile lines must bypass cache.
+	simTestWrite(t, "/proc/4322", "")
+	commFixture(t, voState, M{"pid": 4322, "slot": 2, "state": "registered", "lines": []M{{"line_id": voLineID(euTestA)}}})
+	r4 := simAPI("euicc.overview", M{"slot": 2})
+	if r4["cached"] != false || len(script.commands) != 9 {
+		t.Fatalf("live multi lines must bypass cache: r4=%v cmds=%d", r4["cached"], len(script.commands))
 	}
 }
