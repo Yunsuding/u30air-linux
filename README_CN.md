@@ -13,7 +13,7 @@
 
 | 程序 | 用途 |
 |---|---|
-| [`u30air-panel`](u30air-webui/) | 在设备的 `8080` 端口提供内嵌网页和 API，处理网络配置、电源、通知与订阅定时更新。网页资源随程序交付 |
+| [`u30air-panel`](u30air-webui/) | 在设备的 `8080` 端口提供内嵌网页与 API（非首屏面板采用 `web/panels/*.html` 强缓存按需懒加载 + URL Hash 路由，刷新后自动停留在当前页），处理网络配置、电源、通知与订阅定时更新。网页资源全部本地交付 |
 | [`mu300-ims-go`](optional/mu300-ims-go/) | 由系统直接启动，为所选 SIM 维护 IMS 注册。每个号码的短信和通话共用该号码的会话，面板通过本机套接字控制，无需另装插件或切换引擎 |
 | [`u30ctl`](standalone/u30ctl/) | 运行于 Windows、Linux 或 macOS，核对设备和 SSH 指纹，备份网络策略，部署并验证服务，支持 Android 分区备份与刷机预检 |
 
@@ -83,7 +83,8 @@ test -f .env || cp .env.example .env
 ## 主要功能
 
 - **Wi-Fi Calling 与短信**　在 **eSIM / VoWiFi → 通话** 查看通信卡槽和注册状态，展开「来电策略与运营商配置」选择通信卡槽、运营商与接听方式。号码和写卡页的卡槽选择只用于管理 eSIM。网页音频需要浏览器信任的 HTTPS 或 SSH 转发到本机回环地址。断开音频后仍需单独挂断。可用功能取决于运营商和套餐。
-- **多号码待机（实验，默认关闭）**　在通话页读取 SIM 2 上已有的号码，选择 2 至 8 个配置并包含当前启用项，保持 SIM 1 上网。保存后在空闲测试窗口启动通信服务。各号码独立收短信，发送时明确选择号码。鉴权时会切换副卡配置，可能触发副卡刷新。运营商能否保留先前会话仍需真机验证。
+- **eUICC 缓存、外置操作与实时进度弹窗**　芯片概览内置 10 分钟新鲜 TTL 与 24 小时后台刷新（SWR）tmpfs 缓存，「刷新芯片 / 更新芯片缓存」可随时手动重读物理芯片。号码卡片外置 `停用` 按钮并展示 `Wi-Fi Calling` 与 `· 自启` 徽章；启用/停用默认不阻塞回执上报，自动刷新列表与通信状态，并弹出可随时关闭的实时滚动日志弹窗（依次展示 APDU 帧数、卡槽复位、缓存刷新与切卡自启 Wi-Fi Calling 上线进程）。
+- **VoWiFi 按卡独立配置与多号码待机（实验，默认关闭）**　支持无需切卡即为每张 eSIM 独立保存运营商预设、出站路由（`auto`/`default`/`direct`/`socks5`）、PDN 类型与切卡自启，并与全局来电策略严格隔离。多号码待机需在通话页读取 SIM 2 号码并勾选 2 至 8 个配置（包含当前启用项，保持 SIM 1 上网）；日常保活全在内存中完成，仅鉴权与重连时切卡，建议**只勾选可稳定注册的号码**，避免异常卡反复重试引发高频切卡。
 - **忙时录音**　一路人工通话接通后，其他号码默认拒接，也可选择按白名单自动接听并分别录音。忙时录音仅保存在设备内存中，重启后音频丢失。无自动语音告知，请事先告知来电人并取得所需同意。
 - **双卡与 eSIM**　支持上网卡切换、按 ICCID 统计流量、通过 `lpac` 管理配置文件，以及 Bark、Telegram 和 Webhook 短信通知。二维码可在本地识别，下载配置仍需联网访问运营商。
 - **分流与 Wi-Fi**　支持 Mihomo 多订阅合并、按终端指定 IPv4 和 IPv6 策略、热点设置和终端管理。
@@ -106,9 +107,11 @@ test -f .env || cp .env.example .env
 | **全局概览大盘（5G SA 信号 / 实时吞吐 / 0mA 旁路 / 快捷锁频）** | **免读卡器网页 eSIM 扫码写卡与多号管理 (`lpac` + 离线 `jsQR`)** |
 | :---: | :---: |
 | ![全局概览大盘](./docs/screenshots/overview.png) | ![免读卡器网页 eSIM 写卡](./docs/screenshots/esim-provisioning.jpg) |
-| **eSIM 号码管理与保号（模拟数据）** | **Wi-Fi 通话与来电策略（模拟数据）** |
-| ![eSIM 号码管理与保号（模拟数据）](./docs/screenshots/esim-profiles.jpg) | ![Wi-Fi 通话与来电策略（模拟数据）](./docs/screenshots/wifi-calling.jpg) |
-| **5 步蜂窝自检、双卡在线热切、无损 8 触点探测与 5G 锁频** | **双槽短信验证码自动提取、Bark / Telegram 推送与 USSD / 保号** |
+| **eSIM 号码管理、`Wi-Fi Calling` 徽章与缓存状态（模拟数据）** | **eSIM 启停实时滚动进度弹窗（可随时关闭 · 模拟数据）** |
+| ![eSIM 号码管理与保号（模拟数据）](./docs/screenshots/esim-profiles.jpg) | ![eSIM 启停实时进度弹窗（模拟数据）](./docs/screenshots/esim-progress-modal.jpg) |
+| **Wi-Fi 通话状态与拨号控制（模拟数据）** | **VoWiFi 按卡独立运营商、路由与自启配置（模拟数据）** |
+| ![Wi-Fi 通话与来电策略（模拟数据）](./docs/screenshots/wifi-calling.jpg) | ![VoWiFi 按卡独立配置（模拟数据）](./docs/screenshots/wifi-calling-policies.jpg) |
+| **5 步蜂窝自检、双卡双待、在线热切与 5G 锁频** | **双槽短信验证码自动提取、Bark / Telegram 推送与 USSD / 保号** |
 | ![双卡热切与 5G 锁频](./docs/screenshots/dual-sim-network.png) | ![短信验证码推送与 USSD](./docs/screenshots/sms-push.png) |
 | **单/多订阅自适应 Mihomo 融合、`XUDP` 协议徽章与出口探测** | **Mihomo 内核与 Geo 规则库网页更新** |
 | ![多订阅自适应代理分流](./docs/screenshots/vpn-routing.png) | ![Mihomo 与 Geo 在线热升级](./docs/screenshots/vpn-updater.png) |
