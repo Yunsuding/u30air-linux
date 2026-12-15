@@ -1,0 +1,250 @@
+      <!-- 实时电池与充放电状态卡片 -->
+      <div class="glass-card rounded-2xl p-5 space-y-3">
+        <div class="flex items-center justify-between pb-3 border-b border-slate-800">
+          <div class="flex items-center gap-2.5">
+            <div class="w-8 h-8 rounded-lg bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400" id="pwr-bat-icon">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"></path></svg>
+            </div>
+            <div>
+              <h3 class="font-semibold text-white">内置锂电池与实时充放电状态</h3>
+              <p class="text-xs text-slate-400 mt-0.5">U30 Air 电源管理芯片检测 (Unisoc SC2730 / TI BQ2560X)</p>
+            </div>
+          </div>
+          <span class="px-3 py-1 rounded-full text-xs font-semibold flex items-center gap-1.5 bg-emerald-500/15 text-emerald-400 border border-emerald-500/30" id="pwr-bat-badge">
+            <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
+            <span id="pwr-bat-status">充电中</span>
+          </span>
+        </div>
+        <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-center pt-1">
+          <div class="p-3 rounded-xl bg-slate-900/60 border border-slate-800/80">
+            <div class="text-[10px] text-slate-400">剩余电量 (SOC)</div>
+            <div class="text-lg sm:text-xl font-bold font-mono text-white mt-0.5" id="pwr-bat-cap">99%</div>
+          </div>
+          <div class="p-3 rounded-xl bg-slate-900/60 border border-slate-800/80">
+            <div class="text-[10px] text-slate-400">电池电压 (Voltage)</div>
+            <div class="text-lg sm:text-xl font-bold font-mono text-cyan-300 mt-0.5" id="pwr-bat-volt">4.01 V</div>
+          </div>
+          <div class="p-3 rounded-xl bg-slate-900/60 border border-slate-800/80">
+            <div class="text-[10px] text-slate-400">电芯电流 / 功率</div>
+            <div class="text-base sm:text-lg font-bold font-mono text-emerald-400 mt-0.5" id="pwr-bat-curr">0 mA</div>
+            <div class="text-[10px] text-slate-500 font-mono" id="pwr-bat-pwr">零循环旁路</div>
+          </div>
+          <div class="p-3 rounded-xl bg-slate-900/60 border border-slate-800/80">
+            <div class="text-[10px] text-slate-400">供电与输入限流</div>
+            <div class="text-base sm:text-lg font-bold font-mono text-emerald-400 mt-0.5" id="pwr-bat-source">USB 插电</div>
+            <div class="text-[10px] text-slate-500 font-mono" id="pwr-bat-ilim">--</div>
+          </div>
+          <div class="p-3 rounded-xl bg-slate-900/60 border border-slate-800/80">
+            <div class="text-[10px] text-slate-400">电芯温度</div>
+            <div class="text-lg sm:text-xl font-bold font-mono text-emerald-300 mt-0.5" id="pwr-bat-temp">30.0°C</div>
+          </div>
+          <div class="p-3 rounded-xl bg-slate-900/60 border border-slate-800/80">
+            <div class="text-[10px] text-slate-400">健康度 SOH / 满充</div>
+            <div class="text-base sm:text-lg font-bold font-mono text-cyan-300 mt-0.5" id="pwr-bat-soh">--%</div>
+            <div class="text-[10px] text-slate-500 font-mono" id="pwr-bat-mah">4500 mAh</div>
+          </div>
+        </div>
+        <div id="pwr-bat-detail" class="text-xs text-slate-400 bg-slate-900/50 border border-slate-800/70 rounded-xl px-3.5 py-2 font-mono">正在读取底层充放电与旁路寄存器状态...</div>
+      </div>
+
+      <!-- 全机 8 路硬件热敏传感器实时温控矩阵 -->
+      <div class="glass-card rounded-2xl p-5 space-y-3.5">
+        <div class="flex items-center justify-between pb-3 border-b border-slate-800">
+          <div>
+            <h3 class="font-semibold text-white flex items-center gap-2">
+              <svg class="w-4 h-4 text-amber-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"></path></svg>
+              全机多路硬件温控矩阵 (Unisoc T760 Thermal Zones)
+            </h3>
+            <p class="text-xs text-slate-400 mt-0.5">实时读取 SoC 核心、A76/A55 大小核集群、5G 射频功放、基带、充电芯片与锂电池温度</p>
+          </div>
+          <button type="button" data-action="loadPowerTab" class="px-3 py-1 bg-slate-800 hover:bg-slate-700 text-cyan-400 rounded-xl text-xs transition">刷新温度</button>
+        </div>
+        <div id="pwr-thermal-grid" class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+          <div class="p-3 rounded-xl bg-slate-900/60 border border-slate-800 text-center text-slate-500 col-span-full">正在读取全机硬件温度传感器...</div>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        <div class="glass-card rounded-2xl p-5 space-y-4">
+          <div class="flex items-center justify-between pb-3 border-b border-slate-800">
+            <div>
+              <h3 class="font-semibold text-white">电池防鼓包养护与零循环旁路</h3>
+              <p class="text-[11px] text-slate-400 mt-0.5">到达上限停充后自动切入 1.5A 直供旁路 (0mA 零循环)，充电阶段采用 0.24C 低温柔充</p>
+            </div>
+          </div>
+          <div class="space-y-3.5 text-xs">
+            <div class="grid grid-cols-2 gap-2.5">
+              <button type="button" data-action="applyPowerPreset" data-arg="preset_server_60" id="btn-preset-60" class="p-2.5 rounded-xl bg-slate-900/80 hover:bg-emerald-500/15 border border-slate-800 hover:border-emerald-500/40 text-left transition">
+                <div class="font-semibold text-emerald-400">长期插电养护 (推荐)</div>
+                <div class="text-[10px] text-slate-400 mt-0.5 font-mono">60% 停充 · &lt;50% 补电 (≈3.90V)</div>
+              </button>
+              <button type="button" data-action="applyPowerPreset" data-arg="preset_portable_80" id="btn-preset-80" class="p-2.5 rounded-xl bg-slate-900/80 hover:bg-cyan-500/15 border border-slate-800 hover:border-cyan-500/40 text-left transition">
+                <div class="font-semibold text-cyan-400">日常随身均衡</div>
+                <div class="text-[10px] text-slate-400 mt-0.5 font-mono">80% 停充 · &lt;70% 补电 (兼顾续航)</div>
+              </button>
+            </div>
+            <div>
+              <div class="flex justify-between mb-1">
+                <span class="text-slate-400">充电上限保护 (CHARGE_TO)</span>
+                <span class="text-cyan-400 font-mono font-bold" id="txt-charge-cap">80%</span>
+              </div>
+              <input type="range" id="range-charge-cap" min="50" max="100" value="80" data-input="onChargeCapInput" data-pass="value" class="w-full h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-cyan-500">
+            </div>
+            <div>
+              <div class="flex justify-between mb-1">
+                <span class="text-slate-400">恢复充电阈值 (RESUME_AT 宽幅滞回防微循环)</span>
+                <span class="text-emerald-400 font-mono font-bold" id="txt-resume-cap">70%</span>
+              </div>
+              <input type="range" id="range-resume-cap" min="40" max="95" value="70" data-input="syncPercentLabel" data-target="txt-resume-cap" class="w-full h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-emerald-500">
+            </div>
+            <div>
+              <div class="flex justify-between mb-1">
+                <span class="text-slate-400">纯电池低电量省电阈值 (SAVER_BELOW)</span>
+                <span class="text-amber-400 font-mono font-bold" id="txt-saver-cap">20%</span>
+              </div>
+              <input type="range" id="range-saver-cap" min="5" max="40" value="20" data-input="syncPercentLabel" data-target="txt-saver-cap" class="w-full h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-amber-500">
+            </div>
+            <div class="p-3 rounded-xl bg-slate-900/75 border border-slate-800 flex items-center justify-between gap-3">
+              <div>
+                <div class="font-semibold text-cyan-300">⚡ 插电超限免拔线自动放电回落 (BQ2560x HIZ)</div>
+                <div class="text-[11px] text-slate-400 font-mono mt-0.5" id="hiz-drain-hint">电量高出上限 ≥3% 时自动内部断电消耗至设定上限，达标恢复 0mA 直供</div>
+              </div>
+              <div class="flex items-center gap-2 shrink-0">
+                <button type="button" data-action="triggerHizDrainAction" id="btn-hiz-now" class="px-2.5 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/40 text-[11px] font-semibold transition">立即回落</button>
+                <input type="checkbox" id="chk-auto-drain" checked data-change="toggleAutoHizDrain" data-pass="checked" class="rounded border-slate-700 text-cyan-500 focus:ring-0 w-4 h-4 cursor-pointer">
+              </div>
+            </div>
+            <div class="grid grid-cols-2 gap-2.5 pt-0.5">
+              <button type="button" data-action="toggleFullOnceCharge" id="btn-full-once" class="py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-medium transition">出门前单次充满 100%</button>
+              <button type="button" data-action="toggleManualChargePause" id="btn-pause-charge" class="py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-medium transition">手动停充直供</button>
+            </div>
+            <button type="button" data-action="savePowerConfig" class="w-full py-2 bg-cyan-600 hover:bg-cyan-500 text-black font-bold text-xs rounded-xl transition">保存自定义阈值并立即生效</button>
+          </div>
+        </div>
+
+        <div class="glass-card rounded-2xl p-5 space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-800">
+            <div>
+              <h3 class="font-semibold text-white">CPU 温控档位、多核加速与 ZRAM 优化</h3>
+              <p class="text-[11px] text-slate-400 mt-0.5" id="cpu-eco-live-hint">正在读取大核频率与 Mihomo 绑核状态...</p>
+            </div>
+          </div>
+          <div class="space-y-3.5 text-xs">
+            <div class="grid grid-cols-2 gap-2.5">
+              <button type="button" data-action="toggleCpuEcoMode" data-args="[false]" id="btn-cpu-full" class="p-2.5 rounded-xl bg-cyan-500/15 border border-cyan-500/50 text-left transition">
+                <div class="font-semibold text-cyan-300">🚀 8 核满血智能调度</div>
+                <div class="text-[10px] text-slate-400 mt-0.5 font-mono">CPU7 在线 · A76 最高 2.3GHz</div>
+              </button>
+              <button type="button" data-action="toggleCpuEcoMode" data-args="[true]" id="btn-cpu-eco" class="p-2.5 rounded-xl bg-slate-900/80 hover:bg-emerald-500/15 border border-slate-800 hover:border-emerald-500/40 text-left transition">
+                <div class="font-semibold text-emerald-400">🍃 Eco 低温长续航</div>
+                <div class="text-[10px] text-slate-400 mt-0.5 font-mono">下线超大核 CPU7 · 限频 1.5GHz</div>
+              </button>
+            </div>
+
+            <!-- 多核网卡软中断 RPS/RFS 加速开关 -->
+            <div class="p-3 rounded-xl bg-slate-900/75 border border-slate-800 flex items-center justify-between gap-3">
+              <div>
+                <div class="font-semibold text-slate-200">⚡ 多核网络软中断加速 (RPS CPU 1-3 流水线)</div>
+                <div class="text-[11px] text-slate-400 font-mono mt-0.5" id="rps-live-hint">CPU0 基带硬中断 → CPU1-3 协议栈转发 → CPU4-7 代理加解密</div>
+              </div>
+              <label class="inline-flex items-center cursor-pointer shrink-0">
+                <input type="checkbox" id="chk-rps-enable" checked data-change="toggleRpsAccel" data-pass="checked" class="rounded border-slate-700 text-emerald-500 focus:ring-0 w-4 h-4">
+              </label>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label class="text-slate-400">CPU 调度策略</label>
+                <select id="cpu-governor" class="w-full mt-1 bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-white">
+                  <option value="balanced">Balanced (智能均衡 - 默认)</option>
+                  <option value="performance">Performance (全核高频)</option>
+                  <option value="saving">Saving (省电低频)</option>
+                </select>
+              </div>
+              <div>
+                <label class="text-slate-400">ZRAM 内存压缩交换 (736 MB)</label>
+                <select id="zram-size" class="w-full mt-1 bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-white">
+                  <option value="on">开启 ZRAM 缓冲 (推荐)</option>
+                  <option value="off">关闭 ZRAM</option>
+                </select>
+              </div>
+            </div>
+            <button type="button" data-action="saveCpuConfig" class="w-full py-2 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs rounded-xl transition">应用 CPU 调度器与 ZRAM 配置</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 无人值守供电、Wi-Fi 空闲省电休眠与夜间全熄灯控制中心 -->
+      <div class="glass-card rounded-2xl p-5 space-y-4">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-800">
+          <div>
+            <h3 class="font-semibold text-white">🛡️ 无人值守供电、Wi-Fi 空闲省电休眠与夜间熄灯控制</h3>
+            <p class="text-xs text-slate-400 mt-0.5">专为 24 小时远程服务器 / 随身热点双场景定制：Wi-Fi 空闲休眠仅关闭无线局域网射频（省电约 1W），5G 蜂窝始终保持在线</p>
+          </div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 text-xs">
+          <div class="p-3.5 rounded-xl bg-slate-900/75 border border-slate-800 flex flex-col justify-between gap-2">
+            <div>
+              <div class="font-semibold text-white">🔌 断电再来电自动开机</div>
+              <div class="text-[11px] text-slate-400 mt-0.5">耗尽关机后恢复供电时直接启动进 Ubuntu 系统防失联</div>
+            </div>
+            <button type="button" data-action="togglePowerOnCharger" id="btn-poc-toggle" class="w-full py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-semibold transition">
+              读取中...
+            </button>
+          </div>
+
+          <div class="p-3.5 rounded-xl bg-slate-900/75 border border-slate-800 flex flex-col justify-between gap-2">
+            <div>
+              <div class="font-semibold text-white">🌙 机身指示灯模式 (LED)</div>
+              <div class="text-[11px] text-slate-400 mt-0.5">卧室夜晚或放包内可设为全黑零光扰</div>
+            </div>
+            <select id="pwr-led-mode" data-change="quickSetLedMode" data-pass="value" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white">
+              <option value="on">💡 常亮状态指示</option>
+              <option value="breath">⏱️ 亮 60 秒后自动熄灭</option>
+              <option value="off">🌙 静默全黑关灯 (零光污染)</option>
+            </select>
+          </div>
+
+          <div class="p-3.5 rounded-xl bg-slate-900/75 border border-slate-800 flex flex-col justify-between gap-2">
+            <div>
+              <div class="font-semibold text-white">🔋 纯电池模式 Wi-Fi 空闲休眠</div>
+              <div class="text-[11px] text-slate-400 mt-0.5">拔电外出无人连 Wi-Fi 超时后自动关热点省电</div>
+            </div>
+            <select id="sel-bat-wifi-idle" data-change="saveWifiIdlePolicy" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-amber-300 font-mono">
+              <option value="0">0 分钟 (永不休眠)</option>
+              <option value="5">5 分钟无连接自动休眠</option>
+              <option value="10">10 分钟无连接休眠 (推荐)</option>
+              <option value="15">15 分钟无连接自动休眠</option>
+              <option value="30">30 分钟无连接自动休眠</option>
+            </select>
+          </div>
+
+          <div class="p-3.5 rounded-xl bg-slate-900/75 border border-slate-800 flex flex-col justify-between gap-2">
+            <div>
+              <div class="font-semibold text-white">节能模式 Wi-Fi 空闲休眠</div>
+              <div class="text-[11px] text-slate-400 mt-0.5">电量低进入节能模式时使用此设置</div>
+            </div>
+            <select id="sel-saver-wifi-idle" data-change="saveWifiIdlePolicy" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-amber-300 font-mono">
+              <option value="0">0 分钟 (永不休眠)</option>
+              <option value="5">5 分钟无连接自动休眠</option>
+              <option value="10">10 分钟无连接休眠</option>
+              <option value="15">15 分钟无连接自动休眠</option>
+              <option value="30">30 分钟无连接自动休眠</option>
+            </select>
+          </div>
+
+          <div class="p-3.5 rounded-xl bg-slate-900/75 border border-slate-800 flex flex-col justify-between gap-2">
+            <div>
+              <div class="font-semibold text-white">⚡ 插电模式 Wi-Fi 空闲休眠</div>
+              <div class="text-[11px] text-slate-400 mt-0.5">纯远程服务器场景可设自动关 Wi-Fi 降温</div>
+            </div>
+            <select id="sel-plug-wifi-idle" data-change="saveWifiIdlePolicy" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-cyan-300 font-mono">
+              <option value="0">0 分钟 (插电常开热点 - 默认)</option>
+              <option value="15">15 分钟无连接休眠热点</option>
+              <option value="30">30 分钟无连接休眠热点</option>
+              <option value="60">60 分钟无连接休眠热点</option>
+            </select>
+          </div>
+        </div>
+      </div>
+    

@@ -17,7 +17,10 @@ import (
 	"time"
 )
 
-var euOperationID = regexp.MustCompile(`^[0-9a-f]{32}$`)
+var (
+	euOperationID = regexp.MustCompile(`^[0-9a-f]{32}$`)
+	euOpIDRE      = regexp.MustCompile(`^[0-9a-f]{8,32}$`)
+)
 
 const (
 	euCacheFreshTTL = 10 * time.Minute
@@ -41,10 +44,155 @@ var euState = struct {
 	attempted  [3]bool
 	swrWG      sync.WaitGroup
 	job        M
+	op         M
 	// Keep only IDs after a job is replaced. Never retain activation codes.
 	accepted map[string]bool
 	request  [sha256.Size]byte
-}{job: M{"running": false, "slot": 2, "phase": "idle", "smdp": "", "msg": "", "ok": nil, "error": "", "apdu_count": 0, "logs": []string{}, "started_at": 0, "finished_at": 0, "new_iccid": "", "new_iccid_masked": ""}}
+}{
+	job: M{"running": false, "slot": 2, "phase": "idle", "smdp": "", "msg": "", "ok": nil, "error": "", "apdu_count": 0, "logs": []string{}, "started_at": 0, "finished_at": 0, "new_iccid": "", "new_iccid_masked": ""},
+	op:  M{"id": "", "running": false, "slot": 2, "verb": "", "phase": "idle", "msg": "", "apdu_count": 0, "ok": nil, "error": "", "logs": []string{}, "started_at": 0, "finished_at": 0},
+}
+
+func euOpMaskICCID(cid string) string {
+	cid = strings.ToUpper(strings.TrimSpace(cid))
+	if len(cid) >= 10 {
+		return cid[:4] + "…" + cid[len(cid)-4:]
+	}
+	if len(cid) >= 4 {
+		return "…" + cid[len(cid)-4:]
+	}
+	return ""
+}
+
+func euOpLogBody(line string) string {
+	if _, body, ok := strings.Cut(line, "] "); ok {
+		return body
+	}
+	return line
+}
+
+func euOpStart(id string, slot int, verb, msg string) {
+	if id == "" {
+		return
+	}
+	now := time.Now()
+	line := fmt.Sprintf("[%s] %s", now.Format("15:04:05"), msg)
+	euState.Lock()
+	euState.op = M{
+		"id":          id,
+		"running":     true,
+		"slot":        slot,
+		"verb":        verb,
+		"phase":       "start",
+		"msg":         msg,
+		"apdu_count":  0,
+		"ok":          nil,
+		"error":       "",
+		"logs":        []string{line},
+		"started_at":  now.Unix(),
+		"finished_at": 0,
+	}
+	euState.Unlock()
+}
+
+func euOpLog(id, phase, msg string, apdu int) {
+	if id == "" {
+		return
+	}
+	euState.Lock()
+	defer euState.Unlock()
+	if euState.op == nil || str(euState.op["id"]) != id {
+		return
+	}
+	if phase != "" {
+		euState.op["phase"] = phase
+	}
+	if apdu > num(euState.op["apdu_count"], 0) {
+		euState.op["apdu_count"] = apdu
+	}
+	if msg != "" {
+		euState.op["msg"] = msg
+		logs, _ := euState.op["logs"].([]string)
+		if len(logs) == 0 || euOpLogBody(logs[len(logs)-1]) != msg {
+			line := fmt.Sprintf("[%s] %s", time.Now().Format("15:04:05"), msg)
+			logs = append(logs, line)
+			if len(logs) > 60 {
+				logs = logs[len(logs)-60:]
+			}
+			euState.op["logs"] = logs
+		}
+	}
+}
+
+func euOpFinish(id string, res M) {
+	if id == "" {
+		return
+	}
+	ok := truth(res["ok"])
+	errText := str(res["error"])
+	finalPhase := "done"
+	finalMsg := str(res["msg"])
+	if !ok {
+		finalPhase = "error"
+		finalMsg = simFirst(errText, finalMsg, "操作失败")
+	}
+	euState.Lock()
+	defer euState.Unlock()
+	if euState.op == nil || str(euState.op["id"]) != id {
+		return
+	}
+	euState.op["running"] = false
+	euState.op["finished_at"] = time.Now().Unix()
+	euState.op["ok"] = ok
+	euState.op["error"] = errText
+	euState.op["phase"] = finalPhase
+	if finalMsg != "" {
+		euState.op["msg"] = finalMsg
+		logs, _ := euState.op["logs"].([]string)
+		if len(logs) == 0 || euOpLogBody(logs[len(logs)-1]) != finalMsg {
+			line := fmt.Sprintf("[%s] %s", time.Now().Format("15:04:05"), finalMsg)
+			logs = append(logs, line)
+			if len(logs) > 60 {
+				logs = logs[len(logs)-60:]
+			}
+			euState.op["logs"] = logs
+		}
+	}
+}
+
+func euOpStatus(id string) M {
+	euState.Lock()
+	defer euState.Unlock()
+	cur := euState.op
+	if id != "" && (cur == nil || str(cur["id"]) != id) {
+		return M{
+			"ok":      1,
+			"matched": false,
+			"op": M{
+				"id":          id,
+				"running":     false,
+				"phase":       "idle",
+				"msg":         "",
+				"apdu_count":  0,
+				"ok":          nil,
+				"error":       "",
+				"logs":        []string{},
+				"started_at":  0,
+				"finished_at": 0,
+			},
+		}
+	}
+	copied := maps.Clone(cur)
+	if copied == nil {
+		copied = M{}
+	}
+	if logs, ok := cur["logs"].([]string); ok {
+		copied["logs"] = slices.Clone(logs)
+	} else {
+		copied["logs"] = []string{}
+	}
+	return M{"ok": 1, "matched": true, "op": copied}
+}
 
 func euCachePath(slot int) string {
 	return fmt.Sprintf("/run/mu300/euicc-cache-slot%d.json", slot)
@@ -150,7 +298,7 @@ func euCacheUsableLocked(slot int, view M, at time.Time, maxAge time.Duration) b
 			return false
 		}
 		live := voLive()
-		if num(live["slot"], 0) == 2 && str(live["iccid_masked"]) != "" && truth(view["profiles_ok"]) {
+		if str(live["state"]) != "stopped" && num(live["slot"], 0) == 2 && str(live["iccid_masked"]) != "" && truth(view["profiles_ok"]) {
 			enabled := euViewEnabledICCID(view)
 			if enabled == "" || simMaskICCID(enabled) != str(live["iccid_masked"]) {
 				euCacheClearLocked(slot)
@@ -263,6 +411,14 @@ func euAttachCacheMeta(r M, cached, stale, refreshing bool, at time.Time) M {
 	r["refreshing"] = refreshing
 	if !at.IsZero() {
 		r["cached_at"] = at.Unix()
+	}
+	return r
+}
+
+func euAttachWorkspace(r M) M {
+	if truth(r["ok"]) {
+		r["download"] = euJobStatus()
+		r["download_proxies"] = euHTTPSChoices()
 	}
 	return r
 }
@@ -488,9 +644,10 @@ func simCallsBusy(slot int) bool {
 	st := callBackend("comm", "call.status", M{"slot": slot})
 	return !truth(st["ok"]) || len(arr(st["calls"])) > 0
 }
-func euResume(slot int, version uint64, cid string, res M) {
+func euResume(slot int, version uint64, cid string, res M, opID string) {
 	if slot == 2 && simStandbyProtected() {
 		res["vowifi_restore_skipped"] = "已预约或启用双待，待确认号码激活后再启动 Wi-Fi Calling"
+		euOpLog(opID, "vowifi_skip", str(res["vowifi_restore_skipped"]), 0)
 		return
 	}
 	key, errKey := "vowifi_restored", "vowifi_restore_error"
@@ -503,6 +660,7 @@ func euResume(slot int, version uint64, cid string, res M) {
 	if simVoiceVersion != version {
 		res[key] = false
 		res["vowifi_restore_skipped"] = "用户已手动调整 VoWiFi，未自动恢复"
+		euOpLog(opID, "vowifi_skip", str(res["vowifi_restore_skipped"]), 0)
 		return
 	}
 	cfg := voConfig()
@@ -512,22 +670,31 @@ func euResume(slot int, version uint64, cid string, res M) {
 	if cid != "" {
 		policy := obj(obj(cfg["card_policies"])[cid])
 		if !truth(policy["auto_start_on_switch"]) {
+			res["vowifi_auto_start_disabled"] = true
+			euOpLog(opID, "vowifi_skip", "该号码未开启切卡自启 Wi-Fi Calling，跳过自动启动", 0)
 			return
 		}
+		euOpLog(opID, "vowifi_check", fmt.Sprintf("已命中切卡自启策略，正在等待 SIM %d 副卡就绪并核对身份...", slot), 0)
 		profile := voInspect(M{"action": "sim_check", "slot": slot, "ForPolicy": true}, 27*time.Second)
 		if !truth(profile["ready_for_vowifi"]) || profile["iccid"] != cid || simActive() != 3-slot {
+			res["vowifi_auto_start_error"] = "副卡尚未就绪或卡号不匹配"
+			euOpLog(opID, "vowifi_error", "副卡尚未就绪或卡号不匹配，未能自动启动 Wi-Fi Calling", 0)
 			return
 		}
 	}
+	euOpLog(opID, "vowifi_start", "正在拉起 Wi-Fi Calling 守护进程 (mu300-vowifi)...", 0)
 	err := voService("start")
 	res[key] = err == nil
 	if err != nil {
 		res[errKey] = err.Error()
+		euOpLog(opID, "vowifi_error", "启动 Wi-Fi Calling 失败："+err.Error(), 0)
 		field := "msg"
 		if !truth(res["ok"]) {
 			field = "error"
 		}
 		res[field] = str(res[field]) + "（VoWiFi 恢复失败，请核对服务状态）"
+	} else {
+		euOpLog(opID, "vowifi_started", "Wi-Fi Calling 服务已启动，等待隧道握手与 IMS 注册...", 0)
 	}
 }
 
@@ -536,6 +703,25 @@ func euResume(slot int, version uint64, cid string, res M) {
 func euChange(slot int, verb string, q M, postDownload, autoReset bool) (res M) {
 	reset := verb == "sim_reset"
 	cid, aid := strings.ToUpper(strings.TrimSpace(str(q["iccid"]))), strings.ToUpper(strings.TrimSpace(str(q["isdp_aid"])))
+	opID := strings.ToLower(strings.TrimSpace(str(q["op_id"])))
+	if !euOpIDRE.MatchString(opID) {
+		opID = ""
+	}
+	startAction := map[string]string{
+		"enable":    fmt.Sprintf("开始启用 SIM %d eSIM 号码", slot),
+		"disable":   fmt.Sprintf("开始停用 SIM %d eSIM 号码", slot),
+		"delete":    fmt.Sprintf("开始删除 SIM %d eSIM 号码", slot),
+		"sim_reset": fmt.Sprintf("开始复位 SIM %d 副卡槽", slot),
+	}[verb]
+	if startAction == "" {
+		startAction = fmt.Sprintf("开始执行 SIM %d 卡槽操作", slot)
+	}
+	if masked := euOpMaskICCID(cid); masked != "" {
+		startAction += " (" + masked + ")"
+	}
+	euOpStart(opID, slot, verb, startAction)
+	// Register euOpFinish before euResume so LIFO defers run euResume first and mark completion last.
+	defer func() { euOpFinish(opID, res) }()
 	if !reset && ((aid != "" && (!euHex.MatchString(aid) || len(aid) > 32)) || ((cid != "" || aid == "" || verb == "delete") && !euCIDRE.MatchString(cid))) {
 		return failure("无效的 ICCID 或 ISD-P AID")
 	}
@@ -563,7 +749,11 @@ func euChange(slot int, verb string, q M, postDownload, autoReset bool) (res M) 
 	paused := svc == "active" && (bound == slot || num(live["slot"], 0) == slot)
 	var stopErr error
 	if paused {
+		euOpLog(opID, "vowifi_stop", "检测到 Wi-Fi Calling 正在使用副卡，先暂停服务以安全访问芯片...", 0)
 		stopErr = voService("stop")
+		if stopErr == nil {
+			euOpLog(opID, "vowifi_stop", "Wi-Fi Calling 已暂停，准备建立 eUICC 通道", 0)
+		}
 	}
 	simVoiceLock.Unlock()
 	restore, auto := paused, ""
@@ -572,7 +762,7 @@ func euChange(slot int, verb string, q M, postDownload, autoReset bool) (res M) 
 			res["vowifi_quiesced"] = true
 		}
 		if restore || auto != "" {
-			euResume(slot, version, auto, res)
+			euResume(slot, version, auto, res, opID)
 		}
 	}()
 	if stopErr != nil {
@@ -582,9 +772,19 @@ func euChange(slot int, verb string, q M, postDownload, autoReset bool) (res M) 
 		return failure(why)
 	}
 	if reset {
+		euOpLog(opID, "modem_reset", fmt.Sprintf("正在软复位 SIM %d 副卡槽...", slot), 0)
 		res = euReset(slot, true)
 	} else {
-		res = euWith(slot, nil, false, func(s euSession) M {
+		euOpLog(opID, "euicc_open", fmt.Sprintf("正在打开 SIM %d eUICC 通道并写入芯片指令...", slot), 0)
+		var opProgress euProgress
+		if opID != "" {
+			opProgress = func(stage, detail string, count int) {
+				if detail != "" {
+					euOpLog(opID, stage, detail, count)
+				}
+			}
+		}
+		res = euWith(slot, opProgress, false, func(s euSession) M {
 			if why := euBlocked(slot, verb, q); why != "" {
 				return failure(why)
 			}
@@ -598,10 +798,17 @@ func euChange(slot int, verb string, q M, postDownload, autoReset bool) (res M) 
 		}
 		return res
 	}
+	if !reset {
+		euOpLog(opID, "euicc_written", "芯片指令执行成功，准备刷新卡槽状态", 0)
+	}
 	if truth(res["refresh"]) {
+		euOpLog(opID, "modem_reset", fmt.Sprintf("正在软复位 SIM %d 卡槽 (AT+CFUN=0 → AT+SFUN=2) 使变更生效...", slot), 0)
 		if r := euReset(slot, false); !truth(r["ok"]) {
 			res["refresh_error"] = r["error"]
 			res["msg"] = str(res["msg"]) + "。" + str(r["error"])
+			euOpLog(opID, "modem_reset", "卡槽复位提示："+str(r["error"]), 0)
+		} else {
+			euOpLog(opID, "modem_reset", fmt.Sprintf("SIM %d 卡槽复位完成", slot), 0)
 		}
 	}
 	delete(res, "refresh")
@@ -612,14 +819,17 @@ func euChange(slot int, verb string, q M, postDownload, autoReset bool) (res M) 
 		restore = false
 	}
 	if !autoReset {
+		euOpLog(opID, "sim_probe", fmt.Sprintf("正在探测 SIM %d 卡槽状态与卡片信息...", slot), 0)
 		simProbe(slot, false, true)
 	}
+	euOpLog(opID, "euicc_refresh", "正在重新读取 eUICC 号码列表并刷新本地缓存...", 0)
 	view := euView(slot, true)
 	if truth(view["ok"]) {
 		euState.Lock()
 		at := euState.at[slot]
 		euState.Unlock()
 		euAttachCacheMeta(view, false, false, false, at)
+		euAttachWorkspace(view)
 	}
 	res["overview"] = view
 	if paused && (verb == "disable" || verb == "delete") && truth(view["profiles_ok"]) {
@@ -820,12 +1030,18 @@ func euAPI(method string, q M) M {
 	verb := strings.TrimPrefix(method, "euicc.")
 	if slot == 2 && simStandbyActive() {
 		switch verb {
-		case "parse_lpa", "download_status", "download_ack", "overview", "set_phone":
+		case "parse_lpa", "download_status", "download_ack", "overview", "set_phone", "op_status":
 		default:
 			return invalid(standbyBlocked)
 		}
 	}
 	switch verb {
+	case "op_status":
+		id := strings.ToLower(strings.TrimSpace(str(q["op_id"])))
+		if id != "" && !euOpIDRE.MatchString(id) {
+			return failure("无效的操作追踪编号")
+		}
+		return euOpStatus(id)
 	case "download_ack":
 		return euAcknowledge(str(q["operation_id"]), slot)
 	case "download_status":
@@ -869,9 +1085,7 @@ func euAPI(method string, q M) M {
 				if stale {
 					refreshing = euTriggerSWR(slot, gen, quiet) || alreadyRef
 				}
-				view := euAttachCacheMeta(euEnrich(cloned), true, stale, refreshing, at)
-				view["download"] = euJobStatus()
-				view["download_proxies"] = euHTTPSChoices()
+				view := euAttachWorkspace(euAttachCacheMeta(euEnrich(cloned), true, stale, refreshing, at))
 				return view
 			}
 		}
@@ -917,9 +1131,11 @@ func euAPI(method string, q M) M {
 			at := euState.at[slot]
 			euState.Unlock()
 			euAttachCacheMeta(view, false, false, false, at)
+			euAttachWorkspace(view)
+		} else {
+			view["download"] = euJobStatus()
+			view["download_proxies"] = euHTTPSChoices()
 		}
-		view["download"] = euJobStatus()
-		view["download_proxies"] = euHTTPSChoices()
 		return view
 	case "set_phone":
 		if !euCIDRE.MatchString(strings.ToUpper(str(q["iccid"]))) {
@@ -934,9 +1150,9 @@ func euAPI(method string, q M) M {
 				euState.Lock()
 				at := euState.at[slot]
 				euState.Unlock()
-				r["overview"] = euAttachCacheMeta(ov, false, false, false, at)
+				r["overview"] = euAttachWorkspace(euAttachCacheMeta(ov, false, false, false, at))
 			} else if raw, at := euCacheGetMaxAge(slot, euCacheFreshTTL); raw != nil {
-				r["overview"] = euAttachCacheMeta(euEnrich(raw), true, false, false, at)
+				r["overview"] = euAttachWorkspace(euAttachCacheMeta(euEnrich(raw), true, false, false, at))
 			} else {
 				var ov M
 				if slot == 2 && simStandbyActive() {
@@ -947,7 +1163,7 @@ func euAPI(method string, q M) M {
 				euState.Lock()
 				freshAt := euState.at[slot]
 				euState.Unlock()
-				r["overview"] = euAttachCacheMeta(ov, false, false, false, freshAt)
+				r["overview"] = euAttachWorkspace(euAttachCacheMeta(ov, false, false, false, freshAt))
 			}
 			r["phone"] = simCardPhones()[str(q["iccid"])]
 		}
@@ -1014,6 +1230,7 @@ func euAPI(method string, q M) M {
 				at := euState.at[slot]
 				euState.Unlock()
 				euAttachCacheMeta(ov, false, false, false, at)
+				euAttachWorkspace(ov)
 			}
 			res["overview"] = ov
 		}

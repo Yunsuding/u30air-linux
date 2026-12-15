@@ -347,7 +347,11 @@ class OpenSourcePhase3VoWiFiTests(unittest.TestCase):
                 self.assertEqual(SERVER._drain_push_retry_queue(force_all=True), 1)
                 self.assertEqual(rq.stats()["pending"], 0)
 
-        html_txt = (OPEN_SOURCE_ROOT / "u30air-webui" / "web" / "index.html").read_text(encoding="utf-8")
+        web_dir = OPEN_SOURCE_ROOT / "u30air-webui" / "web"
+        html_txt = "\n".join(
+            p.read_text(encoding="utf-8")
+            for p in [web_dir / "index.html", *sorted((web_dir / "panels").glob("*.html"))]
+        )
         dom_ids = re.findall(r'\bid="([^"]+)"', html_txt)
         dup_ids = [k for k, cnt in collections.Counter(dom_ids).items() if cnt > 1]
         self.assertEqual(dup_ids, [])
@@ -548,7 +552,11 @@ class OpenSourcePhase3VoWiFiTests(unittest.TestCase):
             self.assertEqual(SERVER.handle_vowifi_api("vowifi.call", {"action": "dial", "to": "invalid"})["ok"], 0)
             self.assertEqual(SERVER.handle_vowifi_api("vowifi.call", {"action": "dtmf", "digits": "x!"})["ok"], 0)
 
-        html_txt = (OPEN_SOURCE_ROOT / "u30air-webui" / "web" / "index.html").read_text(encoding="utf-8")
+        web_dir = OPEN_SOURCE_ROOT / "u30air-webui" / "web"
+        html_txt = "\n".join(
+            p.read_text(encoding="utf-8")
+            for p in [web_dir / "index.html", *sorted((web_dir / "panels").glob("*.html"))]
+        )
         dom_ids = re.findall(r'\bid="([^"]+)"', html_txt)
         self.assertEqual([k for k, c in collections.Counter(dom_ids).items() if c > 1], [])
         self.assertNotIn("vowifi-engine-select", dom_ids)

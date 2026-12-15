@@ -1,0 +1,388 @@
+      <!-- 顶部：Vonode 风格 5 步端到端蜂窝链路健康诊断 & 快速动作栏 -->
+      <div id="net-health-card" class="glass-card rounded-2xl p-4 sm:p-5 space-y-3.5">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-800/80">
+          <div class="flex flex-wrap items-center gap-2.5">
+            <h3 class="font-semibold text-white text-sm sm:text-base flex items-center gap-2">
+              <span class="text-cyan-400">🩺</span> 蜂窝网络 5 步端到端健康自检
+            </h3>
+            <span id="net-health-overall" class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-slate-800 text-slate-300 border border-slate-700 font-mono">
+              等待诊断...
+            </span>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button type="button" data-action="loadCellularHealth" data-args="[true]" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-xs font-medium transition">
+              🔄 重新体检
+            </button>
+            <button type="button" data-action="fastRedialCellular" id="btn-fast-redial" class="px-3 py-1.5 rounded-xl bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300 border border-indigo-500/40 text-xs font-semibold transition" title="跳过 15s 冷启动等待，秒级重启数据拨号刷新公网 IPv4 / IPv6">
+              ⚡ 秒换公网 IP (快速重拨)
+            </button>
+            <button type="button" data-action="toggleAirplaneMode" id="btn-airplane-mode" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-amber-500/20 text-slate-300 hover:text-amber-300 border border-slate-700 text-xs font-medium transition" title="一键关闭或恢复全部基带射频">
+              ✈️ 飞行模式: 关
+            </button>
+          </div>
+        </div>
+        <div id="net-health-steps" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 text-xs">
+          <div class="p-3 rounded-xl bg-slate-900/70 border border-slate-800 text-slate-400">1. SIM 触点与鉴权 · 检测中...</div>
+          <div class="p-3 rounded-xl bg-slate-900/70 border border-slate-800 text-slate-400">2. 运营商驻网 · 检测中...</div>
+          <div class="p-3 rounded-xl bg-slate-900/70 border border-slate-800 text-slate-400">3. 数据承载与双栈 · 检测中...</div>
+          <div class="p-3 rounded-xl bg-slate-900/70 border border-slate-800 text-slate-400">4. IMS 短信/语音域 · 检测中...</div>
+          <div class="p-3 rounded-xl bg-slate-900/70 border border-slate-800 text-slate-400">5. 射频信号质量 · 检测中...</div>
+        </div>
+      </div>
+
+      <!-- 第二排：双卡双槽热切、改装触点无损检测与闪切接码中心 -->
+      <div id="sim-dual-center" class="glass-card rounded-2xl p-5 space-y-4">
+        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-slate-800/80">
+          <div>
+            <div class="flex flex-wrap items-center gap-2">
+              <h3 class="font-semibold text-white text-base flex items-center gap-2">
+                <span class="text-emerald-400">💳</span> 双卡管理
+              </h3>
+              <span id="sim-hot-badge" class="px-2.5 py-0.5 rounded-full text-[11px] font-mono bg-slate-800 text-slate-400 border border-slate-700">
+                检测双路通道中...
+              </span>
+            </div>
+            <p class="text-xs text-slate-400 mt-1">
+              查看卡槽、蜂窝连接与每张卡的独立流量账本。
+            </p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2 shrink-0">
+            <button type="button" id="btn-enable-sim-hot" data-action="enableDualSimHot" class="hidden px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 text-xs font-semibold transition">
+              🔧 一键激活双卡热切通道
+            </button>
+            <button type="button" data-action="loadSimOverview" data-args="[true]" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-xs font-medium transition">
+              刷新双卡状态
+            </button>
+          </div>
+        </div>
+
+        <section aria-labelledby="sim-standby-title" class="p-4 rounded-xl border border-slate-800 bg-slate-900/75 space-y-3 text-xs">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <h4 id="sim-standby-title" class="font-semibold text-white text-sm">双卡双待</h4>
+            <button type="button" id="btn-sim-standby" data-action="toggleSimStandby" disabled
+                    aria-describedby="sim-standby-note" class="px-3 py-1.5 rounded-xl bg-cyan-600/20 hover:bg-cyan-600/30 text-cyan-300 border border-cyan-500/30 font-semibold transition disabled:opacity-50">正在读取设置…</button>
+          </div>
+          <dl class="grid grid-cols-2 lg:grid-cols-4 gap-3 text-slate-400">
+            <div class="space-y-1"><dt>本次开机</dt><dd id="sim-standby-current" class="text-white">—</dd></div>
+            <div class="space-y-1"><dt>下次开机</dt><dd id="sim-standby-next" class="text-white">—</dd></div>
+            <div class="space-y-1"><dt>SIM 2 射频</dt><dd id="sim-standby-radio" class="text-white">—</dd></div>
+            <div class="space-y-1"><dt>SIM 2 蜂窝注册</dt><dd id="sim-standby-registration" class="text-white">—</dd></div>
+          </dl>
+          <p id="sim-standby-state" class="text-amber-300" role="status"></p>
+          <p id="sim-standby-note" class="text-slate-400 leading-relaxed">双待时固定用 SIM 1 上网，SIM 2 只驻网，不拨号。请提前选好副卡号码。设置在下次正常开机生效，保存时不会切卡或重启。</p>
+        </section>
+
+        <!-- 切卡 / 闪切接码实时进度横幅 -->
+        <div id="sim-switch-banner" class="hidden p-3.5 rounded-xl bg-cyan-950/50 border border-cyan-500/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+          <div class="flex items-center gap-2.5">
+            <span id="sim-switch-spinner" class="w-2.5 h-2.5 rounded-full bg-cyan-400 animate-ping shrink-0"></span>
+            <div>
+              <div id="sim-switch-title" class="font-bold text-cyan-200">正在执行双卡热切换...</div>
+              <div id="sim-switch-desc" class="text-[11px] text-slate-300 mt-0.5">请保持页面开启，若通过 Tailscale 远端访问可能会有 8~20 秒短暂重连。</div>
+            </div>
+          </div>
+          <div class="flex items-center gap-2 shrink-0">
+            <span id="sim-flash-countdown" class="hidden px-2.5 py-1 rounded-lg bg-slate-900 font-mono font-bold text-amber-300 border border-amber-500/30">120s</span>
+            <button type="button" id="btn-cancel-flash" data-action="cancelFlashSwitch" class="hidden px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/40 font-semibold transition">
+              立即切回主卡
+            </button>
+          </div>
+        </div>
+
+        <!-- SIM 1 / SIM 2 双卡并列详情卡片 -->
+        <div id="sim-slots-grid" class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div class="p-4 rounded-2xl bg-slate-900/70 border border-slate-800 text-xs text-slate-400 text-center py-8">
+            正在加载 SIM 1 (sipa_eth0) 与 SIM 2 (sipa_eth8) 卡槽信息...
+          </div>
+          <div class="p-4 rounded-2xl bg-slate-900/70 border border-slate-800 text-xs text-slate-400 text-center py-8">
+            正在读取独立流量账本与触点缓存...
+          </div>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+        <!-- 左侧栏 (5列)：当前主卡蜂窝数据与射频看板 -->
+        <div class="lg:col-span-5 glass-card rounded-2xl p-5 flex flex-col justify-between space-y-4">
+          <div class="space-y-4">
+            <div class="flex items-center justify-between pb-3 border-b border-slate-800">
+              <div>
+                <h3 class="font-semibold text-white">当前上网主卡射频与地址</h3>
+                <p class="text-xs text-slate-400 mt-0.5">实时监控活动卡槽 5G/4G 签约速率与双栈地址</p>
+              </div>
+              <div class="flex items-center gap-2">
+                <button type="button" data-action="fastRedialCellular" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-400 border border-slate-700 text-xs transition" title="秒级重拨刷新公网 IP">快速重拨</button>
+                <button type="button" data-action="toggleMobileData" id="btn-toggle-data" class="px-3 py-1 rounded-lg bg-emerald-500 text-black font-semibold text-xs transition">数据已开启</button>
+              </div>
+            </div>
+
+            <!-- 签约状态 & 射频看板卡片 -->
+            <div class="p-4 rounded-xl bg-slate-900/90 border border-slate-800/80 space-y-3">
+              <div class="flex items-center justify-between">
+                <div class="flex items-center gap-2.5">
+                  <div class="w-8 h-8 rounded-lg bg-red-500/15 border border-red-500/30 flex items-center justify-center text-red-400" id="net-op-icon">
+                    <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="9"></circle><path d="M12 3a9 9 0 0 0 0 18M3 12h18"></path></svg>
+                  </div>
+                  <div>
+                    <div class="text-base font-bold text-white tracking-tight" id="net-operator-name">中国移动</div>
+                    <div class="flex items-center gap-1.5 mt-0.5">
+                      <span class="text-[10px] font-bold text-cyan-400 bg-cyan-500/15 border border-cyan-500/30 px-1.5 py-0.5 rounded font-mono" id="net-rat-badge">5G SA</span>
+                      <span class="text-[10px] font-bold text-sky-300 bg-sky-950/60 border border-sky-800/60 px-1.5 py-0.5 rounded font-mono" id="net-band-badge">n41</span>
+                      <div class="flex items-end gap-0.5 h-3 ml-0.5" id="net-sig-bars">
+                        <span class="w-1 h-1.5 bg-cyan-400 rounded-sm"></span>
+                        <span class="w-1 h-2 bg-cyan-400 rounded-sm"></span>
+                        <span class="w-1 h-2.5 bg-cyan-400 rounded-sm"></span>
+                        <span class="w-1 h-3 bg-cyan-400 rounded-sm"></span>
+                        <span class="w-1 h-3 bg-slate-700 rounded-sm"></span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <span class="flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-emerald-500/15 text-emerald-400 border border-emerald-500/30" id="net-conn-status">
+                  <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
+                  已连接
+                </span>
+              </div>
+
+              <!-- 签约状态 Capsule -->
+              <div class="px-3.5 py-2 rounded-xl bg-slate-950/90 border border-slate-800/90 flex flex-wrap items-center justify-between gap-2 shadow-inner">
+                <span class="text-slate-400 text-xs font-medium">签约状态:</span>
+                <span class="font-bold text-white font-mono text-xs px-2 py-0.5 rounded bg-slate-800/90 border border-slate-700/60" id="net-qci">QCI: 8</span>
+                <div class="flex items-center gap-3 font-mono font-bold text-xs">
+                  <span class="inline-flex items-center gap-1 text-cyan-300">
+                    <span class="w-4 h-4 rounded-full bg-cyan-400/20 text-cyan-400 flex items-center justify-center text-xs font-black">↓</span>
+                    <span id="net-dl-rate">512 Mbps</span>
+                  </span>
+                  <span class="inline-flex items-center gap-1 text-cyan-300">
+                    <span class="w-4 h-4 rounded-full bg-cyan-400/20 text-cyan-400 flex items-center justify-center text-xs font-black">↑</span>
+                    <span id="net-ul-rate">60 Mbps</span>
+                  </span>
+                </div>
+              </div>
+
+              <!-- 三列射频 -->
+              <div class="grid grid-cols-3 gap-2 pt-2 border-t border-slate-800/60 text-center">
+                <div>
+                  <div class="text-[10px] text-slate-400 font-medium">RSRP</div>
+                  <div class="text-xs sm:text-sm font-bold font-mono text-cyan-300 mt-0.5" id="net-rsrp-val">-92 dBm</div>
+                </div>
+                <div>
+                  <div class="text-[10px] text-slate-400 font-medium">SINR / SNR</div>
+                  <div class="text-xs sm:text-sm font-bold font-mono text-emerald-400 mt-0.5" id="net-sinr-val">8.0 dB</div>
+                </div>
+                <div>
+                  <div class="text-[10px] text-slate-400 font-medium">RSRQ</div>
+                  <div class="text-xs sm:text-sm font-bold font-mono text-slate-300 mt-0.5" id="net-rsrq-val">-9.5 dB</div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 网络地址明细表 -->
+            <div class="space-y-2 text-xs divide-y divide-slate-800/60" id="sim-info-box">
+              <div class="pt-2 flex justify-between items-center">
+                <span class="text-slate-400">蜂窝公网 IPv4</span>
+                <span class="text-emerald-400 font-mono font-bold text-xs select-all cursor-pointer hover:underline" id="net-ip" title="点击复制公网 IPv4" data-action="copySelfText" data-arg="公网 IPv4">读取中...</span>
+              </div>
+              <div class="pt-2 flex justify-between items-center">
+                <span class="text-slate-400">蜂窝内网 IPv4</span>
+                <span class="text-slate-300 font-mono text-xs select-all cursor-pointer hover:underline" id="net-local-ip" title="点击复制内网 IPv4" data-action="copySelfText" data-arg="内网 IPv4">--</span>
+              </div>
+              <div class="pt-2 flex justify-between items-start">
+                <span class="text-slate-400 shrink-0 pt-0.5">蜂窝移动 IPv6</span>
+                <span class="text-cyan-400 font-mono font-medium text-[11px] sm:text-xs text-right break-all max-w-[240px] select-all cursor-pointer hover:underline" id="net-ipv6" title="点击复制 IPv6" data-action="copySelfText" data-arg="IPv6">--</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- 底部三栏网卡属性摘要 -->
+          <div class="grid grid-cols-3 gap-2 pt-3 border-t border-slate-800/80 text-center text-xs">
+            <div class="p-2 rounded-xl bg-slate-900/60 border border-slate-800/70">
+              <div class="text-[10px] text-slate-400">拨号接口</div>
+              <div class="font-mono font-bold text-cyan-400 mt-0.5" id="net-iface">sipa_eth0</div>
+            </div>
+            <div class="p-2 rounded-xl bg-slate-900/60 border border-slate-800/70">
+              <div class="text-[10px] text-slate-400">运营商 PLMN</div>
+              <div class="font-mono font-bold text-white mt-0.5 truncate" id="net-op">46000</div>
+            </div>
+            <div class="p-2 rounded-xl bg-slate-900/60 border border-slate-800/70">
+              <div class="text-[10px] text-slate-400">数据漫游</div>
+              <div class="font-bold text-emerald-400 mt-0.5" id="net-roaming">已允许</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 右侧栏 (7列)：频段锁定 + 分卡槽独立 APN 与漫游配置 -->
+        <div class="lg:col-span-7 flex flex-col justify-between gap-5">
+          <!-- 5G / 4G 频段锁定 (Band Lock) -->
+          <div class="glass-card rounded-2xl p-5 space-y-3.5 flex-1 flex flex-col justify-between">
+            <div class="space-y-3.5">
+              <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-800">
+                <div>
+                  <div class="flex items-center gap-2">
+                    <h3 class="font-semibold text-white">5G / 4G 频段与制式锁定 (Band Lock)</h3>
+                    <span id="net-lock-badge" class="px-2 py-0.5 rounded text-[10px] font-mono bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">自动选网</span>
+                  </div>
+                  <p class="text-xs text-slate-400 mt-0.5">锁定指定主力频段，防止展锐 T760 基带向弱信号频段漂移</p>
+                </div>
+                <div class="flex items-center gap-2">
+                  <select id="net-lock-mode" data-change="applyNetMode" data-pass="value" class="bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1 text-white font-mono text-xs focus:outline-none focus:border-cyan-500">
+                    <option value="auto">制式: 5G/4G 自动</option>
+                    <option value="sa">制式: 仅 5G SA</option>
+                    <option value="nsa">制式: 5G NSA</option>
+                    <option value="4g">制式: 仅 4G LTE</option>
+                  </select>
+                  <button type="button" data-action="loadNetworkTab" class="px-2.5 py-1 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs text-cyan-400 transition">刷新</button>
+                </div>
+              </div>
+
+              <!-- 一键快捷锁频预设 -->
+              <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-xs font-mono">
+                <button type="button" data-action="quickLockBand" data-arg="41" class="py-1.5 px-2.5 rounded-xl bg-slate-900/90 hover:bg-cyan-950/60 border border-slate-800 hover:border-cyan-500/40 text-cyan-300 transition flex items-center justify-center gap-1">
+                  <span>⚡</span> 锁 N41 (移动)
+                </button>
+                <button type="button" data-action="quickLockBand" data-arg="78" class="py-1.5 px-2.5 rounded-xl bg-slate-900/90 hover:bg-cyan-950/60 border border-slate-800 hover:border-cyan-500/40 text-cyan-300 transition flex items-center justify-center gap-1">
+                  <span>⚡</span> 锁 N78 (电/联)
+                </button>
+                <button type="button" data-action="quickLockBand" data-arg="41,78" class="py-1.5 px-2.5 rounded-xl bg-slate-900/90 hover:bg-cyan-950/60 border border-slate-800 hover:border-cyan-500/40 text-cyan-300 transition flex items-center justify-center gap-1">
+                  <span>🚀</span> 锁 N41+N78
+                </button>
+                <button type="button" data-action="quickLockBand" data-arg="28" class="py-1.5 px-2.5 rounded-xl bg-slate-900/90 hover:bg-cyan-950/60 border border-slate-800 hover:border-cyan-500/40 text-cyan-300 transition flex items-center justify-center gap-1">
+                  <span>📶</span> 锁 N28 (700M)
+                </button>
+                <button type="button" data-action="applyNetMode" data-arg="4g" class="py-1.5 px-2.5 rounded-xl bg-slate-900/90 hover:bg-amber-950/60 border border-slate-800 hover:border-amber-500/40 text-amber-300 transition flex items-center justify-center gap-1" title="弱信号或纯待机收码时切 4G LTE 可降低约 35% 基带发热与功耗">
+                  <span>🍃</span> 仅 4G 省电
+                </button>
+                <button type="button" data-action="quickLockBand" data-arg="unlock" class="py-1.5 px-2.5 rounded-xl bg-slate-900/90 hover:bg-emerald-950/60 border border-slate-800 hover:border-emerald-500/40 text-emerald-300 transition flex items-center justify-center gap-1">
+                  <span>🔄</span> 全频段自动
+                </button>
+              </div>
+
+              <!-- 分组 1：5G NR 频段 -->
+              <div class="space-y-1.5">
+                <div class="text-[11px] font-semibold text-cyan-400 flex items-center justify-between">
+                  <span>5G NR 独立/非独立组网频段</span>
+                  <span class="text-[10px] text-slate-500 font-mono">支持 N1 / N5 / N8 / N28 / N41 / N78</span>
+                </div>
+                <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                  <label class="flex items-center gap-2 p-2 rounded-xl bg-slate-900/80 border border-slate-800 hover:border-slate-700 cursor-pointer transition">
+                    <input type="checkbox" name="band-nr" value="41" checked class="rounded border-slate-700 text-cyan-500 focus:ring-0">
+                    <span class="font-mono">N41 <span class="text-[10px] text-slate-400">(2.6G 移动)</span></span>
+                  </label>
+                  <label class="flex items-center gap-2 p-2 rounded-xl bg-slate-900/80 border border-slate-800 hover:border-slate-700 cursor-pointer transition">
+                    <input type="checkbox" name="band-nr" value="78" checked class="rounded border-slate-700 text-cyan-500 focus:ring-0">
+                    <span class="font-mono">N78 <span class="text-[10px] text-slate-400">(3.5G 电/联)</span></span>
+                  </label>
+                  <label class="flex items-center gap-2 p-2 rounded-xl bg-slate-900/80 border border-slate-800 hover:border-slate-700 cursor-pointer transition">
+                    <input type="checkbox" name="band-nr" value="28" checked class="rounded border-slate-700 text-cyan-500 focus:ring-0">
+                    <span class="font-mono">N28 <span class="text-[10px] text-slate-400">(700M 黄金)</span></span>
+                  </label>
+                  <label class="flex items-center gap-2 p-2 rounded-xl bg-slate-900/80 border border-slate-800 hover:border-slate-700 cursor-pointer transition">
+                    <input type="checkbox" name="band-nr" value="1" checked class="rounded border-slate-700 text-cyan-500 focus:ring-0">
+                    <span class="font-mono">N1 <span class="text-[10px] text-slate-400">(2.1G 广覆盖)</span></span>
+                  </label>
+                </div>
+              </div>
+
+              <!-- 分组 2：4G LTE 频段 -->
+              <div class="space-y-1.5">
+                <div class="text-[11px] font-semibold text-indigo-400 flex items-center justify-between">
+                  <span>4G LTE 基础与锚点频段</span>
+                  <span class="text-[10px] text-slate-500 font-mono">FDD + TDD 全频段</span>
+                </div>
+                <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                  <label class="flex items-center gap-2 p-2 rounded-xl bg-slate-900/80 border border-slate-800 hover:border-slate-700 cursor-pointer transition">
+                    <input type="checkbox" name="band-lte" value="1" checked class="rounded border-slate-700 text-indigo-500 focus:ring-0">
+                    <span class="font-mono">LTE B1 <span class="text-[10px] text-slate-400">(2100)</span></span>
+                  </label>
+                  <label class="flex items-center gap-2 p-2 rounded-xl bg-slate-900/80 border border-slate-800 hover:border-slate-700 cursor-pointer transition">
+                    <input type="checkbox" name="band-lte" value="3" checked class="rounded border-slate-700 text-indigo-500 focus:ring-0">
+                    <span class="font-mono">LTE B3 <span class="text-[10px] text-slate-400">(1800)</span></span>
+                  </label>
+                  <label class="flex items-center gap-2 p-2 rounded-xl bg-slate-900/80 border border-slate-800 hover:border-slate-700 cursor-pointer transition">
+                    <input type="checkbox" name="band-lte" value="5" checked class="rounded border-slate-700 text-indigo-500 focus:ring-0">
+                    <span class="font-mono">LTE B5 <span class="text-[10px] text-slate-400">(850)</span></span>
+                  </label>
+                  <label class="flex items-center gap-2 p-2 rounded-xl bg-slate-900/80 border border-slate-800 hover:border-slate-700 cursor-pointer transition">
+                    <input type="checkbox" name="band-lte" value="8" checked class="rounded border-slate-700 text-indigo-500 focus:ring-0">
+                    <span class="font-mono">LTE B8 <span class="text-[10px] text-slate-400">(900)</span></span>
+                  </label>
+                  <label class="flex items-center gap-2 p-2 rounded-xl bg-slate-900/80 border border-slate-800 hover:border-slate-700 cursor-pointer transition">
+                    <input type="checkbox" name="band-lte" value="34" checked class="rounded border-slate-700 text-indigo-500 focus:ring-0">
+                    <span class="font-mono">LTE B34 <span class="text-[10px] text-slate-400">(2000)</span></span>
+                  </label>
+                  <label class="flex items-center gap-2 p-2 rounded-xl bg-slate-900/80 border border-slate-800 hover:border-slate-700 cursor-pointer transition">
+                    <input type="checkbox" name="band-lte" value="39" checked class="rounded border-slate-700 text-indigo-500 focus:ring-0">
+                    <span class="font-mono">LTE B39 <span class="text-[10px] text-slate-400">(1900)</span></span>
+                  </label>
+                  <label class="flex items-center gap-2 p-2 rounded-xl bg-slate-900/80 border border-slate-800 hover:border-slate-700 cursor-pointer transition">
+                    <input type="checkbox" name="band-lte" value="40" checked class="rounded border-slate-700 text-indigo-500 focus:ring-0">
+                    <span class="font-mono">LTE B40 <span class="text-[10px] text-slate-400">(2300)</span></span>
+                  </label>
+                  <label class="flex items-center gap-2 p-2 rounded-xl bg-slate-900/80 border border-slate-800 hover:border-slate-700 cursor-pointer transition">
+                    <input type="checkbox" name="band-lte" value="41" checked class="rounded border-slate-700 text-indigo-500 focus:ring-0">
+                    <span class="font-mono">LTE B41 <span class="text-[10px] text-slate-400">(2600)</span></span>
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            <button type="button" data-action="saveBandLock" class="w-full py-2 bg-cyan-600 hover:bg-cyan-500 text-black font-bold text-xs rounded-xl transition mt-2">保存并应用频段锁定配置</button>
+          </div>
+
+          <!-- 分卡槽独立 APN 接入点与国际漫游配置 -->
+          <div class="glass-card rounded-2xl p-5 space-y-3.5">
+            <div class="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-800">
+              <div>
+                <h3 class="font-semibold text-white text-sm">分卡槽独立 APN 接入点与漫游配置</h3>
+                <p class="text-[11px] text-slate-400">切卡前可预设各卡的 APN 与漫游开关。双待保护期间，SIM 2 设置只读。</p>
+              </div>
+              <div class="flex items-center gap-2">
+                <select id="apn-target-slot" data-change="loadSlotApnForm" data-pass="value" class="bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1 text-cyan-300 font-mono text-xs focus:outline-none focus:border-cyan-500">
+                  <option value="1">目标: SIM 1 (外置卡槽)</option>
+                  <option value="2">目标: SIM 2 (内置/改装槽)</option>
+                </select>
+                <button type="button" id="btn-save-apn" data-action="saveApnConfig" class="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs rounded-xl transition shrink-0">保存 APN</button>
+              </div>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+              <div>
+                <label class="text-slate-400">APN 名称 (留空默认)</label>
+                <input type="text" id="apn-name" placeholder="如 cmnet / 3gnet / internet" class="w-full mt-1 bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-white font-mono">
+              </div>
+              <div>
+                <label class="text-slate-400">IP 协议栈 (PDP)</label>
+                <select id="apn-pdp" class="w-full mt-1 bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-white font-mono">
+                  <option value="IP">IPv4 (IP)</option>
+                  <option value="IPV6">IPv6</option>
+                  <option value="IPV4V6" selected>IPv4 + IPv6 双栈</option>
+                </select>
+              </div>
+              <div>
+                <label class="text-slate-400">鉴权方式 (Auth)</label>
+                <select id="apn-auth" class="w-full mt-1 bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-white">
+                  <option value="none">无 (None)</option>
+                  <option value="pap">PAP</option>
+                  <option value="chap">CHAP</option>
+                  <option value="both">PAP / CHAP</option>
+                </select>
+              </div>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs pt-1">
+              <div>
+                <label class="text-slate-400">鉴权用户名 (可选)</label>
+                <input type="text" id="apn-user" placeholder="无则留空" class="w-full mt-1 bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-white font-mono">
+              </div>
+              <div>
+                <label class="text-slate-400">鉴权密码 <span id="apn-pass-hint" class="text-[10px] text-slate-500"></span></label>
+                <input type="password" id="apn-pass" placeholder="不修改请留空" class="w-full mt-1 bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-white font-mono">
+              </div>
+              <div class="flex items-end pb-1">
+                <label class="flex items-center gap-2 cursor-pointer p-2 rounded-xl bg-slate-900/70 border border-slate-800 w-full">
+                  <input type="checkbox" id="apn-roaming" checked class="rounded border-slate-700 text-emerald-500 focus:ring-0">
+                  <span class="text-slate-200 font-medium">允许该卡数据漫游（可能产生费用）</span>
+                </label>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    

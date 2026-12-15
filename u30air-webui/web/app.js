@@ -1,7 +1,8 @@
 // U30 Air WebUI — Core Shell, Global Event Delegation & Lazy ES Module Loader
 // Strict CSP compatible (script-src 'self', zero inline event attributes, zero personal strings)
 
-const MODULE_VERSIONS = {"cellular_sim.js": "2005016b", "esim_vowifi.js": "9e843f0c", "lan_wifi.js": "5770e949", "power_system.js": "6f0257c9", "sms_comm.js": "56201a60", "voice_pcm.js": "340a7634", "vpn.js": "22084a4d"};
+const MODULE_VERSIONS = {"cellular_sim.js": "439035a2", "esim_vowifi.js": "bdefa0af", "lan_wifi.js": "5770e949", "power_system.js": "6f0257c9", "sms_comm.js": "56201a60", "voice_pcm.js": "340a7634", "vpn.js": "8013880c"};
+const PANEL_VERSIONS = {"at.html": "d3d34509", "backup.html": "04963466", "esim.html": "1f586657", "network.html": "ac371221", "power.html": "73e4662a", "sms.html": "aa48cf3d", "system.html": "e71aeacd", "traffic.html": "649b7532", "update.html": "fd3184a3", "vpn.html": "222f16e7", "wifi.html": "88000484"};
 
 // Network, eSIM and IMS are loaded independently. A save invalidates reads
 // that started before it, so changing tabs cannot undo the standby lock.
@@ -177,6 +178,8 @@ const ACTION_MODULE_MAP = {
   processEsimNotifications: 'esim_vowifi.js',
   removeEsimNotifications: 'esim_vowifi.js',
   switchEsimSubtab: 'esim_vowifi.js',
+  getActiveEsimSubtab: 'esim_vowifi.js',
+  closeEsimOpModal: 'esim_vowifi.js',
   refreshEsimWorkspace: 'esim_vowifi.js',
   copyHeroVowifiMsisdn: 'esim_vowifi.js',
   openCardInbox: 'esim_vowifi.js',
@@ -332,6 +335,88 @@ async function ensureTabModule(tabId) {
   await Promise.all(mods.map(m => ensureModule(m)));
 }
 
+const VALID_TABS = ['overview', 'network', 'esim', 'sms', 'at', 'traffic', 'wifi', 'vpn', 'power', 'system', 'update', 'backup'];
+const _panelLoadPromises = new Map();
+const _loadedPanels = new Set(['overview']);
+
+async function ensureTabPanel(tabId) {
+  if (!tabId || _loadedPanels.has(tabId)) return true;
+  const el = document.getElementById(`panel-${tabId}`);
+  if (!el) return false;
+  const isLazy = typeof el.getAttribute === 'function' ? el.getAttribute('data-panel-lazy') : el.dataset?.panelLazy;
+  if (!isLazy) {
+    _loadedPanels.add(tabId);
+    return true;
+  }
+  if (_panelLoadPromises.has(tabId)) {
+    return _panelLoadPromises.get(tabId);
+  }
+  const file = `${tabId}.html`;
+  const ver = PANEL_VERSIONS[file] || '';
+  const url = `/panels/${file}${ver ? '?v=' + ver : ''}`;
+  el.innerHTML = '<div class="glass-card rounded-2xl p-6 text-center text-xs text-slate-400">正在加载页面模块...</div>';
+  const p = (async () => {
+    try {
+      const resp = await fetch(url, { credentials: 'same-origin' });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const html = await resp.text();
+      el.innerHTML = html;
+      el.removeAttribute?.('data-panel-lazy');
+      if (el.dataset) delete el.dataset.panelLazy;
+      _loadedPanels.add(tabId);
+      if (window.currentUiMeta && Object.keys(window.currentUiMeta).length) {
+        applyUiMeta(window.currentUiMeta);
+      }
+      return true;
+    } catch (err) {
+      _panelLoadPromises.delete(tabId);
+      console.error(`Failed to load panel ${url}:`, err);
+      el.innerHTML = `<div class="glass-card rounded-2xl p-6 text-center space-y-3 text-xs"><div class="text-rose-300 font-semibold">页面模板加载失败 (${escapeHtml(file)})</div><button type="button" data-action="switchTab" data-arg="${escapeAttr(tabId)}" class="px-4 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition">重新加载页面</button></div>`;
+      showToast(`页面模板加载失败 (${file})，请重试`, false);
+      return false;
+    }
+  })();
+  _panelLoadPromises.set(tabId, p);
+  return p;
+}
+
+function parseHashRoute(hashStr = (typeof location !== 'undefined' ? location.hash : '')) {
+  const cleaned = String(hashStr || '').replace(/^#\/?/, '').trim();
+  if (!cleaned) return { tab: 'overview', subtab: '' };
+  const parts = cleaned.split('/').filter(Boolean);
+  const rawTab = (parts[0] || '').toLowerCase();
+  const tab = VALID_TABS.includes(rawTab) ? rawTab : 'overview';
+  const subtab = (tab === 'esim' || tab === 'vpn') && parts[1]
+    ? String(parts[1]).toLowerCase().replace(/[^a-z0-9_-]/g, '')
+    : '';
+  return { tab, subtab };
+}
+
+function syncUrlHash(tab, subtab = '', replace = false) {
+  if (typeof location === 'undefined') return;
+  const targetTab = VALID_TABS.includes(tab) ? tab : 'overview';
+  const cleanSub = (targetTab === 'esim' || targetTab === 'vpn')
+    ? String(subtab || '').toLowerCase().replace(/[^a-z0-9_-]/g, '')
+    : '';
+  const targetHash = targetTab === 'overview'
+    ? '#overview'
+    : (cleanSub ? `#${targetTab}/${cleanSub}` : `#${targetTab}`);
+  if (location.hash === targetHash) return;
+  try {
+    if (typeof history !== 'undefined') {
+      if (replace && typeof history.replaceState === 'function') {
+        history.replaceState(null, '', targetHash);
+        return;
+      }
+      if (!replace && typeof history.pushState === 'function') {
+        history.pushState(null, '', targetHash);
+        return;
+      }
+    }
+    location.hash = targetHash;
+  } catch (_) {}
+}
+
 async function invokeAction(name, ...args) {
   if (!name) return;
   let fn = _registeredActions[name];
@@ -475,6 +560,21 @@ function initDelegatedEvents() {
       if (_lastActionElement === el) _lastActionElement = null;
     });
   });
+
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('hashchange', () => {
+      if (!isAuthed) return;
+      const route = parseHashRoute();
+      const curSub = route.tab === 'esim'
+        ? (window.getActiveEsimSubtab?.() || 'euicc')
+        : (route.tab === 'vpn' ? (window.getActiveVpnSubtab?.() || 'nodes') : '');
+      const defaultSub = route.tab === 'esim' ? 'euicc' : (route.tab === 'vpn' ? 'nodes' : '');
+      const targetSub = route.subtab || defaultSub;
+      if (route.tab !== currentActiveTab || (targetSub && targetSub !== curSub)) {
+        switchTab(route.tab, { subtab: route.subtab, skipHashSync: true });
+      }
+    });
+  }
 }
 
 // =========================================================================
@@ -911,10 +1011,17 @@ async function checkAuthStatus() {
     _authPromptActive = false;
     document.getElementById('login-modal').classList.add('hidden');
     document.getElementById('top-user-name').innerText = data.username || 'ubuntu';
-    fetchOverview();
-    fetchRealtimeNet();
-    startPolling();
-    requestAnimationFrame(renderTrafficChart);
+    const route = parseHashRoute();
+    if (route.tab !== 'overview') {
+      await switchTab(route.tab, { subtab: route.subtab, skipHashSync: true, replaceHash: true });
+      fetchOverview();
+      startPolling();
+    } else {
+      fetchOverview();
+      fetchRealtimeNet();
+      startPolling();
+      requestAnimationFrame(renderTrafficChart);
+    }
   } else {
     handleAuthRequired(false);
   }
@@ -927,6 +1034,7 @@ function handleAuthRequired(showNotice = false) {
   stopPolling();
   stopAllManagedPolls();
   window.stopVowifiAudio?.();
+  window.closeEsimOpModal?.();
   const modal = document.getElementById('login-modal');
   if (_authPromptActive && modal && !modal.classList.contains('hidden') && (now - _lastAuthPromptAt < 3000 || !wasAuthed)) {
     return;
@@ -966,9 +1074,19 @@ async function doLogin() {
       document.getElementById('login-modal').classList.add('hidden');
       document.getElementById('top-user-name').innerText = res.username || u;
       showToast('登录成功，欢迎回来');
-      fetchOverview();
-      startPolling();
-      await switchTab(currentActiveTab);
+      const route = parseHashRoute();
+      const targetTab = route.tab !== 'overview' ? route.tab : currentActiveTab;
+      const targetSub = route.tab !== 'overview' ? route.subtab : '';
+      if (targetTab !== 'overview') {
+        await switchTab(targetTab, { subtab: targetSub, skipHashSync: true, replaceHash: true });
+        fetchOverview();
+        startPolling();
+      } else {
+        fetchOverview();
+        fetchRealtimeNet();
+        startPolling();
+        requestAnimationFrame(renderTrafficChart);
+      }
     } else {
       errEl.innerText = (res && (res.error || res.detail)) || '用户名或密码不正确';
       errEl.classList.remove('hidden');
@@ -1151,8 +1269,9 @@ document.addEventListener('visibilitychange', () => {
 
 let _tabSwitchSeq = 0;
 
-async function switchTab(tabId) {
-  const targetTab = tabId || 'overview';
+async function switchTab(tabId, opts = {}) {
+  const options = (opts && typeof opts === 'object' && !opts.nodeType) ? opts : {};
+  const targetTab = VALID_TABS.includes(tabId) ? tabId : 'overview';
   const seq = ++_tabSwitchSeq;
   currentActiveTab = targetTab;
 
@@ -1169,6 +1288,16 @@ async function switchTab(tabId) {
   if (activeBtn) {
     activeBtn.classList.add('nav-tab-active');
     activeBtn.classList.remove('text-slate-400');
+  }
+
+  if (!options.skipHashSync) {
+    let hashSub = options.subtab || '';
+    if (!hashSub && targetTab === 'esim') hashSub = window.getActiveEsimSubtab?.() || '';
+    if (!hashSub && targetTab === 'vpn') hashSub = window.getActiveVpnSubtab?.() || '';
+    if ((targetTab === 'esim' && hashSub === 'euicc') || (targetTab === 'vpn' && hashSub === 'nodes')) {
+      hashSub = '';
+    }
+    syncUrlHash(targetTab, hashSub, !!options.replaceHash);
   }
 
   if (isAuthed && !document.hidden) {
@@ -1191,11 +1320,17 @@ async function switchTab(tabId) {
     return;
   }
 
-  await ensureTabModule(targetTab);
-  if (seq !== _tabSwitchSeq) return;
+  const [panelOk] = await Promise.all([
+    ensureTabPanel(targetTab),
+    ensureTabModule(targetTab)
+  ]);
+  if (seq !== _tabSwitchSeq || !panelOk) return;
 
   if (targetTab === 'network') invokeAction('loadNetworkTab');
   else if (targetTab === 'esim') {
+    if (options.subtab) {
+      invokeAction('switchEsimSubtab', options.subtab, { skipHashSync: true });
+    }
     window.resumeEsimDownload?.();
     invokeAction('loadEsimOverview', false);
     invokeAction('loadVowifiStatus', false);
@@ -1206,7 +1341,12 @@ async function switchTab(tabId) {
   else if (targetTab === 'at') invokeAction('loadAtHistory');
   else if (targetTab === 'traffic') invokeAction('loadTrafficStats');
   else if (targetTab === 'wifi') invokeAction('loadWifiTab');
-  else if (targetTab === 'vpn') invokeAction('loadFullVpnData');
+  else if (targetTab === 'vpn') {
+    if (options.subtab) {
+      invokeAction('switchVpnSubTab', options.subtab, { skipHashSync: true });
+    }
+    invokeAction('loadFullVpnData');
+  }
   else if (targetTab === 'power') invokeAction('loadPowerTab');
   else if (targetTab === 'system') {
     invokeAction('fetchSysLogs');
@@ -1833,6 +1973,10 @@ Object.assign(window, {
   registerActions,
   ensureModule,
   ensureTabModule,
+  ensureTabPanel,
+  parseHashRoute,
+  syncUrlHash,
+  VALID_TABS,
   invokeAction,
   getGroupIcon,
   countRealGroupNodes,

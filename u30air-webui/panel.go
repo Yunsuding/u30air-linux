@@ -28,7 +28,7 @@ import (
 	"unicode/utf8"
 )
 
-//go:embed web/index.html web/app.js web/app.css web/jsqr.min.js web/modules/*.js
+//go:embed web/index.html web/app.js web/app.css web/jsqr.min.js web/modules/*.js web/panels/*.html
 var assets embed.FS
 
 const policy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self'; connect-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"

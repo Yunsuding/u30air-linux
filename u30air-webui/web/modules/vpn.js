@@ -28,26 +28,42 @@ const GROUP_CARD_THEMES = [
   }
 ];
 
-function switchVpnSubTab(subId) {
+const VPN_SUBTABS = ['nodes', 'subs', 'profiles', 'engines', 'logs'];
+let vpnCurrentSubTab = 'nodes';
+
+function getActiveVpnSubtab() {
+  return vpnCurrentSubTab || 'nodes';
+}
+
+function switchVpnSubTab(subId, opts = {}) {
+  const options = (opts && typeof opts === 'object' && !opts.nodeType) ? opts : {};
+  const targetSub = VPN_SUBTABS.includes(subId) ? subId : 'nodes';
+  vpnCurrentSubTab = targetSub;
+
   document.querySelectorAll('.vpn-sub-panel').forEach(p => p.classList.add('hidden'));
   document.querySelectorAll('.vpn-subtab').forEach(b => {
     b.classList.remove('subtab-active');
     b.classList.add('bg-slate-900', 'text-slate-400');
   });
 
-  const p = document.getElementById(`vpn-sub-${subId}`);
+  const p = document.getElementById(`vpn-sub-${targetSub}`);
   if (p) p.classList.remove('hidden');
 
-  const b = document.querySelector(`[data-sub="${subId}"]`);
+  const b = document.querySelector(`[data-sub="${targetSub}"]`);
   if (b) {
     b.classList.add('subtab-active');
     b.classList.remove('bg-slate-900', 'text-slate-400');
   }
 
-  if (subId === 'subs') loadVpnSubs();
-  if (subId === 'profiles') loadVpnProfiles();
-  if (subId === 'engines') loadVpnEngines();
-  if (subId === 'logs') fetchVpnLogs();
+  const vpnPanel = document.getElementById('panel-vpn');
+  if (!options.skipHashSync && vpnPanel && !vpnPanel.classList.contains('hidden')) {
+    window.syncUrlHash?.('vpn', targetSub === 'nodes' ? '' : targetSub, !!options.replaceHash);
+  }
+
+  if (targetSub === 'subs') loadVpnSubs();
+  if (targetSub === 'profiles') loadVpnProfiles();
+  if (targetSub === 'engines') loadVpnEngines();
+  if (targetSub === 'logs') fetchVpnLogs();
 }
 
 async function loadFullVpnData() {
@@ -973,6 +989,7 @@ async function fetchVpnLogs() {
 
 window.registerActions({
   switchVpnSubTab,
+  getActiveVpnSubtab,
   loadFullVpnData,
   loadVpnNodes,
   updateDualGroupSummary,

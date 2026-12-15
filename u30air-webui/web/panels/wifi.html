@@ -1,0 +1,232 @@
+      <!-- 顶部：在线连接终端管理 (随身 Wi-Fi 核心看板) -->
+      <div class="glass-card rounded-2xl p-5 space-y-4">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-800/80">
+          <div>
+            <div class="flex items-center gap-2">
+              <h3 class="text-base font-semibold text-white flex items-center gap-2">
+                <svg class="w-5 h-5 text-cyan-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z"></path></svg>
+                在线连接终端管理
+              </h3>
+              <span id="wifi-clients-badge" class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-slate-800 text-slate-400 border border-slate-700">
+                0 台设备在线
+              </span>
+            </div>
+            <p class="text-xs text-slate-400 mt-0.5">监控当前连接到本随身 Wi-Fi 的手机、电脑与智能终端，支持一键踢出或拉黑拦截</p>
+          </div>
+          <div class="flex items-center gap-2">
+            <button type="button" data-action="fetchWifiClients" data-args="[true]" class="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl text-xs font-medium transition flex items-center gap-1.5">
+              <svg class="w-3.5 h-3.5 text-cyan-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path></svg>
+              刷新终端
+            </button>
+            <button type="button" data-action="toggleBlocklistPanel" id="btn-blocklist-toggle" class="px-3 py-1.5 bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/20 rounded-xl text-xs font-medium transition flex items-center gap-1.5">
+              <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636"></path></svg>
+              黑名单 (<span id="blocklist-count">0</span>)
+            </button>
+          </div>
+        </div>
+
+        <!-- 设备列表展示区 -->
+        <div id="wifi-clients-container" class="space-y-2.5">
+          <div class="text-slate-500 text-center py-6 text-xs bg-slate-900/40 rounded-xl border border-slate-800/40">
+            正在读取连接终端...
+          </div>
+        </div>
+
+        <!-- 黑名单管理抽屉 (默认折叠) -->
+        <div id="blocklist-panel" class="hidden p-4 rounded-xl bg-slate-950/80 border border-rose-950/60 space-y-3">
+          <div class="flex items-center justify-between border-b border-rose-900/30 pb-2">
+            <h4 class="text-xs font-bold text-rose-400 flex items-center gap-1.5">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"></path></svg>
+              已被封禁/拉黑的设备 (阻止接入与通信)
+            </h4>
+            <span class="text-[11px] text-slate-500">解除拉黑后终端可恢复联网</span>
+          </div>
+          <div id="blocklist-items" class="space-y-2 max-h-48 overflow-y-auto scrollbar-thin text-xs">
+            <div class="text-slate-500 text-center py-2">暂无被拉黑的设备</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 固定 IP 分配与 VPN 策略组分流管理 (自适应单/多策略组) -->
+      <div id="lan-policy-card" class="glass-card rounded-2xl p-5 space-y-4">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-800/80">
+          <div>
+            <div class="flex items-center gap-2">
+              <h3 class="text-base font-semibold text-white flex items-center gap-2">
+                <svg class="w-5 h-5 text-indigo-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"></path></svg>
+                <span id="lan-policy-title-text">固定 IP 绑定与按设备 VPN 策略组分流</span>
+              </h3>
+              <span id="policy-rules-badge" class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
+                支持按设备指定代理组或纯直连
+              </span>
+            </div>
+            <p class="text-xs text-slate-400 mt-0.5">针对指定 MAC 地址绑定固定局域网 IP (DHCP 静态租约)，并可为不同终端分配不同的 <span class="text-cyan-300 font-semibold">VPN 策略组</span> 或 <span class="text-emerald-300 font-semibold">⚡ 纯直连 (DIRECT)</span></p>
+          </div>
+        </div>
+
+        <!-- 添加 / 编辑固定 IP 与分流表单 -->
+        <div class="p-3.5 rounded-xl bg-slate-900/70 border border-slate-800/90 space-y-3 text-xs">
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div>
+              <label class="text-slate-400 block mb-1">设备备注名称</label>
+              <input type="text" id="bind-dev-name" placeholder="例如: 主力手机 / 笔记本" class="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 text-white focus:border-cyan-500 focus:outline-none">
+            </div>
+            <div>
+              <label class="text-slate-400 block mb-1">设备 MAC 地址 (绑定固定IP必填)</label>
+              <input type="text" id="bind-dev-mac" placeholder="02:1a:2b:3c:4d:5e" class="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 text-white font-mono focus:border-cyan-500 focus:outline-none">
+            </div>
+            <div>
+              <div class="flex items-center justify-between mb-1">
+                <label class="text-slate-400">固定局域网 IP</label>
+                <div class="space-x-1 text-[10px] font-mono">
+                  <button type="button" data-action="fillQuickStaticIp" data-arg="10" class="text-cyan-400 hover:underline">.10</button>
+                  <button type="button" data-action="fillQuickStaticIp" data-arg="20" class="text-cyan-400 hover:underline">.20</button>
+                  <button type="button" data-action="fillQuickStaticIp" data-arg="50" class="text-cyan-400 hover:underline">.50</button>
+                  <button type="button" data-action="fillQuickStaticIp" data-arg="88" class="text-cyan-400 hover:underline">.88</button>
+                </div>
+              </div>
+              <input type="text" id="bind-dev-ip" placeholder="192.168.78.10" class="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 text-emerald-300 font-mono focus:border-cyan-500 focus:outline-none">
+            </div>
+            <div>
+              <label class="text-slate-400 block mb-1">分配 VPN 策略组</label>
+              <select id="bind-dev-group" class="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 text-white focus:border-cyan-500 focus:outline-none">
+                <option value="PROXY">🚀 默认代理组 (PROXY)</option>
+                <option value="DIRECT">⚡ 纯直连 (DIRECT 不经过代理)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
+            <label class="flex items-center gap-2 text-slate-300 cursor-pointer select-none">
+              <input type="checkbox" id="bind-dev-reconnect" class="rounded border-slate-700 text-cyan-500">
+              <span>强制断开该终端 Wi-Fi 使其立即重获新 IP（不勾选亦可通过双 IP 映射立即分流，免断网）</span>
+            </label>
+            <div class="flex items-center gap-2">
+              <button type="button" data-action="clearBindForm" class="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl transition">清空表单</button>
+              <button type="button" data-action="submitClientBind" class="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold rounded-xl transition">保存固定 IP 与分流规则</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 已配置的固定 IP 与策略组分流列表 -->
+        <div id="lan-policies-list" class="space-y-2 text-xs">
+          <div class="text-slate-500 text-center py-3">暂无自定义固定 IP 分流规则，所有设备使用默认策略组</div>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        <div class="glass-card rounded-2xl p-5 space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-800">
+            <div>
+              <div class="flex items-center gap-2">
+                <h3 class="font-semibold text-white">Wi-Fi 热点 (SoftAP)</h3>
+                <span id="wifi-live-ch-badge" class="px-2 py-0.5 rounded text-[10px] font-mono bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">读取信道...</span>
+              </div>
+              <p class="text-[11px] text-slate-400 mt-0.5">纯远程当服务器/短信盒子用时可关闭 Wi-Fi 省电降温（5G 蜂窝与远程组网保持在线）</p>
+            </div>
+            <button type="button" data-action="toggleWifiPower" id="btn-wifi-toggle" class="px-3 py-1.5 rounded-lg bg-emerald-500 text-black font-semibold text-xs transition shrink-0">Wi-Fi 已开启</button>
+          </div>
+          <div class="space-y-3 text-xs">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label class="text-slate-400">热点名称 (SSID)</label>
+                <input type="text" id="wifi-ssid" value="" placeholder="输入 Wi-Fi 名称 (SSID)" class="w-full mt-1 bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-white">
+              </div>
+              <div>
+                <label class="text-slate-400">Wi-Fi 密码</label>
+                <input type="password" id="wifi-pass" placeholder="保持原密码留空" class="w-full mt-1 bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-white">
+              </div>
+            </div>
+            <div>
+              <label class="text-slate-400">频段选择</label>
+              <select id="wifi-band" data-change="onWifiBandOrCountryChange" class="w-full mt-1 bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-white">
+                <option value="5">5 GHz (80MHz 高速抗干扰 - 推荐)</option>
+                <option value="2.4">2.4 GHz (远距离穿墙省电)</option>
+              </select>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label class="text-slate-400">无线国家/地区码 (决定合法功率与信道)</label>
+                <select id="wifi-country" data-change="onWifiBandOrCountryChange" class="w-full mt-1 bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-white font-mono">
+                  <option value="CN">CN 中国大陆 (解锁 149-165 高频穿墙)</option>
+                  <option value="US">US 美国 (36-48 / 149-165 全频段)</option>
+                  <option value="SG">SG 新加坡 (全频段)</option>
+                  <option value="JP">JP 日本 (室内 36-48)</option>
+                  <option value="DE">DE 欧洲/德国</option>
+                  <option value="TR">TR 默认兼容 (仅 36-48)</option>
+                </select>
+              </div>
+              <div>
+                <label class="text-slate-400">无线信道 (5G 推荐 149 穿墙更强)</label>
+                <select id="wifi-channel" class="w-full mt-1 bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-white font-mono">
+                  <option value="auto">auto (自动选择信道)</option>
+                  <option value="149">149 (5745 MHz · 高功率穿墙推荐)</option>
+                  <option value="153">153 (5765 MHz)</option>
+                  <option value="157">157 (5785 MHz)</option>
+                  <option value="161">161 (5805 MHz)</option>
+                  <option value="36">36 (5180 MHz · 室内低频)</option>
+                  <option value="40">40 (5200 MHz)</option>
+                  <option value="44">44 (5220 MHz)</option>
+                  <option value="48">48 (5240 MHz)</option>
+                </select>
+              </div>
+            </div>
+            <button type="button" data-action="saveWifiConfig" class="w-full py-2 bg-cyan-600 hover:bg-cyan-500 text-black font-bold text-xs rounded-xl transition">保存热点、国家码与信道配置</button>
+          </div>
+        </div>
+
+        <div class="glass-card rounded-2xl p-5 space-y-4">
+          <div class="flex items-center justify-between pb-3 border-b border-slate-800">
+            <h3 class="font-semibold text-white">无线中继模式 (Wi-Fi Client)</h3>
+            <button type="button" data-action="scanWifiNetworks" class="text-xs text-cyan-400 hover:text-cyan-300">扫描周围 Wi-Fi</button>
+          </div>
+          <p class="text-xs text-slate-400">让 U30 Air 连接到外接路由器，节省 5G 手机卡流量：</p>
+          <div id="wifi-scan-results" class="space-y-2 max-h-56 overflow-y-auto scrollbar-thin text-xs">
+            <div class="text-slate-500 text-center py-4">点击右上角“扫描周围 Wi-Fi”开始发现网络</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- NFC 一碰连与双界面标签管理卡片 (FM11NT08) -->
+      <div id="nfc-manage-card" class="glass-card rounded-2xl p-5 space-y-4">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-800">
+          <div class="flex flex-wrap items-center gap-2">
+            <h3 class="font-semibold text-white">📳 NFC 一碰连与标签管理 <span class="text-xs font-normal text-slate-400">(FM11NT08)</span></h3>
+            <span id="nfc-sync-badge" class="px-2 py-0.5 rounded text-[11px] font-medium bg-cyan-500/10 text-cyan-400 border border-cyan-500/20">读取中...</span>
+          </div>
+          <div class="flex items-center gap-2">
+            <button type="button" data-action="loadNfcStatus" data-args="[true]" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-xs transition">刷新读取</button>
+            <button type="button" data-action="toggleNfcPower" id="btn-nfc-toggle" data-enabled="true" class="px-3 py-1 rounded-lg bg-emerald-500 text-black font-semibold text-xs transition">NFC 已开启</button>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-5 text-xs">
+          <div class="space-y-3">
+            <div class="p-3.5 rounded-xl bg-slate-900/90 border border-slate-800 space-y-1.5">
+              <div class="text-[11px] text-slate-400">当前主板 NFC 芯片存储内容</div>
+              <div id="nfc-summary-text" class="text-sm font-semibold text-cyan-300 break-all">正在读取芯片...</div>
+              <div id="nfc-rf-hint" class="text-[11px] text-slate-400">修改上方热点名称或密码后将自动同步至芯片（公共场合可关闭右上角 NFC 射频防蹭网）</div>
+            </div>
+            <div class="flex flex-wrap gap-2">
+              <button type="button" data-action="writeNfcTag" data-arg="wifi" class="flex-1 min-w-[160px] py-2 px-3 bg-cyan-600 hover:bg-cyan-500 text-black font-bold rounded-xl transition">📡 写入当前 Wi-Fi 一碰连</button>
+              <button type="button" data-action="writeNfcTag" data-arg="clear" class="py-2 px-3.5 bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 rounded-xl transition">清空标签</button>
+            </div>
+            <div class="text-[11px] text-slate-500 leading-relaxed">
+              注：安卓 / 鸿蒙手机解锁贴近机身可直接弹窗免密连 Wi-Fi；苹果 iPhone 因 iOS 限制不响应 WSC Wi-Fi 标签，但支持右侧「网址链接」一碰弹窗打开网页。
+            </div>
+          </div>
+
+          <div class="space-y-3 p-3.5 rounded-xl bg-slate-900/50 border border-slate-800/80">
+            <div class="font-medium text-slate-200">自定义写入网址 / 文本记录 <span class="text-[11px] font-normal text-slate-400">(写入网址后改 Wi-Fi 不会覆盖它)</span></div>
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <select id="nfc-custom-mode" data-change="onNfcCustomModeChange" class="bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-white">
+                <option value="url">网址链接 (URL)</option>
+                <option value="text">纯文本 (Text)</option>
+              </select>
+              <input type="text" id="nfc-custom-val" placeholder="如 http://192.168.78.1:8080/ 或 https://..." class="sm:col-span-2 bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-white font-mono">
+            </div>
+            <button type="button" data-action="writeNfcCustom" class="w-full py-2 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold rounded-xl transition">写入自定义 NFC 内容</button>
+          </div>
+        </div>
+      </div>
+    

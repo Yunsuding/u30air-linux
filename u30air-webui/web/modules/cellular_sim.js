@@ -645,14 +645,16 @@ function _bindApnPassDirtyListener() {
 }
 _bindApnPassDirtyListener();
 if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
-  document.addEventListener('input', ev => {
+  const onApnPassDelegatedEdit = ev => {
     const target = ev?.target;
     if (target?.id === 'apn-pass' && target.dataset) {
       apnPassEditSeq++;
       target.dataset.dirty = '1';
       target.dataset.slot = String(parseInt(document.getElementById('apn-target-slot')?.value || '1', 10) || 1);
     }
-  });
+  };
+  document.addEventListener('input', onApnPassDelegatedEdit);
+  document.addEventListener('change', onApnPassDelegatedEdit);
 }
 
 function _applyApnFormData(res, slot, opts = {}) {

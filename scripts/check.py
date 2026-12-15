@@ -96,7 +96,8 @@ def verify_webui_inline_js():
         raise RuntimeError(f"index.html ?v= hash mismatch for app.css (expected {exp_css})")
     if f"/app.js?v={exp_js}" not in html_text:
         raise RuntimeError(f"index.html ?v= hash mismatch for app.js (expected {exp_js})")
-    m_ver = re.search(r"const\s+MODULE_VERSIONS\s*=\s*(\{[^}]*\});", app_js.read_text(encoding="utf-8"))
+    app_js_text = app_js.read_text(encoding="utf-8")
+    m_ver = re.search(r"const\s+MODULE_VERSIONS\s*=\s*(\{[^}]*\});", app_js_text)
     if not m_ver:
         raise RuntimeError("u30air-webui/web/app.js is missing MODULE_VERSIONS")
     exp_mods = {
@@ -107,12 +108,35 @@ def verify_webui_inline_js():
         raise RuntimeError(
             "u30air-webui/web/app.js MODULE_VERSIONS out of sync with web/modules; run python scripts/build_css.py"
         )
-    parser = InlineScriptExtractor()
-    parser.feed(html_text)
-    if parser.parts:
-        raise RuntimeError("CSP violation: inline <script> block found in index.html")
-    if parser.inline_events:
-        raise RuntimeError(f"CSP violation: inline event attributes in index.html: {parser.inline_events[:5]}")
+    p_ver = re.search(r"const\s+PANEL_VERSIONS\s*=\s*(\{[^}]*\});", app_js_text)
+    if not p_ver:
+        raise RuntimeError("u30air-webui/web/app.js is missing PANEL_VERSIONS")
+    exp_panels = {
+        pp.name: hashlib.sha256(pp.read_bytes().replace(b"\r\n", b"\n")).hexdigest()[:8]
+        for pp in sorted((ROOT / "u30air-webui" / "web" / "panels").glob("*.html"))
+    }
+    if not exp_panels or json.loads(p_ver.group(1)) != exp_panels:
+        raise RuntimeError(
+            "u30air-webui/web/app.js PANEL_VERSIONS out of sync with web/panels; run python scripts/build_css.py"
+        )
+    lazy_tabs = re.findall(r'data-panel-lazy="([a-z0-9_]+)"', html_text)
+    if set(f"{t}.html" for t in lazy_tabs) != set(exp_panels.keys()):
+        raise RuntimeError(f"index.html data-panel-lazy mismatch: {lazy_tabs} vs {sorted(exp_panels)}")
+    html_files = [index_html, *sorted((ROOT / "u30air-webui" / "web" / "panels").glob("*.html"))]
+    all_dom_ids = []
+    for hf in html_files:
+        htxt = hf.read_text(encoding="utf-8")
+        parser = InlineScriptExtractor()
+        parser.feed(htxt)
+        if parser.parts:
+            raise RuntimeError(f"CSP violation: inline <script> block found in {hf.relative_to(ROOT)}")
+        if parser.inline_events:
+            raise RuntimeError(f"CSP violation: inline event attributes in {hf.relative_to(ROOT)}: {parser.inline_events[:5]}")
+        all_dom_ids.extend(re.findall(r'\bid="([^"]+)"', htxt))
+    seen_ids = set()
+    dup_ids = sorted({x for x in all_dom_ids if x in seen_ids or seen_ids.add(x)})
+    if dup_ids:
+        raise RuntimeError(f"Duplicate DOM IDs across index.html and web/panels/*.html: {dup_ids}")
     print("[OK] WebUI modular JavaScript & precompiled CSS verified.")
 
 

@@ -1,0 +1,16 @@
+      <div class="glass-card rounded-2xl p-5 space-y-4">
+        <h3 class="font-semibold text-white pb-3 border-b border-slate-800">系统与内核版本</h3>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+          <div class="bg-slate-900/60 p-4 rounded-xl border border-slate-800 space-y-2">
+            <div class="text-slate-400">当前安装固件版本</div>
+            <div class="text-base font-bold text-white font-mono" id="upd-cur-ver">v2026.10.26.1</div>
+            <button type="button" id="btn-check-update" data-action="checkUpdate" class="mt-2 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg font-medium transition">检查新版更新</button>
+          </div>
+          <div class="bg-slate-900/60 p-4 rounded-xl border border-slate-800 space-y-2">
+            <div class="text-slate-400">Linux 内核分支选择</div>
+            <div class="text-base font-bold text-white font-mono" id="upd-cur-kernel">5.4.254 (Stable 稳定版)</div>
+            <p class="text-slate-500 text-[11px]">可切换 5.4 官方高通/展锐基线内核或 6.x 新特性内核</p>
+          </div>
+        </div>
+      </div>
+    

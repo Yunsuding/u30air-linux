@@ -517,6 +517,7 @@ CSP_POLICY = (
     "frame-ancestors 'none'"
 )
 _WEB_MODULE_JS_RE = re.compile(r"/modules/[a-z0-9_]+\.js")
+_WEB_PANEL_HTML_RE = re.compile(r"/panels/[a-z0-9_]+\.html")
 VOWIFI_VOICEMAIL_DIR = os.environ.get("MU300_VOWIFI_VOICEMAIL_DIR", "/run/mu300/voicemail")
 _SAFE_RECORDING_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,80}\.(wav|amr|awb)$")
 _RECORDING_MIME_TYPES = {
@@ -1120,6 +1121,23 @@ class WebUIHandler(BaseHTTPRequestHandler):
                 mod_file,
                 cache_control=mod_cache,
                 content_type="application/javascript; charset=utf-8",
+                min_gzip_bytes=64,
+            )
+            return
+
+        if path == "/panels" or path.startswith("/panels/"):
+            if not _WEB_PANEL_HTML_RE.fullmatch(path):
+                self.send_error(404, "Panel not found")
+                return
+            panel_file = os.path.join(WEB_DIR, "panels", os.path.basename(path))
+            if not os.path.isfile(panel_file):
+                self.send_error(404, "Panel not found")
+                return
+            panel_cache = "public, max-age=31536000, immutable" if "v=" in query else "public, max-age=300"
+            self._serve_static_file(
+                panel_file,
+                cache_control=panel_cache,
+                content_type="text/html; charset=utf-8",
                 min_gzip_bytes=64,
             )
             return

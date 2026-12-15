@@ -1,0 +1,158 @@
+      <!-- 顶部双栏：蓝牙硬件开关 (默认关闭) + 独立维护固件底座状态 -->
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        <!-- 蓝牙硬件服务按需开关卡片 -->
+        <div class="glass-card rounded-2xl p-5 space-y-4">
+          <div class="flex items-center justify-between gap-3 pb-3 border-b border-slate-800">
+            <div>
+              <h3 class="font-semibold text-white flex items-center gap-2">
+                <svg class="w-4 h-4 text-cyan-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 7l10 10-5 5V2l5 5L7 17"></path></svg>
+                蓝牙硬件控制器 (SC2355 Bluetooth)
+              </h3>
+              <p class="text-xs text-slate-400 mt-0.5">默认关闭以降低功耗并消除内核线程 D 态挂起负载；按需一键开启</p>
+            </div>
+            <span id="bt-status-badge" class="px-2.5 py-1 rounded text-xs font-semibold bg-slate-800 text-slate-400 border border-slate-700 shrink-0">已关闭 (默认省电)</span>
+          </div>
+          <div class="flex items-center justify-between gap-3 pt-1">
+            <div class="text-xs text-slate-400">状态: <span id="bt-detail-txt" class="text-slate-300 font-mono">bluetooth.service 已禁用</span></div>
+            <button type="button" data-action="toggleBluetoothService" id="btn-bt-toggle" class="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white rounded-xl text-xs font-semibold border border-slate-700 transition">
+              开启蓝牙服务
+            </button>
+          </div>
+        </div>
+
+        <!-- 独立维护固件底座状态卡片 -->
+        <div class="glass-card rounded-2xl p-5 space-y-4">
+          <div class="flex items-center justify-between gap-3 pb-3 border-b border-slate-800">
+            <div>
+              <h3 class="font-semibold text-white flex items-center gap-2">
+                <svg class="w-4 h-4 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"></path></svg>
+                独立维护固件底座 (Standalone Baseline)
+              </h3>
+              <p class="text-xs text-slate-400 mt-0.5">已彻底移除旧版重型面板，由自研轻量控制台 (:8080, ~15MB) 独占托管</p>
+            </div>
+            <span class="px-2.5 py-1 rounded text-xs font-semibold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 shrink-0">自主维护 · 更新已锁</span>
+          </div>
+          <div class="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
+            <div class="text-slate-400">黄金基线: <span class="text-slate-200 font-mono">Ubuntu 24.04 LTS · Linux 5.4.254 (v2026.10.27.2)</span></div>
+            <span class="text-slate-500 font-mono">SQC 0mA 旁路 + 改版 Mihomo</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- 存储与日志自动治理卡片 (Storage & Log Guardian) -->
+      <div class="glass-card rounded-2xl p-5 space-y-4">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-800">
+          <div>
+            <h3 class="font-semibold text-white flex items-center gap-2">
+              <svg class="w-4 h-4 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 7v10c0 2 1.5 3 3.5 3h9c2 0 3.5-1 3.5-3V7c0-2-1.5-3-3.5-3h-9C5.5 4 4 5 4 7zm5 5h6"></path></svg>
+              存储空间与日志自动治理 (Log Guardian)
+            </h3>
+            <p class="text-xs text-slate-400 mt-0.5">针对 3.9GB 闪存优化：保留面板所需的最近日志与 31 天流量统计，自动截断超限日志防止撑爆磁盘</p>
+          </div>
+          <div class="flex items-center gap-2">
+            <button type="button" data-action="loadLogStatus" class="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs transition">刷新状态</button>
+            <button type="button" data-action="cleanLogsNow" data-arg="all" class="px-3.5 py-1.5 bg-emerald-500 hover:bg-emerald-400 text-black font-bold rounded-xl text-xs transition">立即清理日志与缓存</button>
+          </div>
+        </div>
+
+        <!-- 4 项实时占用统计 -->
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+          <div class="p-3 rounded-xl bg-slate-900/60 border border-slate-800/80">
+            <div class="text-[11px] text-slate-400">根分区可用空间</div>
+            <div class="text-sm sm:text-base font-bold text-emerald-400 font-mono mt-0.5" id="log-disk-avail">-- / 3.9 GB</div>
+            <div class="text-[10px] text-slate-500 font-mono mt-0.5" id="log-disk-pct">已用 --%</div>
+          </div>
+          <div class="p-3 rounded-xl bg-slate-900/60 border border-slate-800/80">
+            <div class="text-[11px] text-slate-400">Journald 系统/VPN 日志</div>
+            <div class="text-sm sm:text-base font-bold text-cyan-400 font-mono mt-0.5" id="log-journal-size">-- MB</div>
+            <div class="text-[10px] text-slate-500 mt-0.5">供面板读取最新 200 行</div>
+          </div>
+          <div class="p-3 rounded-xl bg-slate-900/60 border border-slate-800/80">
+            <div class="text-[11px] text-slate-400">Android 基带日志</div>
+            <div class="text-sm sm:text-base font-bold text-amber-400 font-mono mt-0.5" id="log-logcat-size">-- KB</div>
+            <div class="text-[10px] text-slate-500 mt-0.5">原地截断防孤立句柄</div>
+          </div>
+          <div class="p-3 rounded-xl bg-slate-900/60 border border-slate-800/80">
+            <div class="text-[11px] text-slate-400">APT 软件源缓存</div>
+            <div class="text-sm sm:text-base font-bold text-slate-200 font-mono mt-0.5" id="log-apt-size">-- KB</div>
+            <div class="text-[10px] text-slate-500 font-mono mt-0.5" id="log-last-clean">上次巡检: --</div>
+          </div>
+        </div>
+
+        <!-- 自动清理策略表单 -->
+        <div class="grid grid-cols-1 sm:grid-cols-4 gap-3 pt-2 border-t border-slate-800/60 text-xs items-end">
+          <div>
+            <label class="text-slate-400">Journald 容量上限 (MB)</label>
+            <select id="pol-journal-mb" class="w-full mt-1 bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-white font-mono">
+              <option value="4">4 MB (极省空间)</option>
+              <option value="8" selected>8 MB (推荐均衡)</option>
+              <option value="16">16 MB</option>
+              <option value="32">32 MB</option>
+            </select>
+          </div>
+          <div>
+            <label class="text-slate-400">系统日志保留天数</label>
+            <select id="pol-ret-days" class="w-full mt-1 bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-white font-mono">
+              <option value="1">保留 1 天</option>
+              <option value="3" selected>保留 3 天 (推荐)</option>
+              <option value="7">保留 7 天</option>
+            </select>
+          </div>
+          <div>
+            <label class="text-slate-400">Mihomo 代理日志等级</label>
+            <select id="pol-mihomo-lvl" class="w-full mt-1 bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-white font-mono">
+              <option value="warning" selected>Warning (禁刷屏 - 推荐)</option>
+              <option value="error">Error (仅报错)</option>
+              <option value="info">Info (调试详细连接)</option>
+            </select>
+          </div>
+          <div class="flex items-center justify-between sm:justify-end gap-3">
+            <label class="flex items-center gap-1.5 cursor-pointer">
+              <input type="checkbox" id="pol-auto-clean" checked class="rounded border-slate-700 text-cyan-500">
+              <span class="text-slate-300">每15分自动巡检</span>
+            </label>
+            <button type="button" data-action="saveLogPolicy" class="px-4 py-1.5 bg-cyan-600 hover:bg-cyan-500 text-black font-bold rounded-xl transition shrink-0">保存策略</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        <div class="glass-card rounded-2xl p-5 space-y-4">
+          <h3 class="font-semibold text-white pb-3 border-b border-slate-800">基本系统设定</h3>
+          <div class="space-y-3 text-xs">
+            <div>
+              <label class="text-slate-400">设备主机名 (Hostname)</label>
+              <input type="text" id="sys-hostname" value="u30air" class="w-full mt-1 bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-white">
+            </div>
+            <div>
+              <label class="text-slate-400">TTL 伪装防限速 (Hop Limit)</label>
+              <select id="sys-ttl" class="w-full mt-1 bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-white">
+                <option value="0">默认原生 TTL</option>
+                <option value="64" selected>64 (伪装为安卓/Linux)</option>
+                <option value="65">65 (伪装为 Windows)</option>
+                <option value="128">128</option>
+              </select>
+            </div>
+            <div>
+              <label class="text-slate-400">LED 状态指示灯</label>
+              <select id="sys-led" class="w-full mt-1 bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-white">
+                <option value="on">常亮状态指示</option>
+                <option value="breath">呼吸律动灯</option>
+                <option value="off">静默全黑关灯 (夜晚不刺眼)</option>
+              </select>
+            </div>
+            <button type="button" data-action="saveSysBasic" class="w-full py-2 bg-cyan-600 hover:bg-cyan-500 text-black font-bold text-xs rounded-xl transition">保存基础设定</button>
+          </div>
+        </div>
+
+        <div class="glass-card rounded-2xl p-5 space-y-4">
+          <div class="flex items-center justify-between pb-3 border-b border-slate-800">
+            <h3 class="font-semibold text-white">系统实时日志</h3>
+            <button type="button" data-action="fetchSysLogs" class="text-xs text-cyan-400">拉取最新</button>
+          </div>
+          <div id="sys-log-box" class="h-64 bg-black/90 rounded-xl p-3 text-[11px] font-mono text-slate-300 overflow-y-auto scrollbar-thin">
+            正在读取系统 journalctl / dmesg 日志...
+          </div>
+        </div>
+      </div>
+    

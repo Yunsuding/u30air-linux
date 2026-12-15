@@ -1,0 +1,960 @@
+      <div class="eu-header">
+        <div class="eu-row eu-summary">
+          <div class="eu-account">
+            <span class="eu-icon"><svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3h10l4 4v14H5z M9 11h6v6H9z M12 11v6"/></svg></span>
+            <div class="min-w-0">
+              <h2 id="eu-ims-account" class="eu-title hidden">正在读取通信服务…</h2>
+              <div id="eu-card-account" class="eu-inline">
+                <h2 id="esim-hero-active-card" class="eu-title">正在读取号码…</h2>
+                <button id="esim-hero-msisdn" data-action="copyHeroVowifiMsisdn" type="button" class="hidden" title="复制本机号码">--</button>
+              </div>
+              <div class="eu-inline eu-note">
+                <span id="eu-chip-label"><span id="esim-chip-badge">正在读取芯片…</span><span id="esim-cache-meta" class="hidden ml-1.5 px-2 py-0.5 rounded-full text-[10px] font-mono bg-slate-800/80 text-slate-300 border border-slate-700"></span></span>
+                <button id="esim-hero-vowifi-pill" type="button" data-action="switchEsimSubtab" data-arg="vowifi">查看 Wi-Fi 通话</button>
+              </div>
+            </div>
+          </div>
+          <div class="eu-inline eu-selector">
+            <select id="esim-slot-select" data-change="onEsimSlotChange" aria-label="eSIM 目标卡槽">
+              <option value="2" selected>SIM 2 · 内置卡槽</option>
+              <option value="1">SIM 1 · 外置卡槽</option>
+            </select>
+            <button type="button" data-action="refreshEsimWorkspace" id="btn-esim-refresh" title="跳过缓存，手动重新读取物理 eUICC 芯片并更新缓存" class="eu-action"><svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 7v5h-5 M4 17v-5h5 M5 8a8 8 0 0 1 15 4 M4 12a8 8 0 0 0 15 4"/></svg><span id="eu-refresh-label">刷新芯片</span></button>
+          </div>
+        </div>
+        <nav class="eu-nav" aria-label="eSIM 和 Wi-Fi 通话">
+          <button type="button" id="esim-subtab-btn-euicc" data-action="switchEsimSubtab" data-arg="euicc" aria-controls="esim-subpanel-euicc" aria-pressed="true" class="eu-tab subtab-active"><svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3h10l4 4v14H5z M9 11h6v6H9z M12 11v6"/></svg><span>号码</span><span id="esim-tab-prof-count" class="px-1.5 py-0.5 rounded-full text-[10px] font-mono bg-slate-800 text-slate-300 border border-slate-700">0</span></button>
+          <button type="button" id="esim-subtab-btn-inbox" data-action="switchEsimSubtab" data-arg="inbox" aria-controls="esim-subpanel-inbox" aria-pressed="false" class="eu-tab"><svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h18v13H9l-5 3v-3H3z M7 10h10 M7 14h6"/></svg><span>收件箱</span><span id="esim-tab-unread-badge" class="hidden px-1.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-emerald-500 text-black">0</span></button>
+          <button type="button" id="esim-subtab-btn-vowifi" data-action="switchEsimSubtab" data-arg="vowifi" aria-controls="esim-subpanel-vowifi" aria-pressed="false" class="eu-tab"><svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3h3l2 5-2 2c1 2 4 5 6 6l2-2 5 2v3c0 2-2 2-3 2C11 20 4 13 3 6c0-1 0-3 2-3 M14 3a7 7 0 0 1 7 7 M14 7a3 3 0 0 1 3 3"/></svg><span>通话</span></button>
+          <button type="button" id="esim-subtab-btn-forward" data-action="switchEsimSubtab" data-arg="forward" aria-controls="esim-subpanel-forward" aria-pressed="false" class="eu-tab"><svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11 21 3l-6 18-4-7-8-3Z M11 14 21 3"/></svg><span>转发</span></button>
+          <button type="button" id="esim-subtab-btn-install" data-action="switchEsimSubtab" data-arg="install" aria-controls="esim-subpanel-install" aria-pressed="false" class="eu-tab"><svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3h5v5H5z M15 3h5v5h-5z M5 15h5v5H5z M15 15v5h5 M15 11v1h5v3 M5 11h5 M12 3v2"/></svg><span>写卡</span><span id="esim-tab-notif-badge" class="hidden px-1.5 py-0.5 rounded-full text-[10px] font-mono bg-amber-500/20 text-amber-300 border border-amber-500/40 font-bold">0</span></button>
+        </nav>
+      </div>
+      <p id="esim-standby-hint" class="hidden text-xs leading-relaxed text-amber-300" role="status"></p>
+      <div id="esim-dl-banner" class="hidden p-4 rounded-2xl bg-purple-950/40 border border-purple-500/40 space-y-2.5 text-xs">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div class="flex items-center gap-2.5">
+            <span id="esim-dl-dot" class="w-2.5 h-2.5 rounded-full bg-purple-400 animate-ping shrink-0"></span>
+            <div>
+              <div id="esim-dl-title" class="font-bold text-purple-200">正在下载并向白卡写入 eSIM 配置...</div>
+              <div id="esim-dl-msg" class="text-[11px] text-cyan-300 font-mono mt-0.5">准备连接 SM-DP+ 服务器...</div>
+            </div>
+          </div>
+          <div class="flex items-center gap-2 font-mono text-[11px] shrink-0">
+            <span id="esim-dl-apdu" class="px-2 py-0.5 rounded bg-slate-900 text-emerald-300 border border-slate-700">0 APDU</span>
+            <span id="esim-dl-elapsed" class="px-2 py-0.5 rounded bg-slate-900 text-amber-300 border border-slate-700">0.0s</span>
+          </div>
+        </div>
+        <div id="esim-dl-logs" class="max-h-28 overflow-y-auto scrollbar-thin bg-black/70 border border-slate-800 rounded-xl p-2.5 font-mono text-[11px] text-slate-300 space-y-0.5"></div>
+      </div>
+      <div id="esim-subpanel-euicc" class="space-y-4">
+        <div class="eu-pane">
+          <div class="eu-row">
+            <div><h3 class="eu-title">我的号码</h3><p class="eu-note">点击号码可复制，展开管理可设置保号或修改备注。</p></div>
+            <button type="button" class="eu-action eu-primary" data-action="switchEsimSubtab" data-arg="install">＋ 写入 eSIM</button>
+          </div>
+          <div id="esim-profiles-list" class="eu-profiles" aria-live="polite">正在读取号码…</div>
+        </div>
+        <details class="eu-fold">
+          <summary><span>芯片信息与维护</span></summary>
+          <div class="eu-body space-y-3">
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+              <div class="glass-card rounded-2xl p-3.5 space-y-1">
+                <div class="flex items-center justify-between text-[11px] text-slate-400">
+                  <span>卡片 32 位 EID</span>
+                  <button type="button" data-action="copyEsimEid" class="text-cyan-400 hover:text-cyan-300 font-mono">复制 </button>
+                </div>
+                <div id="esim-eid-text" class="font-mono font-bold text-white text-xs truncate select-all">--</div>
+                <div id="esim-cert-sub" class="text-[10px] text-slate-500 font-mono">GSMA SGP.22 标准认证</div>
+              </div>
+              <div class="glass-card rounded-2xl p-3.5 space-y-1.5">
+                <div class="flex items-center justify-between text-[11px]">
+                  <span class="text-slate-400">芯片剩余空间 (NVRAM)</span>
+                  <span id="esim-free-kb" class="font-mono font-bold text-emerald-400">-- KB</span>
+                </div>
+                <div class="w-full h-2 bg-slate-800 rounded-full overflow-hidden">
+                  <div id="esim-cap-bar" class="h-full bg-gradient-to-r from-purple-500 to-cyan-400 transition-all duration-500" style="width: 0%"></div>
+                </div>
+                <div id="esim-tier-hint" class="text-[10px] text-slate-400 font-mono">自动评估剩余可写号码数量</div>
+              </div>
+              <div class="glass-card rounded-2xl p-3.5 space-y-1">
+                <div class="text-[11px] text-slate-400">卡内已存号码数</div>
+                <div class="flex items-baseline gap-2">
+                  <span id="esim-prof-count" class="text-base font-black font-mono text-white">0</span>
+                  <span class="text-[11px] text-slate-400">个号码</span>
+                </div>
+                <div id="esim-active-prof-hint" class="text-[10px] text-cyan-300 font-mono truncate">当前启用: 尚未写入</div>
+              </div>
+              <div class="glass-card rounded-2xl p-3.5 space-y-1">
+                <div class="text-[11px] text-slate-400">固件与 SAS 安全认证</div>
+                <div id="esim-sas-text" class="font-mono font-bold text-purple-300 text-xs truncate">--</div>
+                <div id="esim-svn-text" class="text-[10px] text-slate-400 font-mono">SGP.22 -- · FW --</div>
+              </div>
+            </div>
+            <div class="eu-row"><p class="eu-note">平时展示芯片快照缓存（10 分钟内秒开）；支持手动重读更新缓存，仅在待机卡槽无响应时尝试复位。</p><div class="flex flex-wrap items-center gap-2"><button type="button" data-action="refreshEsimWorkspace" id="btn-esim-cache-refresh" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-cyan-950/60 text-cyan-300 border border-slate-700 text-xs font-semibold transition" title="跳过缓存并重新读取物理 eUICC 芯片快照">更新芯片缓存</button><button type="button" data-sim2-write data-action="resetStandbyEsimSlot" id="btn-esim-sim-reset" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-amber-950/60 text-amber-300 border border-slate-700 text-xs font-semibold transition" title="当待机副卡 AT/芯片偶发无响应时单次软复位卡槽（不影响主流量卡）">
+                复位待机副卡
+              </button></div></div>
+          </div>
+        </details>
+      </div>
+      <div id="esim-subpanel-inbox" class="space-y-4 hidden">
+        <div class="eu-pane eu-inbox space-y-3">
+          <div class="eu-row">
+            <div class="eu-inline"><div><h3 class="eu-title">收件箱</h3></div><span id="vowifi-unread-badge" class="hidden px-2 py-0.5 rounded-full text-[10px] font-mono bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-bold">0 未读</span></div>
+            <div class="eu-inline">
+              <button type="button" data-action="setVowifiInboxView" data-arg="threads" id="btn-vowifi-view-threads" class="px-2.5 py-1 rounded-lg bg-cyan-600/30 text-cyan-200 border border-cyan-500/40 text-[11px] font-semibold transition">会话</button>
+              <button type="button" data-action="setVowifiInboxView" data-arg="timeline" id="btn-vowifi-view-timeline" class="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 border border-slate-700 text-[11px] transition">时间轴</button>
+              <button type="button" data-action="markAllVowifiRead" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-[11px] transition">全部已读</button>
+            </div>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-12 gap-2">
+            <select id="vowifi-inbox-card" aria-label="按卡片筛选" data-change="onVowifiInboxFilterChange" class="sm:col-span-3 bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1.5 text-slate-200 text-[11px] focus:outline-none focus:border-cyan-500">
+              <option value="">全部卡片</option>
+            </select>
+            <select id="vowifi-inbox-channel" aria-label="按通道筛选" data-change="onVowifiInboxFilterChange" class="sm:col-span-2 bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1.5 text-slate-200 text-[11px] focus:outline-none focus:border-cyan-500">
+              <option value="all">全部通道</option>
+              <option value="vowifi">仅 VoWiFi</option>
+              <option value="cellular">仅蜂窝短信</option>
+            </select>
+            <select id="vowifi-inbox-kind" aria-label="按类型筛选" data-change="onVowifiInboxFilterChange" class="sm:col-span-2 bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1.5 text-slate-200 text-[11px] focus:outline-none focus:border-cyan-500">
+              <option value="all">全部类型</option>
+              <option value="sms">仅短信</option>
+              <option value="call">仅来电记录</option>
+            </select>
+            <input id="vowifi-inbox-search" aria-label="搜索消息" type="text" data-input="onVowifiInboxFilterChange" data-args="[true]" placeholder="搜索发件人 / 验证码 / 正文关键词..." class="sm:col-span-4 bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1.5 text-white text-[11px] focus:outline-none focus:border-cyan-500">
+            <button type="button" data-action="loadVowifiMessages" data-args="[true]" class="sm:col-span-1 px-2 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 transition font-semibold" title="同步最新蜂窝与 VoWiFi 消息">同步</button>
+          </div>
+          <!-- 主工作区：左侧会话列表 + 右侧消息气泡/时间轴及底部发送栏 -->
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+            <div id="vowifi-inbox-pane" class="lg:col-span-4">
+              <div id="vowifi-threads-list" class="space-y-2 h-[460px] overflow-y-auto scrollbar-thin pr-1">
+                <div class="text-slate-500 text-center py-10">暂无会话记录</div>
+              </div>
+            </div>
+            <div id="vowifi-inbox-main-col" class="lg:col-span-8 bg-slate-950/70 border border-slate-800 rounded-2xl flex flex-col h-[460px] overflow-hidden">
+              <div id="vowifi-thread-detail" class="flex-1 overflow-y-auto scrollbar-thin p-4 space-y-2.5">
+                <div class="text-slate-500 text-center py-16">点击左侧号码查看完整对话与一键复制验证码</div>
+              </div>
+              <div id="vowifi-messages-list" class="hidden flex-1 overflow-y-auto scrollbar-thin p-4 space-y-2.5">
+                <div class="text-slate-500 text-center py-16">暂无 VoWiFi 短信或来电记录</div>
+              </div>
+              <!-- 底部停靠发送框 -->
+              <div class="border-t border-slate-800 bg-slate-900/75 p-3 space-y-1.5">
+                <div id="vowifi-sms-source" class="hidden">
+                  <label class="eu-line text-xs">
+                    <span class="shrink-0">发件号码</span>
+                    <select id="vowifi-sms-line" class="min-w-0 flex-1 bg-slate-950 border border-slate-700 rounded-lg px-2 text-white">
+                      <option value="">请选择发件号码</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                  <input id="vowifi-sms-to" aria-label="收件号码" type="text" placeholder="收件号码 (如 +447xxxxxxxxx)" class="sm:col-span-4 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono focus:outline-none focus:border-cyan-500">
+                  <input id="vowifi-sms-text" aria-label="短信正文" type="text" placeholder="输入短信内容（通过当前已注册 VoWiFi 通道外发）" data-enter-action="sendVowifiSms" class="sm:col-span-6 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-cyan-500">
+                  <button type="button" data-action="sendVowifiSms" id="btn-vowifi-send-sms" class="sm:col-span-2 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold transition">
+                    发送
+                  </button>
+                </div>
+                <div id="vowifi-inbox-send-hint" class="text-[10px] text-slate-400 font-mono">
+                  提示：点击左侧会话可自动带入发件号码；支持一键复制短信内识别到的 OTP 验证码。
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <details class="eu-fold">
+          <summary><span>导出与清理记录</span></summary>
+          <div class="eu-body space-y-3">
+            <div class="eu-inline"><span>导出会话</span><button type="button" data-action="exportVowifiMessages" data-arg="html" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-[11px] font-mono transition">HTML</button>
+              <button type="button" data-action="exportVowifiMessages" data-arg="json" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-[11px] font-mono transition">JSON</button>
+              <button type="button" data-action="exportVowifiMessages" data-arg="csv" class="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-[11px] font-mono transition">CSV</button>
+              <button type="button" data-action="clearVowifiMessages" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-rose-950/60 text-slate-400 hover:text-rose-300 border border-slate-700 text-[11px] transition">
+                清空 VoWiFi
+              </button></div>
+          </div>
+        </details>
+      </div>
+      <div id="esim-subpanel-vowifi" class="space-y-4 hidden">
+        <div id="vowifi-multi-lock" class="hidden p-4 space-y-2 rounded-xl bg-amber-950/50 border border-amber-500/30 text-amber-200 text-xs leading-relaxed" role="alert">
+          <strong>上次切换结果不明确，已暂停自动切换</strong>
+          <p>请先停止通信服务，核对 SIM 2 当前启用的号码，再确认解除锁定。解除后需手动启动服务。</p>
+          <button type="button" id="vowifi-multi-ack" class="eu-action" data-action="readVowifiProfiles" data-args="[true]" disabled>核对号码并解除锁定</button>
+        </div>
+        <div id="vowifi-lines" class="hidden eu-pane space-y-3"></div>
+        <div class="eu-call-grid">
+          <div class="eu-pane eu-call space-y-4" id="vowifi-imsgo-tools-card">
+            <div class="eu-row"><div><h3 class="eu-title">Wi-Fi 通话</h3></div><span id="vowifi-call-state" class="px-2 py-0.5 rounded text-[10px] font-mono bg-slate-800 text-slate-400 border border-slate-700">当前无活动通话</span></div>
+            <div id="vowifi-call-source" class="hidden">
+              <label for="vowifi-call-line">使用号码</label>
+              <select id="vowifi-call-line" class="w-full mt-1 bg-slate-950 border border-slate-700 rounded-lg p-2 text-white">
+                <option value="">请选择号码</option>
+              </select>
+              <p class="eu-note">用于拨号、临时接听、运营商指令和资格检查。接听和挂断始终对应当前通话。</p>
+            </div>
+            <div class="eu-dial">
+              <label for="vowifi-call-to">对方号码</label>
+              <div class="eu-phone-line">
+                <input id="vowifi-call-to" type="tel" autocomplete="off" placeholder="输入号码，含国家或地区代码">
+                <button type="button" class="eu-action eu-primary" data-action="controlVowifiCall" data-arg="dial" disabled><svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3h3l2 5-2 2c1 2 4 5 6 6l2-2 5 2v3c0 2-2 2-3 2C11 20 4 13 3 6c0-1 0-3 2-3 M14 3a7 7 0 0 1 7 7 M14 7a3 3 0 0 1 3 3"/></svg>拨出</button>
+              </div>
+            </div>
+            <div class="eu-inline eu-call-actions">
+              <button disabled type="button" data-action="controlVowifiCall" data-arg="answer" class="px-2.5 py-1.5 rounded-lg bg-cyan-600/25 hover:bg-cyan-600/35 text-cyan-200 border border-cyan-500/40 transition">接听</button>
+              <button disabled type="button" data-action="controlVowifiCall" data-arg="hangup" class="px-2.5 py-1.5 rounded-lg bg-rose-600/25 hover:bg-rose-600/35 text-rose-200 border border-rose-500/40 transition">拒接 / 挂断</button>
+              <button type="button" id="vowifi-audio-toggle" data-action="toggleVowifiAudio" disabled class="px-3 py-1.5 rounded-lg bg-cyan-600/25 border border-cyan-500/40 text-cyan-200 disabled:opacity-50">连接麦克风和扬声器</button>
+            </div>
+            <div class="eu-dtmf hidden"><input id="vowifi-call-dtmf" aria-label="通话按键" type="text" placeholder="DTMF 按键（例：123#）" class="w-40 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+              <button disabled type="button" data-action="controlVowifiCall" data-arg="dtmf" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-200 border border-slate-700 transition">发送 DTMF</button></div>
+            <span id="vowifi-audio-status" class="text-[11px] text-slate-400">接通后可启用网页语音</span>
+            <p id="vowifi-imsgo-hint" class="eu-note">注册后可使用通话和短信。网页语音需要受信任的 HTTPS 或本机访问。</p>
+          </div>
+          <div class="eu-pane eu-service space-y-4">
+            <div class="eu-row"><div><h3 class="eu-title">通信服务</h3></div><span id="vowifi-state-pill" class="px-2.5 py-0.5 rounded-full text-[11px] font-mono bg-slate-800 text-slate-300 border border-slate-700">
+                读取中
+              </span></div>
+            <div class="eu-line"><span>运营商</span><span id="vowifi-carrier-badge">—</span></div>
+            <p id="vowifi-network-hint" class="eu-note hidden"></p>
+            <div class="eu-line"><span>注册号码</span><div id="vowifi-msisdn" class="font-mono font-bold text-emerald-300 truncate">--</div></div>
+            <div class="eu-line"><span>已保存的来电策略</span><strong id="eu-live-policy">读取中</strong></div>
+            <div class="eu-line"><span>最近注册成功</span><span id="vowifi-registered-at">—</span></div>
+            <div class="eu-line"><span>本次服务运行</span><span id="vowifi-registration-stats">—</span></div>
+            <p id="vowifi-standby-hint" class="hidden text-xs leading-relaxed text-amber-300" role="status"></p>
+            <div class="eu-inline eu-service-buttons">
+              <button type="button" data-action="controlVowifiService" data-arg="start" disabled id="btn-vowifi-start" class="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition">
+                启动服务
+              </button>
+              <button type="button" data-action="controlVowifiService" data-arg="stop" id="btn-vowifi-stop" class="hidden px-3.5 py-1.5 rounded-xl bg-rose-600/80 hover:bg-rose-500 text-white text-xs font-semibold transition">
+                停止服务
+              </button>
+              <button type="button" data-action="controlVowifiService" data-arg="reregister" id="btn-vowifi-rereg" class="hidden px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 text-xs font-semibold transition">
+                重新注册
+              </button>
+            </div>
+            <div id="vowifi-updated-at" class="text-[10px] text-slate-500 font-mono">--</div>
+            <div id="vowifi-error-banner" class="hidden p-3 rounded-xl bg-amber-950/50 border border-amber-500/30 text-amber-200 text-xs leading-relaxed"></div>
+          </div>
+        </div>
+        <details class="eu-fold">
+          <summary><span>多号码待机 · 实验功能</span><span id="vowifi-multi-summary" class="text-xs text-slate-400">默认关闭</span></summary>
+          <div class="eu-body space-y-3">
+            <label class="flex items-center gap-2 text-sm">
+              <input type="checkbox" id="vowifi-multi-enabled" disabled data-change="onVowifiMultiChange">
+              在 SIM 2 上同时接收多个号码的短信
+            </label>
+            <p class="eu-note">选择 2 至 8 个已开通 Wi-Fi 通话的号码，包含卡上当前启用的号码。各号码独立注册，鉴权时会切换 eSIM 配置，可能短暂影响副卡。能否持续同时在线取决于运营商。不会自动发送 eSIM 通知。</p>
+            <div id="vowifi-multi-options" class="hidden space-y-3">
+              <div class="eu-row">
+                <strong id="vowifi-multi-count" aria-live="polite">待机号码</strong>
+                <button type="button" data-action="readVowifiProfiles" class="eu-action">读取 SIM 2 号码</button>
+              </div>
+              <div id="vowifi-multi-profiles" class="grid grid-cols-1 sm:grid-cols-2 gap-2"></div>
+              <label class="block">
+                <span>正常通话已接通时，其他号码的来电</span>
+                <select id="vowifi-busy-call-mode" class="mt-1 w-full bg-slate-950 border border-slate-700 rounded-lg p-2 text-white">
+                  <option value="reject">拒接</option>
+                  <option value="record">自动接听，仅在设备本地录音</option>
+                </select>
+              </label>
+              <p class="eu-note">忙时录音按完整号码匹配白名单，沿用时长与静音设置。不接入网页麦克风，不自动按键或上传转写。请事先告知来电人并取得所需同意。</p>
+            </div>
+            <div class="eu-row">
+              <span class="eu-note">保存通话页全部设置后，下次启动通信服务时生效。</span>
+              <button type="button" data-action="saveVowifiConfig" class="eu-action eu-primary" disabled>保存配置</button>
+            </div>
+          </div>
+        </details>
+        <details class="eu-fold eu-settings" id="vowifi-card-settings">
+          <summary><span>各卡运营商与路由配置</span><span id="vowifi-card-config-summary" class="text-xs text-slate-400">按卡独立配置</span></summary>
+          <div class="eu-body space-y-3">
+            <div class="eu-row">
+              <span class="eu-note">每张卡独立保存运营商预设、出站路由、代理主机与 3GPP / IMS / PDN 参数，无需切卡即可配置。</span>
+              <button type="button" data-action="readVowifiProfiles" class="eu-action shrink-0">读取 SIM 2 号码</button>
+            </div>
+            <div id="vowifi-card-policies-box" class="space-y-2"></div>
+            <div id="vowifi-card-target-banner" class="p-2.5 rounded-xl bg-cyan-950/35 border border-cyan-500/30 text-[11px] text-cyan-200 leading-relaxed">
+              当前编辑：默认兜底模板
+            </div>
+            <div class="space-y-3">
+              <div>
+                <label for="vowifi-preset-select" class="block text-slate-300 font-medium mb-1">运营商预设</label>
+                <select id="vowifi-preset-select" data-change="onVowifiPresetChange" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-cyan-500"></select>
+                <div id="vowifi-preset-notes" class="mt-2 p-2.5 rounded-xl bg-slate-900/70 border border-slate-800 text-[11px] text-slate-300 leading-relaxed"></div>
+              </div>
+              <div>
+                <label for="vowifi-route-mode" class="block text-slate-300 font-medium mb-1">ePDG 出站路由模式 (UDP 500/4500)</label>
+                <select id="vowifi-route-mode" data-change="onVowifiRouteModeChange" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono focus:outline-none focus:border-cyan-500">
+                  <option value="auto">auto — 启动时自动探活择优 (default → direct → socks5)</option>
+                  <option value="default">default — 走设备默认网络路由 / 代理 TUN</option>
+                  <option value="direct">direct — 打标 SO_MARK=0x2d0 直连蜂窝 5G 出口</option>
+                  <option value="socks5">socks5 — 经 SOCKS5 UDP ASSOCIATE 代理转发</option>
+                </select>
+              </div>
+              <!-- 此卡 SOCKS5 节点参数 -->
+              <div id="vowifi-socks5-box" class="hidden p-3 rounded-xl bg-slate-900/80 border border-cyan-500/25 space-y-2.5">
+                <div class="text-[11px] text-cyan-300 font-semibold">SOCKS5 UDP 中继参数（需服务端开启 UDP 转发）</div>
+                <div class="grid grid-cols-3 gap-2">
+                  <div class="col-span-2">
+                    <label for="vowifi-socks5-host" class="block text-slate-400 text-[11px] mb-1">代理主机 / IP</label>
+                    <input id="vowifi-socks5-host" type="text" placeholder="127.0.0.1 或代理IP" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+                  </div>
+                  <div>
+                    <label for="vowifi-socks5-port" class="block text-slate-400 text-[11px] mb-1">端口</label>
+                    <input id="vowifi-socks5-port" type="number" min="1" max="65535" value="1080" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+                  </div>
+                </div>
+                <div>
+                  <label for="vowifi-socks5-user" class="block text-slate-400 text-[11px] mb-1">用户名 (可选)</label>
+                  <input id="vowifi-socks5-user" type="text" placeholder="留空即无认证" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+                </div>
+                <div id="vowifi-card-socks5-pass-hint" class="text-[11px] text-slate-400">
+                  如代理需要认证密码，请在下方「全局服务与来电策略」中统一设置共享密码。
+                </div>
+              </div>
+              <!-- 高级协议参数折叠面板 -->
+              <details class="rounded-xl bg-slate-900/60 border border-slate-800 p-3">
+                <summary class="cursor-pointer font-semibold text-slate-300 select-none">高级 3GPP / IKEv2 / IMS 参数</summary>
+                <div class="mt-3 space-y-2.5">
+                  <div class="grid grid-cols-2 gap-2">
+                    <div>
+                      <label for="vowifi-dh-group" class="block text-slate-400 text-[11px] mb-1">DH 密钥交换组</label>
+                      <select id="vowifi-dh-group" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+                        <option value="14">Group 14 (MODP-2048)</option>
+                        <option value="2">Group 2 (MODP-1024)</option>
+                        <option value="19" disabled>Group 19（仅旧版）</option>
+                        <option value="20" disabled>Group 20（仅旧版）</option>
+                        <option value="15">Group 15 (MODP-3072)</option>
+                        <option value="16">Group 16 (MODP-4096)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label for="vowifi-sip-transport" class="block text-slate-400 text-[11px] mb-1">SIP 传输</label>
+                      <select id="vowifi-sip-transport" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+                        <option value="udp">UDP</option>
+                        <option value="tcp">TCP</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div>
+                    <label for="vowifi-epdg-host" class="block text-slate-400 text-[11px] mb-1">ePDG 网关域名 / IP</label>
+                    <input id="vowifi-epdg-host" type="text" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+                  </div>
+                  <div>
+                    <label for="vowifi-ims-domain" class="block text-slate-400 text-[11px] mb-1">IMS 归属域 (Home Domain)</label>
+                    <input id="vowifi-ims-domain" type="text" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+                  </div>
+                  <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <div>
+                      <label for="vowifi-apn" class="block text-slate-400 text-[11px] mb-1">APN</label>
+                      <input id="vowifi-apn" type="text" value="ims" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+                    </div>
+                    <div>
+                      <label for="vowifi-epdg-port" class="block text-slate-400 text-[11px] mb-1">ePDG 端口</label>
+                      <input id="vowifi-epdg-port" type="number" min="1" max="65535" value="500" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+                    </div>
+                    <div>
+                      <label for="vowifi-ip-family" class="block text-slate-400 text-[11px] mb-1">隧道族</label>
+                      <select id="vowifi-ip-family" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+                        <option value="ipv4">IPv4</option>
+                        <option value="ipv6">IPv6</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label for="vowifi-pdn-type" class="block text-slate-400 text-[11px] mb-1">内网 PDN</label>
+                      <select id="vowifi-pdn-type" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+                        <option value="auto">自动 (跟随隧道)</option>
+                        <option value="ipv4">仅 IPv4</option>
+                        <option value="ipv6">仅 IPv6</option>
+                        <option value="ipv4v6">IPv4v6 双栈</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div class="grid grid-cols-3 gap-2">
+                    <div>
+                      <label for="vowifi-nat-keepalive" class="block text-slate-400 text-[11px] mb-1">NAT 保活(秒)</label>
+                      <input id="vowifi-nat-keepalive" type="number" min="10" max="120" value="25" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+                    </div>
+                    <div>
+                      <label for="vowifi-dpd-interval" class="block text-slate-400 text-[11px] mb-1">DPD 间隔(秒)</label>
+                      <input id="vowifi-dpd-interval" type="number" min="30" max="600" value="120" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+                    </div>
+                    <div>
+                      <label for="vowifi-reg-expires" class="block text-slate-400 text-[11px] mb-1">注册期(秒)</label>
+                      <input id="vowifi-reg-expires" type="number" min="120" max="86400" value="3600" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+                    </div>
+                  </div>
+                  <div>
+                    <label for="vowifi-smsc" class="block text-slate-400 text-[11px] mb-1">短信中心 SMSC (可选覆盖)</label>
+                    <input id="vowifi-smsc" type="text" placeholder="留空自动读取卡内 EF_SMSP" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+                  </div>
+                  <div class="grid grid-cols-2 gap-2">
+                    <div>
+                      <label for="vowifi-ipsec-3gpp" class="block text-slate-400 text-[11px] mb-1">Gm IPsec（自动协商）</label>
+                      <select id="vowifi-ipsec-3gpp" disabled title="当前通信服务自动协商，保留旧配置" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+                        <option value="auto">auto</option>
+                        <option value="on">on</option>
+                        <option value="off">off</option>
+                      </select>
+                    </div>
+                    <label class="flex items-center gap-1.5 pt-4 text-[11px] text-slate-300">
+                      <input id="vowifi-force-natt" disabled title="当前通信服务自动协商，保留旧配置" type="checkbox" checked class="rounded border-slate-600 bg-slate-800">
+                      <span>NAT-T（自动）</span>
+                    </label>
+                  </div>
+                </div>
+              </details>
+              <label class="flex items-center gap-2 text-[11px] text-slate-300 pt-1 cursor-pointer">
+                <input id="vowifi-auto-start-on-switch" type="checkbox" class="rounded border-slate-600 bg-slate-800 text-cyan-500">
+                <span>切到此 eSIM 号码后自动启动 Wi-Fi 通话（双待保护期间暂停）</span>
+              </label>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <button id="btn-vowifi-save-card" type="button" disabled data-action="saveCurrentVowifiPolicy" class="w-full py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-semibold text-xs transition shadow-lg shadow-cyan-950/40">
+                  保存此卡专属配置
+                </button>
+                <button id="btn-vowifi-delete-card" type="button" data-action="deleteSelectedVowifiPolicy" class="hidden w-full py-2.5 rounded-xl bg-rose-600/20 hover:bg-rose-600/35 text-rose-200 border border-rose-500/35 font-semibold text-xs transition">
+                  移除此卡专属配置（改回默认）
+                </button>
+              </div>
+            </div>
+          </div>
+        </details>
+        <details class="eu-fold eu-settings" id="vowifi-global-settings">
+          <summary><span>全局服务与来电策略</span><span id="vowifi-global-summary" class="text-xs text-slate-400">所有号码共用</span></summary>
+          <div class="eu-body space-y-3">
+            <div class="eu-row">
+              <label class="flex items-center gap-1.5 text-xs text-slate-300 bg-slate-900/90 border border-slate-700/80 rounded-xl px-3 py-1.5 cursor-pointer">
+                <input id="vowifi-autostart-chk" type="checkbox" class="rounded border-slate-600 bg-slate-800 text-cyan-500">
+                <span>开机自启（双待时暂缓）</span>
+              </label>
+              <span class="eu-note">保存全局设置后，重启通信服务生效。</span>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <label class="flex items-center gap-2 p-2.5 rounded-xl bg-slate-900/70 border border-slate-800 cursor-pointer">
+                <input id="vowifi-push-sms" type="checkbox" checked class="rounded border-slate-600 bg-slate-800 text-cyan-500">
+                <span class="text-slate-200">推送 VoWiFi 短信</span>
+              </label>
+              <label class="flex items-center gap-2 p-2.5 rounded-xl bg-slate-900/70 border border-slate-800 cursor-pointer">
+                <input id="vowifi-push-calls" type="checkbox" checked class="rounded border-slate-600 bg-slate-800 text-cyan-500">
+                <span class="text-slate-200">推送来电提醒</span>
+              </label>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <div>
+                <label for="vowifi-call-mode" class="block text-slate-400 text-[11px] mb-1">来电策略</label>
+                <select id="vowifi-call-mode" aria-label="来电策略" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-medium focus:outline-none focus:border-cyan-500">
+                  <option value="reject">自动拒接(省电)</option>
+                  <option value="manual">手动接听</option>
+                  <option value="otp_window">仅接听窗口内</option>
+                  <option value="auto_answer">始终接听录音</option>
+                </select>
+              </div>
+              <div>
+                <label for="vowifi-reject-code" class="block text-slate-400 text-[11px] mb-1">来电拒接码</label>
+                <select id="vowifi-reject-code" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+                  <option value="486">486 Busy</option>
+                  <option value="603">603 Decline</option>
+                  <option value="480">480 Unavail</option>
+                </select>
+              </div>
+              <div>
+                <label for="vowifi-slot" class="block text-slate-400 text-[11px] mb-1">通话卡槽（多号码限 SIM 2）</label>
+                <select id="vowifi-slot" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+                  <option value="2">SIM 2 (副卡/eUICC)</option>
+                  <option value="1">SIM 1 (外置卡槽)</option>
+                </select>
+              </div>
+            </div>
+            <div class="p-3 rounded-xl bg-slate-900/70 border border-slate-800 space-y-2">
+              <div class="text-[11px] text-slate-300 font-medium">共享 SOCKS5 代理密码（可选，各卡若启用需认证的代理时共用；不单独写入单卡策略）</div>
+              <input id="vowifi-socks5-pass" type="password" placeholder="输入新密码或留空" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+              <label class="flex items-center gap-1.5 text-[11px] text-slate-400">
+                <input id="vowifi-clear-socks5-pass" type="checkbox" class="rounded border-slate-600 bg-slate-800">
+                <span>保存时清除已存储的 SOCKS5 密码</span>
+              </label>
+            </div>
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <label class="flex items-center gap-1.5 text-[11px] text-slate-400">
+                <input id="vowifi-subscribe-reg" disabled title="当前通信服务自动协商，保留旧配置" type="checkbox" checked class="rounded border-slate-600 bg-slate-800">
+                <span>注册事件（自动）</span>
+              </label>
+            </div>
+            <button id="btn-vowifi-save-global" disabled type="button" data-action="saveVowifiConfig" class="w-full py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-200 border border-cyan-500/35 font-semibold text-xs transition">
+              保存全局设置
+            </button>
+          </div>
+        </details>
+        <details class="eu-fold">
+          <summary><span>语音接听、录音与转写</span><span id="vowifi-voice-arm-badge" class="px-2.5 py-0.5 rounded-full text-[10px] font-mono bg-slate-800 text-slate-400 border border-slate-700">默认拒接</span></summary>
+          <div class="eu-body space-y-3">
+            <div class="flex flex-wrap items-center gap-2">
+              <button type="button" id="btn-vowifi-voice-arm" data-action="armVowifiVoiceOtp" data-args="[300]" class="px-3.5 py-2 rounded-xl bg-emerald-600/25 hover:bg-emerald-600/35 text-emerald-200 border border-emerald-500/40 font-semibold transition">
+                开启 5 分钟接听窗口
+              </button>
+              <button type="button" id="btn-vowifi-voice-disarm" data-action="disarmVowifiVoiceOtp" class="hidden px-3 py-2 rounded-xl bg-rose-600/25 hover:bg-rose-600/35 text-rose-200 border border-rose-500/40 font-semibold transition">
+                ⏹️ 关闭接听窗口
+              </button>
+              <button type="button" data-action="switchEsimSubtab" data-arg="inbox" class="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-cyan-300 border border-slate-700 transition">
+                查看录音与译文
+              </button>
+            </div>
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              <div>
+                <label for="vowifi-voice-max-duration" class="block text-slate-400 text-[11px] mb-1">最大录音(秒)</label>
+                <input id="vowifi-voice-max-duration" type="number" min="10" max="90" value="35" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+              </div>
+              <div>
+                <label for="vowifi-voice-silence-hangup" class="block text-slate-400 text-[11px] mb-1">静音挂断(秒)</label>
+                <input id="vowifi-voice-silence-hangup" type="number" min="0" max="15" value="5" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono" title="0 表示不按静音提前挂断">
+              </div>
+              <div>
+                <label for="vowifi-voice-auto-dtmf" class="block text-slate-400 text-[11px] mb-1">接听后自动按键</label>
+                <input id="vowifi-voice-auto-dtmf" type="text" maxlength="8" placeholder="可选 如 1" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+              </div>
+              <div>
+                <label for="vowifi-voice-auto-dtmf-delay" class="block text-slate-400 text-[11px] mb-1">按键延迟(秒)</label>
+                <input id="vowifi-voice-auto-dtmf-delay" type="number" min="1" max="15" value="3" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+              </div>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-center">
+              <div>
+                <label for="vowifi-voice-whitelist" class="block text-slate-400 text-[11px] mb-1">来电号码白名单（可选，逗号分隔）</label>
+                <input id="vowifi-voice-whitelist" type="text" placeholder="留空表示窗口内全部接听" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+              </div>
+              <label class="flex items-center gap-2 pt-4 text-[11px] text-slate-300 cursor-pointer">
+                <input id="vowifi-voice-auto-disarm" type="checkbox" checked class="rounded border-slate-600 bg-slate-800 text-cyan-500">
+                <span>成功接听一通语音后自动关闭临时窗口</span>
+              </label>
+            </div>
+            <div class="p-3 rounded-xl bg-slate-900/75 border border-slate-800 space-y-2.5">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <label class="flex items-center gap-2 text-slate-200 font-semibold cursor-pointer">
+                  <input id="vowifi-gemini-enabled" type="checkbox" class="rounded border-slate-600 bg-slate-800 text-cyan-500">
+                  <span>启用 Google Gemini API 音频识别与翻译</span>
+                </label>
+                <span class="text-[10px] font-mono text-slate-400">API Key 仅通过请求头安全发送</span>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label for="vowifi-gemini-api-key" class="block text-slate-400 text-[11px] mb-1">Gemini API Key</label>
+                  <input id="vowifi-gemini-api-key" type="password" placeholder="输入 Gemini API Key (AIza...)" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+                  <label class="flex items-center gap-1.5 text-[10px] text-slate-400 mt-1 cursor-pointer">
+                    <input id="vowifi-gemini-clear-key" type="checkbox" class="rounded border-slate-600 bg-slate-800">
+                    <span>保存时清除已保存的 API Key</span>
+                  </label>
+                </div>
+                <div>
+                  <label for="vowifi-gemini-model" class="block text-slate-400 text-[11px] mb-1">识别与翻译模型</label>
+                  <input id="vowifi-gemini-model" type="text" value="gemini-2.5-flash" placeholder="gemini-2.5-flash" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+                </div>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label for="vowifi-gemini-target-lang" class="block text-slate-400 text-[11px] mb-1">翻译目标语言</label>
+                  <select id="vowifi-gemini-target-lang" data-change="onVowifiTargetLangChange" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white">
+                    <option value="简体中文">简体中文 (默认)</option>
+                    <option value="繁體中文">繁體中文</option>
+                    <option value="English">English</option>
+                    <option value="日本語">日本語</option>
+                    <option value="한국어">한국어</option>
+                    <option value="none">不翻译（仅保留识别原文）</option>
+                    <option value="custom">自定义目标语言...</option>
+                  </select>
+                  <input id="vowifi-gemini-custom-lang" type="text" placeholder="输入语言名，如 Français / Deutsch" class="hidden mt-1.5 w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white">
+                </div>
+                <div>
+                  <label for="vowifi-gemini-api-base" class="block text-slate-400 text-[11px] mb-1">API Base URL (可选反代)</label>
+                  <input id="vowifi-gemini-api-base" type="text" value="https://generativelanguage.googleapis.com" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+                </div>
+              </div>
+              <div class="flex flex-wrap items-center gap-2 pt-0.5">
+                <button type="button" data-action="testVowifiGemini" id="btn-vowifi-gemini-test" class="px-3 py-1.5 rounded-lg bg-indigo-600/25 hover:bg-indigo-600/35 text-indigo-200 border border-indigo-500/40 font-semibold transition">
+                  测试 Gemini 连通
+                </button>
+                <button disabled type="button" data-action="saveVowifiConfig" class="px-3 py-1.5 rounded-lg bg-cyan-600/25 hover:bg-cyan-600/35 text-cyan-200 border border-cyan-500/40 font-semibold transition">
+                  保存语音与 Gemini 设置
+                </button>
+                <span id="vowifi-gemini-test-hint" class="text-[11px] text-slate-400"></span>
+              </div>
+            </div>
+          </div>
+        </details>
+        <details class="eu-fold">
+          <summary><span>运营商服务与资格查询</span></summary>
+          <div class="eu-body space-y-3">
+            <div class="p-3 rounded-xl bg-slate-900/75 border border-slate-800 space-y-2">
+              <div class="flex items-center justify-between">
+                <span class="font-semibold text-cyan-300">USSI 运营商指令</span>
+                <span class="text-[10px] text-slate-400">支持多轮查询与会话回复</span>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <input id="vowifi-ussd-code" aria-label="运营商指令或回复" type="text" placeholder="输入指令或回复内容（例：*#100# 或 1）" class="flex-1 min-w-[160px] bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+                <button type="button" data-action="sendVowifiUssd" data-arg="send" class="px-3 py-1.5 rounded-lg bg-cyan-600/25 hover:bg-cyan-600/35 text-cyan-200 border border-cyan-500/40 font-semibold transition">发送</button>
+                <button type="button" data-action="sendVowifiUssd" data-arg="reply" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition">回复</button>
+                <button type="button" data-action="sendVowifiUssd" data-arg="close" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-rose-950 text-slate-300 hover:text-rose-300 border border-slate-700 transition">结束会话</button>
+              </div>
+              <pre id="vowifi-ussd-output" class="hidden p-2.5 rounded-lg bg-slate-950 border border-slate-800 text-[11px] font-mono text-emerald-300 whitespace-pre-wrap break-words max-h-36 overflow-y-auto"></pre>
+            </div>
+            <!-- GSMA TS.43 / WFC Entitlement -->
+            <div class="p-3 rounded-xl bg-slate-900/75 border border-slate-800 space-y-2">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="font-semibold text-purple-300">TS.43 开通资格</span>
+                <span id="vowifi-ts43-files-badge" class="px-2 py-0.5 rounded text-[10px] font-mono bg-slate-800 text-slate-400 border border-slate-700">/etc/mu300/ims-go: 未检测</span>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <button type="button" data-action="checkVowifiEntitlement" class="px-3 py-1.5 rounded-lg bg-purple-600/25 hover:bg-purple-600/35 text-purple-200 border border-purple-500/40 font-semibold transition">检查 TS.43 WFC 资格</button>
+                <span class="text-[11px] text-slate-400">可按 ims-go 格式在 <code class="font-mono text-slate-300">/etc/mu300/ims-go/wfc.json</code> 补充运营商规则</span>
+              </div>
+              <div id="vowifi-ts43-output" class="hidden p-2.5 rounded-lg bg-slate-950 border border-slate-800 text-[11px] font-mono text-slate-200 space-y-1"></div>
+            </div>
+          </div>
+        </details>
+        <details class="eu-fold eu-diagnostics">
+          <summary><span>网络诊断与日志</span></summary>
+          <div class="eu-body space-y-3">
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+              <div class="p-3.5 rounded-xl bg-slate-900/80 border border-slate-800 space-y-1">
+                <div class="text-[11px] text-slate-400">隧道内网地址 (vwifi0)</div>
+                <div id="vowifi-inner-ip" class="font-mono font-bold text-white truncate">--</div>
+                <div id="vowifi-route-label" class="text-[10px] text-slate-500 font-mono">路由模式: auto</div>
+              </div>
+              <div class="p-3.5 rounded-xl bg-slate-900/80 border border-slate-800 space-y-1">
+                <div class="text-[11px] text-slate-400">ePDG 网关节点</div>
+                <div id="vowifi-epdg-endpoint" class="font-mono font-bold text-cyan-300 truncate">--</div>
+                <div id="vowifi-epdg-host-sub" class="text-[10px] text-slate-500 font-mono truncate">--</div>
+              </div>
+              <div class="p-3.5 rounded-xl bg-slate-900/80 border border-slate-800 space-y-1">
+                <div class="text-[11px] text-slate-400">IMS P-CSCF 注册服务器</div>
+                <div id="vowifi-pcscf-ip" class="font-mono font-bold text-purple-300 truncate">--</div>
+                <div id="vowifi-reg-sub" class="text-[10px] text-slate-500 font-mono">未注册</div>
+              </div></div>
+            <div class="glass-card rounded-2xl p-5 space-y-3.5">
+              <div class="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-800">
+                <div>
+                  <h4 class="font-semibold text-white text-sm">连接检查</h4>
+                  <p class="text-[11px] text-slate-400 mt-0.5">只读检查副卡 USIM/ISIM 就绪态与运营商 ePDG UDP 500/4500 连通性，不影响 SIM 1 5G 上网。</p>
+                </div>
+                <div id="vowifi-env-chips" class="flex flex-wrap items-center gap-1.5"></div>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <button type="button" data-action="runVowifiSimCheck" id="btn-vowifi-simcheck" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 font-semibold transition">
+                  探测副卡 USIM/ISIM
+                </button>
+                <button type="button" data-action="runVowifiProbe" id="btn-vowifi-probe" class="px-3.5 py-2 rounded-xl bg-purple-600/25 hover:bg-purple-600/35 text-purple-200 border border-purple-500/40 font-semibold transition">
+                  检查 ePDG 连通性
+                </button>
+                <button type="button" data-action="switchEsimSubtab" data-arg="inbox" class="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-emerald-300 border border-slate-700 transition">
+                  查看短信
+                </button>
+              </div>
+              <div id="vowifi-simcheck-box" class="hidden p-3 rounded-xl bg-slate-900/80 border border-slate-800 space-y-1.5 font-mono text-[11px]"></div>
+              <div id="vowifi-probe-box" class="hidden space-y-2"></div>
+            </div>
+            <div class="glass-card rounded-2xl p-5 space-y-3">
+              <div class="flex items-center justify-between pb-2 border-b border-slate-800">
+                <h4 class="font-semibold text-white text-sm">运行日志</h4>
+                <button type="button" data-action="exportVowifiDiagnostics" class="text-xs text-cyan-300 hover:text-white">导出脱敏诊断</button>
+              </div>
+              <div id="vowifi-last-failure" class="text-xs text-slate-400">暂无注册失败记录</div>
+              <div id="vowifi-events-log" class="bg-slate-950/85 border border-slate-800 rounded-xl p-3 font-mono text-[11px] text-slate-300 space-y-1 max-h-72 overflow-y-auto scrollbar-thin">
+                <div class="text-slate-500">尚未启动 VoWiFi 守护进程</div>
+              </div>
+            </div>
+          </div>
+        </details>
+      </div>
+      <div id="esim-subpanel-forward" class="space-y-4 hidden text-xs">
+        <div class="eu-pane space-y-4">
+          <div class="eu-row">
+            <div><h3 class="eu-title">消息转发</h3><p class="eu-note">选择需要转发的消息，再配置下方的接收渠道。</p></div>
+            <div class="flex flex-wrap items-center gap-2 shrink-0">
+              <label class="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-700 cursor-pointer">
+                <input type="checkbox" id="comm-push-enabled" class="rounded border-slate-700 text-emerald-500">
+                <span class="text-emerald-400 font-bold">启用全局转发</span>
+              </label>
+              <button type="button" data-action="saveCommPushConfig" class="px-4 py-1.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-black font-bold transition">
+                保存设置
+              </button>
+              <button type="button" data-action="testCommPush" class="px-3.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 font-medium transition">
+                测试全部渠道
+              </button>
+            </div>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+            <label class="flex items-center gap-2 p-2.5 rounded-xl bg-slate-900/75 border border-slate-800 cursor-pointer">
+              <input type="checkbox" id="comm-push-sms" checked class="rounded border-slate-700 text-cyan-500">
+              <span class="text-slate-200">新短信与 OTP 验证码</span>
+            </label>
+            <label class="flex items-center gap-2 p-2.5 rounded-xl bg-slate-900/75 border border-slate-800 cursor-pointer">
+              <input type="checkbox" id="fwd-vowifi-push-sms" checked class="rounded border-slate-700 text-cyan-500">
+              <span class="text-slate-200">同步 VoWiFi 短信入队</span>
+            </label>
+            <label class="flex items-center gap-2 p-2.5 rounded-xl bg-slate-900/75 border border-slate-800 cursor-pointer">
+              <input type="checkbox" id="comm-push-calls" checked class="rounded border-slate-700 text-cyan-500">
+              <span class="text-slate-200">来电号码提醒</span>
+            </label>
+            <label class="flex items-center gap-2 p-2.5 rounded-xl bg-slate-900/75 border border-slate-800 cursor-pointer">
+              <input type="checkbox" id="fwd-vowifi-push-calls" checked class="rounded border-slate-700 text-cyan-500">
+              <span class="text-slate-200">同步 VoWiFi 来电提醒</span>
+            </label>
+            <label class="flex items-center gap-2 p-2.5 rounded-xl bg-slate-900/75 border border-slate-800 cursor-pointer" title="收到蜂窝语音来电时自动下发 AT+CHUP 拒接并推送来电号码">
+              <input type="checkbox" id="comm-auto-hangup" class="rounded border-slate-700 text-amber-500">
+              <span class="text-amber-300">蜂窝来电自动拒接</span>
+            </label>
+          </div>
+        </div>
+        <div class="eu-channel-list space-y-3">
+          <details class="eu-fold">
+            <summary><span>Telegram 账号与机器人</span><span id="comm-tg-status" class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-slate-800 text-slate-400 border border-slate-700">未配置</span></summary>
+            <div class="eu-body space-y-3">
+              <div class="p-3 rounded-xl bg-slate-950/75 border border-slate-800 text-[11px] text-slate-300 leading-relaxed">
+                <strong class="text-sky-300">3 步快速绑定：</strong>
+                1) 在 Telegram 找 <code class="text-cyan-300">@BotFather</code> 执行 <code class="text-cyan-300">/newbot</code> 获取 Bot Token；
+                2) 务必向你的 Bot 发送一条 <code class="text-cyan-300">/start</code>，再从 <code class="text-cyan-300">@userinfobot</code> 获取数字 Chat ID（多个管理员用英文逗号分隔）；
+                3) 勾选上方「启用全局转发」与下方双向指令开关后保存，点击「检测 Bot」与「发送 TG 测试短信」。
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label for="comm-tg-token" class="text-slate-300 font-medium block mb-1">Telegram Bot Token</label>
+                  <input type="password" id="comm-tg-token" placeholder="123456:ABC-DEF..." class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono focus:outline-none focus:border-sky-500">
+                </div>
+                <div>
+                  <label for="comm-tg-chat" class="text-slate-300 font-medium block mb-1">管理员 Chat ID（白名单，支持多个逗号分隔）</label>
+                  <input type="text" id="comm-tg-chat" placeholder="如 123456789 或 123456789,-100..." class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono focus:outline-none focus:border-sky-500">
+                </div>
+              </div>
+              <details class="rounded-xl bg-slate-950/60 border border-slate-800 p-3">
+                <summary class="cursor-pointer text-[11px] text-slate-300 font-medium select-none">🌐 高级选项：自定义 Telegram API 反代地址（可选）</summary>
+                <div class="mt-2.5 space-y-1">
+                  <input type="text" id="comm-tg-api-base" placeholder="https://api.telegram.org（默认留空即官方地址，仅无海外代理环境可填自建反代）" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-white font-mono focus:outline-none focus:border-sky-500">
+                  <div class="text-[10px] text-slate-500">须以 http:// 或 https:// 开头；当前设备运行在海外代理网络下通常留空即可直连官方。</div>
+                </div>
+              </details>
+              <div class="flex flex-wrap items-center gap-2">
+                <button type="button" data-action="testTelegramBot" id="btn-comm-tg-check" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 font-semibold transition">
+                  🔍 检测 Bot (getMe)
+                </button>
+                <button type="button" data-action="testCommPush" data-arg="telegram" class="px-3.5 py-2 rounded-xl bg-sky-600/25 hover:bg-sky-600/40 text-sky-200 border border-sky-500/40 font-semibold transition">
+                  发送 TG 测试短信
+                </button>
+                <button type="button" data-action="saveCommPushConfig" class="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-black font-bold transition">
+                  保存 TG 配置
+                </button>
+              </div>
+              <div id="comm-tg-test-result" class="hidden p-2.5 rounded-xl border text-[11px] font-mono"></div>
+              <!-- 双向交互 Bot 开关与指令说明 -->
+              <div class="p-3.5 rounded-xl bg-slate-950/75 border border-slate-800 space-y-2.5">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <label class="flex items-center gap-2 cursor-pointer">
+                    <input type="checkbox" id="comm-tg-bot-enabled" class="rounded border-slate-700 text-cyan-500">
+                    <span class="text-white font-semibold">启用 Telegram Bot 双向远程控制</span>
+                    <span class="text-[10px] text-slate-400">(关闭时 0 线程 0 内存)</span>
+                  </label>
+                  <span id="comm-tg-bot-status" class="text-[11px] font-mono text-slate-500">未启用 (0 线程)</span>
+                </div>
+                <div class="flex flex-wrap gap-1.5 text-[10px] font-mono">
+                  <span class="px-2 py-0.5 rounded bg-slate-900 text-cyan-300 border border-slate-700">/status 隧道与卡状态</span>
+                  <span class="px-2 py-0.5 rounded bg-slate-900 text-cyan-300 border border-slate-700">/sms [N] 最近短信</span>
+                  <span class="px-2 py-0.5 rounded bg-slate-900 text-amber-300 border border-slate-700">/send 号码 内容</span>
+                  <span class="px-2 py-0.5 rounded bg-slate-900 text-emerald-300 border border-slate-700">/vowifi | /wfc</span>
+                  <span class="px-2 py-0.5 rounded bg-slate-900 text-purple-300 border border-slate-700">/esim 列表与切号</span>
+                  <span class="px-2 py-0.5 rounded bg-slate-900 text-slate-300 border border-slate-700">/keepalive 保号到期</span>
+                </div>
+                <div class="text-[10px] text-slate-500">
+                  安全策略：仅允许白名单内 Chat ID 控制，外发短信 (/send) 与 eSIM 切号 (/esim) 强制触发 Telegram 内联按钮 120 秒二次确认。
+                </div>
+              </div>
+              <div class="eu-inline"><button type="button" data-action="clearPushChannel" data-arg="tg" class="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-rose-950/60 text-slate-400 hover:text-rose-300 border border-slate-700 text-[11px] transition">
+                  清空 TG 配置
+                </button></div>
+            </div>
+          </details>
+          <details class="eu-fold">
+            <summary><span>Bark</span><span id="comm-bark-status" class="text-slate-500 font-mono text-[11px]">未配置</span></summary>
+            <div class="eu-body space-y-3">
+              <input type="text" id="comm-bark-url" aria-label="Bark 地址" placeholder="https://api.day.app/您的BarkKey" class="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-white font-mono focus:outline-none focus:border-cyan-500">
+              <div class="eu-inline"><button type="button" data-action="testCommPush" data-arg="bark" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-[10px]">测试</button>
+                <button type="button" data-action="clearPushChannel" data-arg="bark" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-rose-950/60 text-slate-400 hover:text-rose-300 border border-slate-700 text-[10px]">清除</button></div>
+            </div>
+          </details>
+          <details class="eu-fold">
+            <summary><span>PushPlus</span><span id="comm-pushplus-status" class="text-slate-500 font-mono text-[11px]">未配置</span></summary>
+            <div class="eu-body space-y-3">
+              <input type="password" id="comm-pushplus-token" aria-label="PushPlus 令牌" placeholder="输入 PushPlus Token" class="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-white font-mono focus:outline-none focus:border-cyan-500">
+              <div class="eu-inline"><button type="button" data-action="testCommPush" data-arg="pushplus" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-[10px]">测试</button>
+                <button type="button" data-action="clearPushChannel" data-arg="pushplus" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-rose-950/60 text-slate-400 hover:text-rose-300 border border-slate-700 text-[10px]">清除</button></div>
+            </div>
+          </details>
+          <details class="eu-fold">
+            <summary><span>Webhook</span><span id="comm-wh-status" class="text-slate-500 font-mono text-[11px]">未配置</span></summary>
+            <div class="eu-body space-y-3">
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <input type="text" id="comm-wh-url" placeholder="https://example.com/webhook" class="sm:col-span-2 bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-white font-mono focus:outline-none focus:border-cyan-500">
+                <input type="password" id="comm-wh-secret" placeholder="Secret (可选)" class="bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-white font-mono focus:outline-none focus:border-cyan-500">
+              </div>
+              <div class="eu-inline"><button type="button" data-action="testCommPush" data-arg="webhook" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-[10px]">测试</button>
+                <button type="button" data-action="clearPushChannel" data-arg="webhook" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-rose-950/60 text-slate-400 hover:text-rose-300 border border-slate-700 text-[10px]">清除</button></div>
+            </div>
+          </details>
+          <details class="eu-fold">
+            <summary><span>SMTP 邮件</span><span id="comm-smtp-status" class="text-slate-500 font-mono text-[11px]">未配置</span></summary>
+            <div class="eu-body space-y-3">
+              <div class="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                <input type="text" id="comm-smtp-host" placeholder="smtp.example.com" class="sm:col-span-2 bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-1.5 text-white font-mono">
+                <input type="number" id="comm-smtp-port" value="465" class="bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-1.5 text-white font-mono">
+                <select id="comm-smtp-tls" class="bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-1.5 text-white font-mono">
+                  <option value="ssl">SSL</option>
+                  <option value="starttls">STARTTLS</option>
+                  <option value="none">无加密</option>
+                </select>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <input type="text" id="comm-smtp-user" placeholder="SMTP 账号" class="bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-1.5 text-white font-mono">
+                <input type="password" id="comm-smtp-pass" placeholder="SMTP 授权码/密码" class="bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-1.5 text-white font-mono">
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <input type="text" id="comm-smtp-from" placeholder="发件邮箱 (留空同账号)" class="bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-1.5 text-white font-mono">
+                <input type="text" id="comm-smtp-to" placeholder="收件邮箱 (多个逗号分隔)" class="bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-1.5 text-white font-mono">
+              </div>
+              <div class="eu-inline"><button type="button" data-action="testCommPush" data-arg="email" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-[10px]">测试</button>
+                <button type="button" data-action="clearPushChannel" data-arg="smtp" class="px-2 py-0.5 rounded bg-slate-800 hover:bg-rose-950/60 text-slate-400 hover:text-rose-300 border border-slate-700 text-[10px]">清除</button></div>
+            </div>
+          </details>
+        </div>
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+          <div class="lg:col-span-5 glass-card rounded-2xl p-4 space-y-3">
+            <div class="font-semibold text-white">🛡️ 关键词过滤与重试队列</div>
+            <div>
+              <label for="comm-keyword-blocklist" class="text-slate-400 text-[11px]">短信关键词屏蔽列表（命中则跳过推送，换行或逗号分隔）</label>
+              <textarea id="comm-keyword-blocklist" rows="3" placeholder="如：退订, 营销, 推广" class="w-full mt-1 bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-white text-[11px] focus:outline-none focus:border-cyan-500"></textarea>
+            </div>
+            <div class="p-3 rounded-xl bg-slate-900/75 border border-slate-800 flex flex-wrap items-center justify-between gap-2">
+              <div id="comm-retry-stats" class="text-[11px] font-mono text-slate-300">重试队列：待重试 0 条</div>
+              <button type="button" data-action="retryCommPushNow" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 text-[11px] font-semibold transition">
+                立即重试
+              </button>
+            </div>
+          </div>
+          <div class="lg:col-span-7 glass-card rounded-2xl p-4 space-y-2.5">
+            <div class="flex items-center justify-between pb-2 border-b border-slate-800">
+              <div class="font-semibold text-white">转发与通信记录</div>
+              <button type="button" data-action="loadCommPushConfig" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-[11px] transition">刷新</button>
+            </div>
+            <div id="comm-events-box" class="max-h-56 overflow-y-auto scrollbar-thin space-y-1.5 text-[11px] font-mono text-slate-400">
+              <div class="text-slate-500">暂无推送或来电事件</div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div id="esim-subpanel-install" class="space-y-4 hidden">
+        <div class="eu-call-grid">
+          <div class="eu-pane eu-install space-y-4">
+            <div><h3 class="eu-title">写入 eSIM</h3><p class="eu-note">先核对顶部卡槽。选择二维码图片或填写激活码，下载时需连接运营商。</p></div>
+            <button type="button" id="esim-qr-dropzone" data-action="triggerQrFilePicker" class="eu-drop">
+              <svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3h5v5H5z M15 3h5v5h-5z M5 15h5v5H5z M15 15v5h5 M15 11v1h5v3 M5 11h5 M12 3v2"/></svg>
+              <span>选择二维码图片，或拖放、粘贴截图</span>
+              <span id="esim-qr-status" class="eu-note">二维码在浏览器内识别</span>
+            </button>
+            <input type="file" id="esim-qr-file" accept="image/*" class="hidden" data-change="onEsimQrFileSelect" data-pass="event">
+            <div class="space-y-3">
+              <div>
+                <div class="flex items-center justify-between mb-1">
+                  <label class="text-slate-300 font-medium">LPA 激活码 <span class="text-slate-500 font-normal">(扫码自动填入)</span></label>
+                  <button type="button" data-action="clearEsimForm" class="text-[11px] text-slate-400 hover:text-white">清空</button>
+                </div>
+                <input type="text" id="esim-lpa-input" aria-label="LPA 激活码" data-input="onEsimLpaInput" placeholder="LPA:1$rsp.truphone.com$MATCHING-ID" class="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-cyan-300 font-mono focus:outline-none focus:border-cyan-500">
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label for="esim-smdp-input" class="text-slate-400 block mb-1">SM-DP+ 服务器地址</label>
+                  <input type="text" id="esim-smdp-input" data-input="syncLpaFromParts" placeholder="例如 rsp.truphone.com" class="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-white font-mono focus:outline-none focus:border-cyan-500">
+                </div>
+                <div>
+                  <label for="esim-mid-input" class="text-slate-400 block mb-1">激活码 (Matching ID)</label>
+                  <input type="text" id="esim-mid-input" data-input="syncLpaFromParts" placeholder="例如 QR-G-5C-..." class="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-white font-mono focus:outline-none focus:border-cyan-500">
+                </div>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label for="esim-nick-input" class="text-slate-400 block mb-1">自定义号码备注 <span class="text-slate-500">(推荐)</span></label>
+                  <input type="text" id="esim-nick-input" placeholder="例如：旅行卡" class="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-white focus:outline-none focus:border-cyan-500">
+                </div>
+                <div>
+                  <label for="esim-cc-input" class="text-slate-400 block mb-1">确认码 Confirmation Code</label>
+                  <input type="text" id="esim-cc-input" placeholder="绝大多数运营商留空即可" class="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-white font-mono focus:outline-none focus:border-cyan-500">
+                </div>
+              </div>
+              <div class="space-y-2">
+                <label class="flex items-center gap-2 cursor-pointer text-white">
+                  <input type="checkbox" id="esim-install-only" data-change="onEsimDownloadOptions" aria-describedby="esim-install-hint" class="rounded border-slate-700 text-cyan-500 focus:ring-0">
+                  <span>Lebara UK 仅安装</span>
+                </label>
+                <p id="esim-install-hint" class="eu-note hidden">请保持 SIM 1 上网，目标选 SIM 2。仅写入，不切换号码、不附带 IMEI，避免新卡接入蜂窝漫游。请核实英国出口，节点名称仅供参考。</p>
+                <label for="esim-download-proxy" class="block text-slate-400">下载网络</label>
+                <select id="esim-download-proxy" data-change="onEsimDownloadOptions" aria-describedby="esim-proxy-hint" class="w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-white">
+                  <option value="" disabled>请选择下载代理</option>
+                  <option id="esim-system-network" value="default" selected>系统默认</option>
+                  <optgroup id="esim-https-nodes" label="HTTPS 节点" hidden></optgroup>
+                  <option value="vowifi">已保存的 VoWiFi SOCKS5（需支持 TCP CONNECT）</option>
+                </select>
+                <p id="esim-proxy-hint" class="eu-note hidden">代理仅用于本次下载和自动安装回执，失败不会回退到直连。使用代理不能保证激活。</p>
+              </div>
+              <div class="space-y-2 pt-1">
+                <label class="flex items-center gap-2 cursor-pointer text-slate-300">
+                  <input type="checkbox" id="esim-auto-enable" class="rounded border-slate-700 text-emerald-500 focus:ring-0">
+                  <span>写入成功后<strong class="text-emerald-300">尝试启用该号码</strong>（仅限未使用 VoWiFi 的非数据卡）</span>
+                </label>
+                <label class="flex items-center gap-2 cursor-pointer text-slate-300">
+                  <input type="checkbox" id="esim-auto-notify" checked class="rounded border-slate-700 text-cyan-500 focus:ring-0">
+                  <span>自动向运营商上报安装回执</span>
+                </label>
+                <label class="flex items-center gap-2 cursor-pointer text-slate-400">
+                  <input type="checkbox" id="esim-attach-imei" class="rounded border-slate-700 text-purple-500 focus:ring-0">
+                  <span>向服务器附带本机 15 位 IMEI（仅美国 Tello 等校验设备串号的运营商需勾选）</span>
+                </label>
+              </div>
+              <button type="button" data-action="submitEsimDownload" id="btn-esim-download" class="w-full py-2.5 rounded-xl bg-gradient-to-r from-purple-600 to-cyan-500 hover:from-purple-500 hover:to-cyan-400 text-white font-bold shadow-lg shadow-purple-900/30 transition">
+                下载并写入 eSIM
+              </button>
+            </div>
+          </div>
+          <div class="space-y-4">
+            <div class="glass-card rounded-2xl p-5 space-y-3.5">
+              <div class="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-800">
+                <div class="flex items-center gap-2">
+                  <h4 class="font-semibold text-white text-sm">运营商回执</h4>
+                  <span id="esim-notif-badge" class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-slate-800 text-slate-400 border border-slate-700">0 条待处理</span>
+                </div>
+                <div class="flex items-center gap-2">
+                  <button type="button" data-sim2-write data-action="processEsimNotifications" data-arg="all" class="px-2.5 py-1 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 text-cyan-300 border border-cyan-500/30 font-semibold transition">
+                    一键上报并清理全部
+                  </button>
+                  <button type="button" data-sim2-write data-action="removeEsimNotifications" data-arg="all" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-rose-950/60 text-slate-400 hover:text-rose-300 border border-slate-700 transition">
+                    仅本地清空
+                  </button>
+                </div>
+              </div>
+              <p class="text-[11px] text-slate-400 leading-relaxed">
+                删除或切换号码后，可在此向运营商补交待处理回执。
+              </p>
+              <div id="esim-notifs-list" class="space-y-2 max-h-52 overflow-y-auto scrollbar-thin">
+                <div class="text-slate-500 text-center py-4">当前芯片无积压通知回执</div>
+              </div>
+            </div>
+            <details class="eu-fold">
+              <summary><span>默认 SM-DP+ 服务器</span></summary>
+              <div class="eu-body space-y-3">
+                <div class="flex flex-col sm:flex-row gap-2">
+                  <input type="text" id="esim-default-smdp-input" aria-label="默认 SM-DP+ 服务器" placeholder="例如 rsp.truphone.com" class="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono focus:outline-none focus:border-cyan-500">
+                  <button type="button" data-sim2-write data-action="saveEsimDefaultSmdp" class="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-black font-bold transition shrink-0">
+                    保存默认 SM-DP+
+                  </button>
+                </div>
+              </div>
+            </details>
+            <div class="eu-pane space-y-2">
+              <h4 class="text-sm font-semibold">写卡须知</h4>
+              <p class="eu-note">写卡期间请保持联网，勿拔卡或重启。结果未确认时，先核对号码和回执，避免重复使用激活码。</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    

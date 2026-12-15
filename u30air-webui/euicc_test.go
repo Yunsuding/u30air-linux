@@ -27,7 +27,7 @@ func simSandbox(t *testing.T) {
 	oldRoot, oldRun, oldEnvMock, oldOpen := testRoot, commandMock, commandEnvMock, euOpen
 	testRoot = t.TempDir()
 	commandEnvMock = nil
-	oldCache, oldAt, oldJob := euState.view, euState.at, euState.job
+	oldCache, oldAt, oldJob, oldOp := euState.view, euState.at, euState.job, euState.op
 	oldGen, oldRef, oldDisk := euState.gen, euState.refreshing, euState.diskInfo
 	oldAccepted, oldRequest := euState.accepted, euState.request
 	euState.accepted = nil
@@ -37,6 +37,7 @@ func simSandbox(t *testing.T) {
 	euState.refreshing = [3]bool{}
 	euState.diskInfo = [3]os.FileInfo{}
 	euState.job = M{"running": false, "phase": "idle"}
+	euState.op = M{"id": "", "running": false, "phase": "idle", "msg": "", "apdu_count": 0, "ok": nil, "error": "", "logs": []string{}}
 	oldLive, oldFlash := simState.live, simState.flash
 	simState.live = M{"phase": "idle", "running": false}
 	simState.flash = M{"phase": "idle", "running": false}
@@ -44,7 +45,7 @@ func simSandbox(t *testing.T) {
 	t.Cleanup(func() {
 		euState.swrWG.Wait()
 		testRoot, commandMock, commandEnvMock, euOpen = oldRoot, oldRun, oldEnvMock, oldOpen
-		euState.view, euState.at, euState.job = oldCache, oldAt, oldJob
+		euState.view, euState.at, euState.job, euState.op = oldCache, oldAt, oldJob, oldOp
 		euState.gen, euState.refreshing, euState.diskInfo = oldGen, oldRef, oldDisk
 		euState.accepted, euState.request = oldAccepted, oldRequest
 		simState.live, simState.flash = oldLive, oldFlash
@@ -702,5 +703,153 @@ func TestEUCacheQuietStandbyVsMultiBypass(t *testing.T) {
 	r4 := simAPI("euicc.overview", M{"slot": 2})
 	if r4["cached"] != false || len(script.commands) != 9 {
 		t.Fatalf("live multi lines must bypass cache: r4=%v cmds=%d", r4["cached"], len(script.commands))
+	}
+}
+
+func TestEUChangeOverviewMetadataAndAutoStartDisabledHint(t *testing.T) {
+	simSandbox(t)
+	simTestWrite(t, cellBrokerDir(2)+"/cmd", "")
+	commFixture(t, voConf, M{
+		"slot":                 2,
+		"auto_start_on_switch": false,
+		"card_policies": M{
+			euTestB: M{"preset": "voxi_uk", "auto_start_on_switch": false},
+		},
+	})
+	disabledA := M{"iccid": euTestA, "isdpAid": euAidA, "profileState": "disabled"}
+	enabledB := M{"iccid": euTestB, "isdpAid": euAidB, "profileState": "enabled"}
+	disabledB := M{"iccid": euTestB, "isdpAid": euAidB, "profileState": "disabled"}
+
+	var actions []string
+	commandMock = func(_ time.Duration, _ []byte, bin string, args ...string) (string, error) {
+		switch bin {
+		case "systemctl":
+			actions = append(actions, args[0])
+			if args[0] == "is-active" {
+				return "active", nil
+			}
+			return "", nil
+		case simATBin:
+			return "+CPIN: READY\nOK", nil
+		}
+		return "", fmt.Errorf("unexpected command %s", bin)
+	}
+
+	euMock(t,
+		euChip(), euRows(euActiveRow(), euIdleRow()), M{"ok": 1}, euChip(), euRows(disabledA, enabledB),
+		euChip(), euRows(disabledA, enabledB), euRows(),
+	)
+	enRes := simAPI("euicc.enable", M{"slot": 2, "iccid": euTestB, "isdp_aid": euAidB, "auto_notify": false})
+	if !truth(enRes["ok"]) || enRes["vowifi_auto_start_disabled"] != true || enRes["vowifi_quiesced"] != true || truth(enRes["vowifi_auto_started"]) {
+		t.Fatalf("expected vowifi_auto_start_disabled + vowifi_quiesced without auto start, got %#v", enRes)
+	}
+	if slices.Contains(actions, "start") {
+		t.Fatalf("systemctl start must not run when auto_start_on_switch is false, got %v", actions)
+	}
+	enOv := obj(enRes["overview"])
+	if !truth(enOv["ok"]) || enOv["cached"] != false || num(enOv["cached_at"], 0) <= 0 || enOv["download"] == nil || enOv["download_proxies"] == nil {
+		t.Fatalf("enable overview missing cache/workspace metadata: %#v", enOv)
+	}
+
+	actions = nil
+	euMock(t,
+		euChip(), euRows(disabledA, enabledB), M{"ok": 1}, euChip(), euRows(disabledA, disabledB),
+		euChip(), euRows(disabledA, disabledB), euRows(),
+	)
+	disRes := simAPI("euicc.disable", M{"slot": 2, "iccid": euTestB, "isdp_aid": euAidB, "auto_notify": false})
+	if !truth(disRes["ok"]) || disRes["vowifi_quiesced"] != true || disRes["vowifi_auto_start_disabled"] != nil {
+		t.Fatalf("expected vowifi_quiesced without auto_start_disabled on disable, got %#v", disRes)
+	}
+	disOv := obj(disRes["overview"])
+	if !truth(disOv["ok"]) || disOv["cached"] != false || num(disOv["cached_at"], 0) <= 0 || disOv["download"] == nil || disOv["download_proxies"] == nil {
+		t.Fatalf("disable overview missing cache/workspace metadata: %#v", disOv)
+	}
+}
+
+func TestEUOpStatusProgressTracking(t *testing.T) {
+	simSandbox(t)
+	simTestWrite(t, cellBrokerDir(2)+"/cmd", "")
+	commFixture(t, voConf, M{
+		"slot":                 2,
+		"auto_start_on_switch": false,
+		"card_policies": M{
+			euTestB: M{"preset": "voxi_uk", "auto_start_on_switch": false},
+		},
+	})
+	commandMock = func(_ time.Duration, _ []byte, bin string, args ...string) (string, error) {
+		switch bin {
+		case "systemctl":
+			if args[0] == "is-active" {
+				return "inactive", errors.New("inactive")
+			}
+			return "", nil
+		case simATBin:
+			return "+CPIN: READY\nOK", nil
+		}
+		return "", fmt.Errorf("unexpected command %s", bin)
+	}
+
+	unknown := simAPI("euicc.op_status", M{"slot": 2, "op_id": "deadbeef12345678"})
+	if !truth(unknown["ok"]) || unknown["matched"] != false {
+		t.Fatalf("expected ok=1 matched=false for unknown op_id, got %#v", unknown)
+	}
+	invalid := simAPI("euicc.op_status", M{"slot": 2, "op_id": "bad!id"})
+	if truth(invalid["ok"]) {
+		t.Fatalf("expected invalid op_id failure, got %#v", invalid)
+	}
+
+	opID := "abcd1234ef567890"
+	disabledA := M{"iccid": euTestA, "isdpAid": euAidA, "profileState": "disabled"}
+	enabledB := M{"iccid": euTestB, "isdpAid": euAidB, "profileState": "enabled"}
+	s := &euScript{
+		t: t,
+		steps: []M{
+			euChip(), euRows(euActiveRow(), euIdleRow()), M{"ok": 1}, euChip(), euRows(disabledA, enabledB),
+			euChip(), euRows(disabledA, enabledB), euRows(),
+		},
+	}
+	firstOpen := true
+	euOpen = func(slot int, p euProgress, noReset bool) (euSession, error) {
+		if firstOpen && p != nil {
+			firstOpen = false
+			p("apdu", "正在与 eUICC 交互（第 3 帧 APDU）", 3)
+			p("apdu", "正在与 eUICC 交互（第 3 帧 APDU）", 3)
+		}
+		return s, nil
+	}
+	res := simAPI("euicc.enable", M{"slot": 2, "iccid": euTestB, "isdp_aid": euAidB, "auto_notify": false, "op_id": opID})
+	if !truth(res["ok"]) {
+		t.Fatalf("expected enable success, got %#v", res)
+	}
+	statusRes := simAPI("euicc.op_status", M{"slot": 2, "op_id": opID})
+	if !truth(statusRes["ok"]) || statusRes["matched"] != true {
+		t.Fatalf("expected matched op_status, got %#v", statusRes)
+	}
+	op := obj(statusRes["op"])
+	if op["running"] != false || op["ok"] != true || num(op["apdu_count"], 0) < 3 {
+		t.Fatalf("unexpected op summary: %#v", op)
+	}
+	logs, _ := op["logs"].([]string)
+	if len(logs) < 4 {
+		t.Fatalf("expected >=4 milestone logs, got %v", logs)
+	}
+	apduHits := 0
+	for _, line := range logs {
+		if strings.Contains(line, euTestB) || strings.Contains(line, euTestEID) {
+			t.Fatalf("raw ICCID/EID leaked into op logs: %q", line)
+		}
+		if strings.Contains(line, "第 3 帧 APDU") {
+			apduHits++
+		}
+	}
+	if apduHits != 1 {
+		t.Fatalf("expected consecutive duplicate APDU log to be deduplicated, got %d hits in %v", apduHits, logs)
+	}
+
+	// op_status remains allowed even when standby dual-SIM protection is active.
+	simTestWrite(t, standbyMode, "1\n")
+	standbySt := simAPI("euicc.op_status", M{"slot": 2, "op_id": opID})
+	if !truth(standbySt["ok"]) || standbySt["matched"] != true {
+		t.Fatalf("op_status should remain readable under standby lock: %#v", standbySt)
 	}
 }

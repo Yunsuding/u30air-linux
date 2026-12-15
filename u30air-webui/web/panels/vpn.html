@@ -1,0 +1,264 @@
+      <!-- 顶部 VPN 全局状态卡 -->
+      <div class="glass-card rounded-2xl p-5">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-800/80">
+          <div>
+            <div class="flex items-center gap-2">
+              <h3 class="text-base font-semibold text-white">VPN / 代理全局状态</h3>
+              <span id="vpn-active-badge" class="px-2 py-0.5 rounded text-[11px] font-bold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">已连接 · 运行中</span>
+            </div>
+            <p id="vpn-header-subtitle" class="text-xs text-slate-400 mt-0.5">自适应代理架构：支持单订阅开箱即用，或多订阅自动生成独立策略组并按局域网设备 IP 分流</p>
+          </div>
+
+          <div class="flex items-center gap-2">
+            <button type="button" data-action="toggleVpnService" data-arg="toggle" id="btn-vpn-main-toggle" class="px-3.5 py-1.5 bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/20 rounded-xl text-xs font-semibold transition">
+              停止 VPN
+            </button>
+            <button type="button" data-action="toggleVpnService" data-arg="restart" class="px-3.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl text-xs font-medium transition">
+              重启服务
+            </button>
+            <button type="button" data-action="toggleVpnKillswitch" id="btn-vpn-ks" class="px-3 py-1.5 bg-cyan-500/10 text-cyan-400 border border-cyan-500/20 rounded-xl text-xs font-medium transition">
+              断网保护: 开启
+            </button>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-3 text-xs">
+          <div class="bg-slate-900/40 p-2.5 rounded-xl border border-slate-800/50">
+            <span class="text-slate-400 text-[11px]">当前配置</span>
+            <div class="font-bold text-white font-mono mt-0.5" id="vpn-cur-profile">Mihomo 自适应配置</div>
+          </div>
+          <div class="bg-slate-900/40 p-2.5 rounded-xl border border-slate-800/50">
+            <span class="text-slate-400 text-[11px]">隧道虚拟网卡</span>
+            <div class="font-bold text-cyan-400 font-mono mt-0.5" id="vpn-tunnel-status">Meta-TUN (UP)</div>
+          </div>
+          <div class="bg-slate-900/40 p-2.5 rounded-xl border border-slate-800/50">
+            <span class="text-slate-400 text-[11px]">核心代理引擎</span>
+            <div class="font-bold text-white font-mono mt-0.5" id="vpn-engine-name">mihomo (Clash Meta)</div>
+          </div>
+          <div class="bg-slate-900/40 p-2.5 rounded-xl border border-slate-800/50 flex flex-col justify-between">
+            <div class="flex justify-between items-center">
+              <span class="text-slate-400 text-[11px]">策略组出口 IP 校验</span>
+              <button type="button" data-action="fetchExitIp" id="btn-probe-ip" class="text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 hover:bg-cyan-500/25 transition">出口探测</button>
+            </div>
+            <div class="font-bold text-emerald-400 font-mono text-[11px] truncate mt-0.5" id="vpn-exit-ip">点击「出口探测」校验</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- VPN 功能子导航 (Sub-Tabs) -->
+      <div class="flex items-center gap-2 border-b border-slate-800 pb-2 text-xs overflow-x-auto scrollbar-thin">
+        <button type="button" data-action="switchVpnSubTab" data-arg="nodes" class="vpn-subtab subtab-active px-3 py-1.5 rounded-xl font-medium transition" data-sub="nodes">节点与策略组</button>
+        <button type="button" data-action="switchVpnSubTab" data-arg="subs" class="vpn-subtab px-3 py-1.5 rounded-xl bg-slate-900 text-slate-400 hover:text-white transition" data-sub="subs">订阅管理</button>
+        <button type="button" data-action="switchVpnSubTab" data-arg="profiles" class="vpn-subtab px-3 py-1.5 rounded-xl bg-slate-900 text-slate-400 hover:text-white transition" data-sub="profiles">配置与链接导入</button>
+        <button type="button" data-action="switchVpnSubTab" data-arg="engines" class="vpn-subtab px-3 py-1.5 rounded-xl bg-slate-900 text-slate-400 hover:text-white transition" data-sub="engines">核心引擎</button>
+        <button type="button" data-action="switchVpnSubTab" data-arg="logs" class="vpn-subtab px-3 py-1.5 rounded-xl bg-slate-900 text-slate-400 hover:text-white transition" data-sub="logs">运行日志</button>
+      </div>
+
+      <!-- 子面板 1: 节点与策略组 -->
+      <div id="vpn-sub-nodes" class="vpn-sub-panel space-y-4">
+        <!-- 动态策略组实时状态摘要卡 -->
+        <div id="vpn-groups-summary-grid" class="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+          <div class="p-3.5 rounded-2xl bg-slate-900/70 border border-slate-800 text-slate-400 col-span-full text-center">
+            正在加载活动策略组摘要...
+          </div>
+        </div>
+
+        <div class="glass-card rounded-2xl p-5 space-y-4">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-800">
+            <div class="flex flex-wrap items-center gap-3">
+              <div class="flex items-center gap-2 text-xs">
+                <span class="text-slate-400">当前查看策略组:</span>
+                <select id="vpn-select-group" data-change="renderNodesForCurrentGroup" class="bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-white font-semibold text-xs focus:outline-none">
+                  <option value="PROXY">🚀 默认策略组</option>
+                </select>
+              </div>
+              <div class="hidden sm:flex items-center gap-2 text-xs">
+                <span class="text-slate-500">底层配置:</span>
+                <select id="vpn-select-profile" data-change="changeVpnProfile" data-pass="value" class="bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-1 text-slate-300 font-mono text-xs focus:outline-none">
+                  <option value="mihomo">Mihomo 自适应配置</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="flex items-center gap-2">
+              <button type="button" data-action="testAllNodesDelay" id="btn-test-all-nodes" class="px-3 py-1.5 bg-cyan-600 hover:bg-cyan-500 text-black font-bold text-xs rounded-xl transition flex items-center gap-1.5">
+                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M13 10V3L4 14h7v7l9-11h-7z"></path></svg>
+                <span>一键测速当前组</span>
+              </button>
+              <button type="button" data-action="loadVpnNodes" class="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs rounded-xl transition">
+                刷新节点
+              </button>
+            </div>
+          </div>
+
+          <!-- 节点列表表格 -->
+          <div class="overflow-x-auto scrollbar-thin">
+            <table class="w-full text-left text-xs">
+              <thead class="text-slate-400 border-b border-slate-800">
+                <tr>
+                  <th class="pb-2.5 pl-2">节点名称</th>
+                  <th class="pb-2.5">协议类型</th>
+                  <th class="pb-2.5">延迟状态</th>
+                  <th class="pb-2.5 pr-2 text-right">操作</th>
+                </tr>
+              </thead>
+              <tbody id="vpn-nodes-tbody" class="divide-y divide-slate-800/60 font-mono">
+                <tr><td colspan="4" class="py-6 text-center text-slate-500 font-sans">正在加载代理节点...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- 子面板 2: 订阅管理 -->
+      <div id="vpn-sub-subs" class="vpn-sub-panel space-y-4 hidden">
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-5">
+          <div class="lg:col-span-2 glass-card rounded-2xl p-5 space-y-4">
+            <div class="flex items-center justify-between pb-3 border-b border-slate-800">
+              <div>
+                <h4 class="font-semibold text-white">已保存的订阅源</h4>
+                <p class="text-[11px] text-slate-400 mt-0.5">添加 1 条订阅时直接作为默认策略组运行；添加多条订阅时自动为每条订阅生成独立策略组并支持按设备 IP 分流</p>
+              </div>
+              <button type="button" data-action="refreshAllSubs" class="px-3 py-1 bg-cyan-600 hover:bg-cyan-500 text-black font-bold text-xs rounded-xl transition shrink-0">
+                一键更新全部订阅
+              </button>
+            </div>
+            <div id="vpn-sub-auto-info" class="text-[11px] text-slate-400 bg-slate-900/50 border border-slate-800 rounded-xl px-3 py-2">
+              按每条订阅的间隔检查更新，设为 0 时仅手动刷新。配置没有变化时不重载。
+            </div>
+            <div id="vpn-subs-list" class="space-y-2.5 text-xs">
+              <div class="text-slate-500 text-center py-6">正在加载订阅源...</div>
+            </div>
+          </div>
+
+          <div class="glass-card rounded-2xl p-5 space-y-3">
+            <h4 class="font-semibold text-white pb-2 border-b border-slate-800 text-sm">添加 / 更新订阅</h4>
+            <div>
+              <label class="text-xs text-slate-400">订阅名称</label>
+              <input type="text" id="sub-add-name" placeholder="例如: 主力机场 / 住宅专线" class="w-full mt-1 bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-xs text-white">
+            </div>
+            <div>
+              <label class="text-xs text-slate-400">对应策略组名称 (可选，留空同订阅名称)</label>
+              <input type="text" id="sub-add-group" placeholder="例如: 默认代理 / 住宅专线 / 游戏加速" class="w-full mt-1 bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-xs text-white">
+            </div>
+            <div>
+              <label class="text-xs text-slate-400">Clash / Mihomo 订阅 HTTPS 链接</label>
+              <input type="url" id="sub-add-url" placeholder="https://..." class="w-full mt-1 bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+            </div>
+            <div>
+              <label class="text-xs text-slate-400">自动定时更新间隔 (小时, 0 为手动)</label>
+              <input type="number" id="sub-add-int" value="24" min="0" max="720" class="w-full mt-1 bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-xs text-white font-mono">
+            </div>
+            <button type="button" data-action="addSubscription" class="w-full py-2 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs rounded-xl transition">保存并拉取订阅节点</button>
+            <button type="button" id="sub-edit-cancel" data-action="cancelSubscriptionEdit" class="hidden text-xs text-slate-300">取消编辑</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 子面板 3: 配置文件管理 -->
+      <div id="vpn-sub-profiles" class="vpn-sub-panel space-y-4 hidden">
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-5">
+          <div class="lg:col-span-2 glass-card rounded-2xl p-5 space-y-4">
+            <h4 class="font-semibold text-white pb-3 border-b border-slate-800">已导入的配置 (Profiles)</h4>
+            <div id="vpn-profiles-list" class="space-y-2 text-xs">
+              <div class="text-slate-500 text-center py-6">正在读取配置文件...</div>
+            </div>
+          </div>
+
+          <div class="glass-card rounded-2xl p-5 space-y-3">
+            <h4 class="font-semibold text-white pb-2 border-b border-slate-800 text-sm">导入单节点链接或配置</h4>
+            <div>
+              <label class="text-xs text-slate-400">配置名称 (可选)</label>
+              <input type="text" id="profile-add-name" placeholder="例如: 备份香港节点" class="w-full mt-1 bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-xs text-white">
+            </div>
+            <div>
+              <label class="text-xs text-slate-400">分享链接或完整 YAML/JSON 内容</label>
+              <textarea id="profile-add-data" rows="4" placeholder="vless://... 或 vmess://... 或 trojan://... 或完整配置" class="w-full mt-1 bg-slate-900 border border-slate-800 rounded-xl p-2 text-xs text-white font-mono"></textarea>
+            </div>
+            <button type="button" data-action="addProfileDirect" class="w-full py-2 bg-cyan-600 hover:bg-cyan-500 text-black font-bold text-xs rounded-xl transition">导入配置</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 子面板 4: 核心引擎 -->
+      <div id="vpn-sub-engines" class="vpn-sub-panel space-y-4 hidden">
+        <!-- Mihomo 内核与 Geo 分流规则库在线升级中心 -->
+        <div class="glass-card rounded-2xl p-5 space-y-4 border border-cyan-500/20">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-800">
+            <div>
+              <div class="flex flex-wrap items-center gap-2">
+                <h4 class="font-semibold text-white">🚀 Mihomo 核心与 Geo 规则库在线升级中心</h4>
+                <span id="mihomo-upd-badge" class="px-2 py-0.5 rounded text-[11px] font-mono bg-slate-800 text-slate-300 border border-slate-700">待检测</span>
+              </div>
+              <p class="text-[11px] text-slate-400 mt-0.5">直连官方稳定版通道（自动校验 SHA256 摘要 + <code class="text-cyan-300">mihomo -t</code> 预检通过后原子热替换，异常自动保护原内核）</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2 shrink-0">
+              <button type="button" data-action="checkMihomoUpdate" data-args="[true]" id="btn-mihomo-check" class="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl text-xs font-medium transition">
+                🔍 检测官方更新
+              </button>
+              <button type="button" data-action="startMihomoUpdate" data-arg="geo" id="btn-mihomo-geo" class="px-3 py-1.5 bg-indigo-600/90 hover:bg-indigo-500 text-white rounded-xl text-xs font-semibold transition">
+                🌍 仅刷新 Geo 库
+              </button>
+              <button type="button" data-action="startMihomoUpdate" data-arg="all" id="btn-mihomo-upgrade" class="px-3.5 py-1.5 bg-cyan-500 hover:bg-cyan-400 text-black font-bold rounded-xl text-xs shadow-lg shadow-cyan-500/20 transition">
+                ⚡ 一键更新内核 + Geo 库
+              </button>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+            <div class="p-3.5 rounded-xl bg-slate-900/70 border border-slate-800 space-y-1">
+              <div class="text-[11px] text-slate-400">当前运行 Mihomo 内核</div>
+              <div class="text-sm sm:text-base font-bold text-white font-mono" id="mihomo-cur-ver">--</div>
+              <div class="text-[11px] text-slate-400 font-mono truncate" id="mihomo-cur-meta">正在读取运行态信息...</div>
+            </div>
+            <div class="p-3.5 rounded-xl bg-slate-900/70 border border-slate-800 space-y-1">
+              <div class="text-[11px] text-slate-400">上游最新正式版 (Stable)</div>
+              <div class="text-sm sm:text-base font-bold text-cyan-300 font-mono" id="mihomo-latest-ver">--</div>
+              <div class="text-[11px] text-slate-400 font-mono truncate" id="mihomo-latest-meta">MetaCubeX/mihomo 正式版</div>
+            </div>
+            <div class="p-3.5 rounded-xl bg-slate-900/70 border border-slate-800 space-y-1">
+              <div class="text-[11px] text-slate-400">GeoIP / GeoSite 分流规则库</div>
+              <div class="text-sm font-bold text-emerald-300 font-mono truncate" id="mihomo-geo-summary">--</div>
+              <div class="text-[11px] text-slate-400 font-mono truncate" id="mihomo-geo-meta">Country.mmdb + GeoSite.dat</div>
+            </div>
+          </div>
+
+          <div id="mihomo-release-notes" class="hidden p-3 rounded-xl bg-slate-950/70 border border-slate-800/80 text-[11px] text-slate-300 font-mono space-y-1"></div>
+
+          <div id="mihomo-upd-progress-wrap" class="hidden p-3.5 rounded-xl bg-black/80 border border-cyan-500/30 space-y-2 text-xs">
+            <div class="flex items-center justify-between gap-2">
+              <span id="mihomo-upd-msg" class="font-semibold text-cyan-300">正在准备升级任务...</span>
+              <span id="mihomo-upd-phase" class="text-[10px] font-mono px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-300">RUNNING</span>
+            </div>
+            <pre id="mihomo-upd-logs" class="max-h-40 overflow-y-auto scrollbar-thin text-[11px] font-mono text-emerald-300/95 whitespace-pre-wrap"></pre>
+          </div>
+        </div>
+
+        <div class="glass-card rounded-2xl p-5 space-y-4">
+          <h4 class="font-semibold text-white pb-3 border-b border-slate-800">代理核心引擎列表</h4>
+          <div class="overflow-x-auto">
+            <table class="w-full text-left text-xs">
+              <thead class="text-slate-400 border-b border-slate-800">
+                <tr><th class="pb-2.5">引擎</th><th class="pb-2.5">安装状态</th><th class="pb-2.5">版本号</th><th class="pb-2.5">大小</th><th class="pb-2.5 text-right">操作</th></tr>
+              </thead>
+              <tbody id="vpn-engines-tbody" class="divide-y divide-slate-800/60 font-mono">
+                <tr><td colspan="5" class="py-6 text-center text-slate-500 font-sans">正在读取核心引擎状态...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- 子面板 5: 运行日志 -->
+      <div id="vpn-sub-logs" class="vpn-sub-panel space-y-4 hidden">
+        <div class="glass-card rounded-2xl p-5 space-y-3">
+          <div class="flex items-center justify-between pb-3 border-b border-slate-800">
+            <h4 class="font-semibold text-white">VPN 实时运行日志 (最新 200 行)</h4>
+            <button type="button" data-action="fetchVpnLogs" class="text-xs text-cyan-400">刷新日志</button>
+          </div>
+          <div id="vpn-log-content" class="h-80 bg-black/90 rounded-xl p-3 text-xs font-mono text-emerald-400 overflow-y-auto scrollbar-thin whitespace-pre-wrap">
+            点击“刷新日志”拉取最新代理内核运行日志...
+          </div>
+        </div>
+      </div>
+    
