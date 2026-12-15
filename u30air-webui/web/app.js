@@ -1,8 +1,8 @@
 // U30 Air WebUI — Core Shell, Global Event Delegation & Lazy ES Module Loader
 // Strict CSP compatible (script-src 'self', zero inline event attributes, zero personal strings)
 
-const MODULE_VERSIONS = {"cellular_sim.js": "439035a2", "esim_vowifi.js": "bdefa0af", "lan_wifi.js": "5770e949", "power_system.js": "6f0257c9", "sms_comm.js": "56201a60", "voice_pcm.js": "340a7634", "vpn.js": "8013880c"};
-const PANEL_VERSIONS = {"at.html": "d3d34509", "backup.html": "04963466", "esim.html": "1f586657", "network.html": "ac371221", "power.html": "73e4662a", "sms.html": "aa48cf3d", "system.html": "e71aeacd", "traffic.html": "649b7532", "update.html": "fd3184a3", "vpn.html": "222f16e7", "wifi.html": "88000484"};
+const MODULE_VERSIONS = {"cellular_sim.js": "439035a2", "esim_vowifi.js": "fc3b44ae", "lan_wifi.js": "5770e949", "power_system.js": "6f0257c9", "sms_comm.js": "d2fa7d74", "voice_pcm.js": "340a7634", "vpn.js": "8013880c"};
+const PANEL_VERSIONS = {"at.html": "d3d34509", "backup.html": "04963466", "esim.html": "06c073e8", "network.html": "ac371221", "power.html": "73e4662a", "sms.html": "aa48cf3d", "system.html": "e71aeacd", "traffic.html": "649b7532", "update.html": "fd3184a3", "vpn.html": "222f16e7", "wifi.html": "88000484"};
 
 // Network, eSIM and IMS are loaded independently. A save invalidates reads
 // that started before it, so changing tabs cannot undo the standby lock.
@@ -77,6 +77,13 @@ const ACTION_MODULE_MAP = {
   deleteSms: 'sms_comm.js',
   deleteAllSms: 'sms_comm.js',
   openEsimForwarding: 'sms_comm.js',
+  openCardForwardConfig: 'sms_comm.js',
+  selectCardForwardTarget: 'sms_comm.js',
+  saveCardForwardRoute: 'sms_comm.js',
+  deleteCardForwardRoute: 'sms_comm.js',
+  clearCardForwardChannel: 'sms_comm.js',
+  testCardForwardRoute: 'sms_comm.js',
+  testCardTelegramBot: 'sms_comm.js',
   syncSmsPushSummary: 'sms_comm.js',
   loadCommPushConfig: 'sms_comm.js',
   saveCommPushConfig: 'sms_comm.js',

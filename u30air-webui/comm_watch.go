@@ -128,6 +128,11 @@ func commDrainVoice() {
 		if !durable && id == "" && simRegistered(live) && slot == num(live["slot"], 2) {
 			id = str(live["iccid_masked"])
 		}
+		if !durable && str(meta["line_id"]) == "" && simRegistered(live) && slot == num(live["slot"], 2) {
+			if lid := str(live["line_id"]); voLinePattern.MatchString(lid) {
+				meta["line_id"] = lid
+			}
+		}
 		meta["source"] = "vowifi"
 		meta["iccid_masked"] = id
 		id = cmp.Or(str(meta["line_id"]), id)
@@ -520,8 +525,23 @@ func (w *commWatcher) ring(slot int, caller string, cfg M) {
 		simChangeLock.Unlock()
 	}
 	title := fmt.Sprintf("[SIM %d 来电提醒] %s", slot, caller)
+	meta := M{"slot": slot, "caller": caller, "auto_hung_up": hung}
+	if cid := commRouteCID(str(obj(simSlotCache()[fmt.Sprint(slot-1)])["iccid"])); cid != "" {
+		meta["card_id"] = commRouteID(cid)
+		meta["iccid_masked"] = simMaskICCID(cid)
+		if lid := voLineID(cid); lid != "" {
+			meta["line_id"] = lid
+		}
+		labels, phones := simContacts(voLive(), false)
+		if lbl := labels[cid]; lbl != "" {
+			meta["card_label"] = lbl
+		}
+		if ph := phones[cid]; ph != "" {
+			meta["card_phone"] = ph
+		}
+	}
 	commEvent("call", title, action, true)
-	commPush(title, fmt.Sprintf("来电号码: %s\n处理状态: %s\n时间: %s", caller, action, commNow()), "call", "", M{"slot": slot, "caller": caller, "auto_hung_up": hung}, true)
+	commPush(title, fmt.Sprintf("来电号码: %s\n处理状态: %s\n时间: %s", caller, action, commNow()), "call", "", meta, true)
 }
 func (w *commWatcher) scan(slot int, path string, cfg M) bool {
 	f, err := os.Open(pathFor(path))
@@ -584,7 +604,7 @@ func commSMSKey(card string, msg M) string {
 	return commDigest(string(commJSON(fields)))[:24]
 }
 
-func commSMSJob(slot int, msg M, category, key string) pushJob {
+func commSMSJob(slot int, card string, msg M, category, key string) pushJob {
 	sender := simFirst(msg["sender"], msg["number"], "未知号码")
 	otp := simFirst(msg["otp_code"], commOTP(str(msg["text"])))
 	title := fmt.Sprintf("[SIM %d 新短信] 来自 %s", slot, sender)
@@ -598,7 +618,20 @@ func commSMSJob(slot int, msg M, category, key string) pushJob {
 	body := fmt.Sprintf("发件人: %s\n时间: %s\n内容: %s", sender, str(msg["time"]), str(msg["text"]))
 	meta := M{"slot": slot, "sender": sender}
 	if id := str(msg["line_id"]); slot == 2 && voLinePattern.MatchString(id) {
-		meta["line_id"], meta["iccid_masked"] = id, str(msg["iccid_masked"])
+		meta["line_id"], meta["card_id"], meta["iccid_masked"] = id, id, str(msg["iccid_masked"])
+	} else if cid := commRouteCID(str(obj(simSlotCache()[fmt.Sprint(slot-1)])["iccid"])); cid != "" && (commDigest(cid)[:24] == card || commRouteID(cid) == card) {
+		meta["card_id"] = commRouteID(cid)
+		meta["iccid_masked"] = simMaskICCID(cid)
+		if lid := voLineID(cid); lid != "" {
+			meta["line_id"] = lid
+		}
+		labels, phones := simContacts(voLive(), false)
+		if lbl := labels[cid]; lbl != "" {
+			meta["card_label"] = lbl
+		}
+		if ph := phones[cid]; ph != "" {
+			meta["card_phone"] = ph
+		}
 	}
 	return pushJob{Title: title, Body: body, Category: category, OTP: otp, Meta: meta, smsKey: key}
 }
@@ -721,7 +754,7 @@ func commTrackSMS(slot int, card string, rows []M, category string) {
 			}
 			key := commSMSKey(card, msg)
 			if ref := obj(waiting[key]); len(ref) > 0 {
-				jobs = append(jobs, commSMSJob(slot, msg, str(ref["category"]), key))
+				jobs = append(jobs, commSMSJob(slot, card, msg, str(ref["category"]), key))
 				delete(waiting, key)
 				continue
 			}
@@ -729,7 +762,7 @@ func commTrackSMS(slot int, card string, rows []M, category string) {
 				continue
 			}
 			if category != "" && !baseline {
-				job := commSMSJob(slot, msg, category, key)
+				job := commSMSJob(slot, card, msg, category, key)
 				if targets, _ := pushPlan(cfg, job); len(targets) != 0 {
 					if len(pending) >= 400 {
 						full = true

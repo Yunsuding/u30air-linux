@@ -701,6 +701,65 @@
             </label>
           </div>
         </div>
+        <details class="eu-fold" id="comm-card-routes-panel">
+          <summary><span>按卡独立转发（Webhook / Telegram，覆盖全局）</span><span id="comm-card-routes-summary" class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-slate-800 text-slate-400 border border-slate-700">全部跟随全局</span></summary>
+          <div class="eu-body space-y-3">
+            <div class="text-[11px] text-slate-400 leading-relaxed">
+              为单张卡启用独立 <strong class="text-slate-200">Webhook</strong> 或 <strong class="text-slate-200">Telegram</strong> 后，该卡的短信、来电与保号临期提醒仅走独立通道；未设置或停用的卡继续跟随下方全局通道。
+            </div>
+            <div id="comm-card-routes-list" class="space-y-1.5">
+              <div class="text-[11px] text-slate-500">正在加载卡片列表...</div>
+            </div>
+            <div id="comm-card-route-editor" class="hidden rounded-xl bg-slate-950/75 border border-slate-800 p-3.5 space-y-3">
+              <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800/80">
+                <div id="comm-card-route-target-banner" class="text-[11px] font-mono text-cyan-300">请选择要配置的卡片</div>
+                <label class="flex items-center gap-2 cursor-pointer">
+                  <input type="checkbox" id="comm-card-route-enabled" checked class="rounded border-slate-700 text-emerald-500">
+                  <span class="text-emerald-300 font-semibold">启用独立通道（覆盖全局）</span>
+                </label>
+              </div>
+              <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                <div class="rounded-xl bg-slate-900/70 border border-slate-800 p-3 space-y-2.5">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="font-semibold text-white">独立 Webhook</span>
+                    <span id="comm-card-wh-status" class="text-[11px] font-mono text-slate-500">未配置</span>
+                  </div>
+                  <div class="space-y-2">
+                    <input type="text" id="comm-card-wh-url" aria-label="单卡 Webhook 地址" placeholder="https://example.com/card-hook" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-white font-mono focus:outline-none focus:border-cyan-500">
+                    <input type="password" id="comm-card-wh-secret" aria-label="单卡 Webhook Secret" placeholder="Secret (可选，留空保持不变)" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-white font-mono focus:outline-none focus:border-cyan-500">
+                  </div>
+                  <div class="eu-inline">
+                    <button type="button" data-action="testCardForwardRoute" data-arg="webhook" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-[11px] transition">测试 Webhook</button>
+                    <button type="button" data-action="clearCardForwardChannel" data-arg="webhook" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-rose-950/60 text-slate-400 hover:text-rose-300 border border-slate-700 text-[11px] transition">清除 Webhook</button>
+                  </div>
+                </div>
+                <div class="rounded-xl bg-slate-900/70 border border-slate-800 p-3 space-y-2.5">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="font-semibold text-white">独立 Telegram</span>
+                    <span id="comm-card-tg-status" class="text-[11px] font-mono text-slate-500">未配置</span>
+                  </div>
+                  <div class="space-y-2">
+                    <input type="text" id="comm-card-tg-chat" aria-label="单卡 Telegram Chat ID" placeholder="Chat ID（如 123456789 或 -100...，多个逗号分隔）" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-white font-mono focus:outline-none focus:border-sky-500">
+                    <input type="password" id="comm-card-tg-token" aria-label="单卡 Telegram Bot Token" placeholder="独立 Bot Token（留空默认复用全局 Bot Token）" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-white font-mono focus:outline-none focus:border-sky-500">
+                    <input type="text" id="comm-card-tg-api-base" aria-label="单卡 Telegram API 地址" placeholder="自定义 API 反代地址（可选，留空继承全局/官方）" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-white font-mono focus:outline-none focus:border-sky-500">
+                  </div>
+                  <div class="eu-inline">
+                    <button type="button" data-action="testCardTelegramBot" id="btn-comm-card-tg-check" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 text-[11px] transition">检测 Bot</button>
+                    <button type="button" data-action="testCardForwardRoute" data-arg="telegram" class="px-2.5 py-1 rounded-lg bg-sky-600/20 hover:bg-sky-600/35 text-sky-200 border border-sky-500/35 text-[11px] transition">测试 TG</button>
+                    <button type="button" data-action="clearCardForwardChannel" data-arg="tg_token" id="btn-comm-card-tg-reset-tok" class="hidden px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-[11px] transition">改回复用全局 Token</button>
+                    <button type="button" data-action="clearCardForwardChannel" data-arg="tg" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-rose-950/60 text-slate-400 hover:text-rose-300 border border-slate-700 text-[11px] transition">清除 TG</button>
+                  </div>
+                </div>
+              </div>
+              <div class="flex flex-wrap items-center gap-2 pt-1">
+                <button type="button" id="btn-comm-card-route-save" data-action="saveCardForwardRoute" class="px-4 py-1.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-black font-bold transition">保存此卡独立转发</button>
+                <button type="button" data-action="testCardForwardRoute" class="px-3.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 font-medium transition">测试此卡通道</button>
+                <button type="button" id="btn-comm-card-route-delete" data-action="deleteCardForwardRoute" class="hidden px-3.5 py-1.5 rounded-xl bg-rose-600/20 hover:bg-rose-600/35 text-rose-200 border border-rose-500/35 font-medium transition">恢复跟随全局</button>
+              </div>
+              <div id="comm-card-route-test-result" class="hidden p-2.5 rounded-xl border text-[11px] font-mono"></div>
+            </div>
+          </div>
+        </details>
         <div class="eu-channel-list space-y-3">
           <details class="eu-fold">
             <summary><span>Telegram 账号与机器人</span><span id="comm-tg-status" class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-slate-800 text-slate-400 border border-slate-700">未配置</span></summary>

@@ -46,7 +46,14 @@ func commAPI(method string, q M) M {
 		return commView()
 	case "comm.push_set", "sms.push_set":
 		return commSave(q)
+	case "comm.card_route_set", "sms.card_route_set":
+		return commCardRouteSave(q)
+	case "comm.card_route_delete", "sms.card_route_delete":
+		return commCardRouteDelete(q)
 	case "comm.push_test", "sms.push_test":
+		if str(q["card_id"]) != "" || str(q["line_id"]) != "" || str(q["iccid"]) != "" || str(q["iccid_masked"]) != "" {
+			return commTestCardPush(q)
+		}
 		return pushDispatch(pushJob{Title: "U30 Air 通信中心推送测试", Body: fmt.Sprintf("测试时间: %s\n当前主用卡槽: SIM %d", commNow(), activeSlot()), Category: "test", OTP: "864209", Channel: str(q["channel"])}, false, false)
 	case "comm.tg_test", "sms.tg_test":
 		return tgTest(q)
@@ -112,6 +119,34 @@ func commStart(ctx context.Context) {
 	go commWatch(ctx)
 	go tgLoop(ctx)
 	go pushWorker(ctx)
+}
+
+func commTestCardPush(q M) M {
+	cfg := commConfig()
+	cid, label, err := commResolveCardKey(cfg, q)
+	if err != nil {
+		return failure(err.Error())
+	}
+	rid := commRouteID(cid)
+	mask := simMaskICCID(cid)
+	label = cmp.Or(label, mask)
+	_, phones := simContacts(voLive(), false)
+	meta := M{
+		"card_id":         rid,
+		"line_id":         voLineID(cid),
+		"iccid_masked":    mask,
+		"card_label":      label,
+		"card_phone":      voPhone(phones, cid),
+		"test_card_route": true,
+	}
+	return pushDispatch(pushJob{
+		Title:    fmt.Sprintf("U30 Air 独立转发测试 (%s)", label),
+		Body:     fmt.Sprintf("卡片: %s (%s)\n测试时间: %s", label, mask, commNow()),
+		Category: "test",
+		OTP:      "864209",
+		Channel:  str(q["channel"]),
+		Meta:     meta,
+	}, false, false)
 }
 
 func commNow() string { return time.Now().Format(time.DateTime) }

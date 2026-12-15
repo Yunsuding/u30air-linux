@@ -150,8 +150,15 @@ func voAlert(key string, rec M, now time.Time) M {
 	if left <= 0 {
 		title = "[保号已到期] " + label
 	}
-	return M{"alert_id": commDigest(key + ":" + due + ":" + tag)[:24], "threshold": tag, "label": label, "iccid_masked": row["iccid_masked"], "days_left": left, "due_date": due, "title": title,
+	alert := M{"alert_id": commDigest(key + ":" + due + ":" + tag)[:24], "threshold": tag, "label": label, "iccid_masked": row["iccid_masked"], "days_left": left, "due_date": due, "title": title,
 		"body": fmt.Sprintf("卡片 %s (%s) 保号到期日 %s，请及时完成短信、流量或拨号活跃。", label, row["iccid_masked"], due)}
+	if rid := commRouteID(key); rid != "" {
+		alert["card_id"] = rid
+	}
+	if lid := voLineID(key); lid != "" {
+		alert["line_id"] = lid
+	}
+	return alert
 }
 
 func voAck(alert M, save bool) bool {

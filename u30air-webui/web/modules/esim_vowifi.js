@@ -808,10 +808,21 @@ function renderEsimOverview(res, revision = sim2Standby.revision) {
         const maskPol = maskSafe ? vowifiPoliciesCache?.[p.iccid_masked] : null;
         const pol = (hasValidLid && Object.values(vowifiPoliciesCache || {}).find(v => v?.line_id === rawLid))
           || (maskPol && !String(maskPol.line_id || '').trim() ? maskPol : null);
+        const routesCache = (window.commCardRoutesCache && typeof window.commCardRoutesCache === 'object') ? window.commCardRoutesCache : {};
+        const maskRouteMatches = maskSafe ? Object.values(routesCache).filter(v => v?.iccid_masked === p.iccid_masked && !String(v?.line_id || '').trim()) : [];
+        const cardRoute = (hasValidLid && routesCache[rawLid])
+          || (hasValidLid && Object.values(routesCache).find(v => v?.line_id === rawLid || v?.card_id === rawLid))
+          || (maskRouteMatches.length === 1 ? maskRouteMatches[0] : null);
         const canOpenVo = hasValidLid || maskSafe;
         const wfcBadge = renderProfileVowifiBadge(p, profiles, slot);
         const polBadge = pol
           ? `<button type="button" data-action="openCardVowifiConfig" ${dataArgs(rawLid, p.iccid_masked || '', title)} ${canOpenVo ? '' : 'disabled'} class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-purple-500/15 hover:bg-purple-500/25 text-purple-300 border border-purple-500/30 transition" title="${escapeHtml(`查看或调整此卡 VoWiFi 配置（切卡自启：${pol.auto_start_on_switch ? '已开启' : '未开启'}）`)}">${escapeHtml((pol.preset || 'VoWiFi') + (pol.auto_start_on_switch ? ' · 自启' : ''))}</button>`
+          : '';
+        const fwdChannels = cardRoute && cardRoute.active
+          ? [cardRoute.tg_configured ? 'TG' : '', cardRoute.webhook_configured ? 'WH' : ''].filter(Boolean).join('+')
+          : '';
+        const fwdBadge = cardRoute && cardRoute.active
+          ? `<button type="button" data-action="openCardForwardConfig" ${dataArgs(rawLid, p.iccid_masked || '', title)} ${canOpenVo ? '' : 'disabled'} class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/30 transition" title="此卡已启用独立转发通道（点击配置）">${escapeHtml(`独立转发${fwdChannels ? ' · ' + fwdChannels : ''}`)}</button>`
           : '';
         const ka = unique && vowifiKeepaliveMap[p.iccid_masked];
         let kaBadge = '';
@@ -837,6 +848,7 @@ function renderEsimOverview(res, revision = sim2Standby.revision) {
                   ${wfcBadge}
                   ${kaBadge}
                   ${polBadge}
+                  ${fwdBadge}
                 </div>
                 <div class="eu-inline eu-note">
                   ${phoneBadge}
@@ -847,6 +859,7 @@ function renderEsimOverview(res, revision = sim2Standby.revision) {
               </div>
               <div class="eu-inline">
                 <button type="button" data-action="openCardVowifiConfig" ${dataArgs(rawLid, p.iccid_masked || '', title)} ${canOpenVo ? '' : 'disabled title="缺少唯一卡片标识或存在同掩码卡片，请刷新 SIM 2 号码"'} class="eu-action">VoWiFi 配置</button>
+                <button type="button" data-action="openCardForwardConfig" ${dataArgs(rawLid, p.iccid_masked || '', title)} ${canOpenVo ? '' : 'disabled title="缺少唯一卡片标识或存在同掩码卡片，请刷新 SIM 2 号码"'} class="eu-action">${cardRoute && cardRoute.active ? '独立转发' : '转发设置'}</button>
                 <button data-action="openCardInbox" ${dataArgs(p.iccid_masked || title, rawLid)} class="eu-action">查看短信</button>
                 ${isEn ? `${activeSlot && !dataSlot ? `
                   <button data-action="openFlashSwitchModal" ${dataArgs(slot)} class="eu-action">闪切收码</button>
@@ -1946,6 +1959,13 @@ function isEsimWorkspaceVisible() {
   const panel = document.getElementById('panel-esim');
   return Boolean(panel && !panel.classList.contains('hidden'));
 }
+
+window.isEsimWorkspaceVisible = isEsimWorkspaceVisible;
+window.refreshEsimCardRouteView = function () {
+  if (esimOverviewCache && isEsimCardSubtab()) {
+    renderEsimOverview(esimOverviewCache);
+  }
+};
 
 function gateEsimForwardConfig() {
   // 页面壳加载完两个模块后依次调用总览和转发配置。在 eSIM 入口限制后者的请求范围。

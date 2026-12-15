@@ -62,6 +62,24 @@ func tgRequest(ctx context.Context, cfg M, method string, payload M, seconds int
 }
 func tgTest(q M) M {
 	cfg := commConfig()
+	if str(q["card_id"]) != "" || str(q["line_id"]) != "" || str(q["iccid"]) != "" || str(q["iccid_masked"]) != "" {
+		cid, _, err := commResolveCardKey(cfg, q)
+		if err != nil {
+			return failure(err.Error())
+		}
+		for k, v := range obj(cfg["card_routes"]) {
+			if commRouteCID(k) == cid {
+				route := obj(v)
+				if tok := str(route["tg_bot_token"]); tok != "" {
+					cfg["tg_bot_token"] = tok
+				}
+				if base := str(route["tg_api_base"]); base != "" {
+					cfg["tg_api_base"] = base
+				}
+				break
+			}
+		}
+	}
 	if raw := strings.TrimSpace(str(q["tg_bot_token"])); commSecret(raw) {
 		cfg["tg_bot_token"] = raw
 	}
@@ -69,7 +87,9 @@ func tgTest(q M) M {
 		return failure("请先输入或保存 Telegram Bot Token")
 	}
 	if base, ok := q["tg_api_base"]; ok {
-		cfg["tg_api_base"] = strings.TrimSpace(str(base))
+		if b := strings.TrimSpace(str(base)); b != "" {
+			cfg["tg_api_base"] = b
+		}
 	}
 	if !commURL(tgBase(cfg)) || strings.Contains(tgBase(cfg), "?") {
 		return failure("Telegram API 地址无效")

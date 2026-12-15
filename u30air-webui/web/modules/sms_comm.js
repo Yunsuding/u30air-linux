@@ -131,6 +131,334 @@ async function deleteAllSms() {
 }
 
 let commPushConfigCache = {};
+let commCardCandidatesCache = [];
+let commCardRoutesCache = {};
+let commSelectedCardRouteId = '';
+let commOpenCardForwardSeq = 0;
+let commCardRouteEditGen = 0;
+let commPushLoadPromise = null;
+
+function isValidCommCardID(id) {
+  return typeof id === 'string' && /^[0-9a-f]{24}$/.test(id);
+}
+
+function findCardForwardCandidate(cardId) {
+  if (!cardId) return null;
+  return commCardCandidatesCache.find(c => c.card_id === cardId || c.line_id === cardId) || null;
+}
+
+function formatCardRouteChannels(route) {
+  if (!route) return '';
+  const ch = [];
+  if (route.tg_configured) ch.push('TG');
+  if (route.webhook_configured) ch.push('WH');
+  return ch.join('+');
+}
+
+function syncCardRouteEditor(cand, clearPendingSecrets = false) {
+  const editor = document.getElementById('comm-card-route-editor');
+  if (!editor) return;
+  if (!cand) {
+    editor.classList.add('hidden');
+    return;
+  }
+  editor.classList.remove('hidden');
+  const route = cand.route || commCardRoutesCache[cand.card_id] || null;
+  const banner = document.getElementById('comm-card-route-target-banner');
+  if (banner) {
+    const slotTag = cand.slot ? `SIM ${cand.slot}` : '离线卡记录';
+    const meta = [slotTag, cand.phone, cand.iccid_masked ? `ICCID …${cand.iccid_suffix || cand.iccid_masked.slice(-4)}` : ''].filter(Boolean).join(' · ');
+    banner.innerText = `${cand.label || cand.iccid_masked || '目标卡片'} (${meta})`;
+  }
+  const enEl = document.getElementById('comm-card-route-enabled');
+  if (enEl && (clearPendingSecrets || document.activeElement !== enEl)) {
+    enEl.checked = route ? route.enabled !== false : true;
+  }
+  if (clearPendingSecrets) {
+    ['comm-card-wh-url', 'comm-card-wh-secret', 'comm-card-tg-token'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.value = '';
+    });
+    const resBox = document.getElementById('comm-card-route-test-result');
+    if (resBox) resBox.classList.add('hidden');
+  }
+  const whSt = document.getElementById('comm-card-wh-status');
+  if (whSt) {
+    whSt.innerText = route?.webhook_configured ? `已配置 (${route.webhook_preview})` : '未配置';
+    whSt.className = route?.webhook_configured ? 'text-emerald-400 font-mono text-[11px]' : 'text-slate-500 font-mono text-[11px]';
+  }
+  const whIn = document.getElementById('comm-card-wh-url');
+  if (whIn) {
+    whIn.placeholder = route?.webhook_preview ? `已保存: ${route.webhook_preview} (留空保持不变)` : 'https://example.com/card-hook';
+  }
+  const whSec = document.getElementById('comm-card-wh-secret');
+  if (whSec) {
+    whSec.placeholder = route?.webhook_secret_set ? '已设置签名密钥 (留空保持不变)' : 'Secret (可选，留空保持不变)';
+  }
+  const tgSt = document.getElementById('comm-card-tg-status');
+  if (tgSt) {
+    if (route?.tg_configured) {
+      tgSt.innerText = route.tg_token_set
+        ? `已配置 (独立 Bot ${route.tg_token_preview})`
+        : '已配置 (复用全局 Bot Token)';
+      tgSt.className = 'text-emerald-400 font-mono text-[11px]';
+    } else if (route?.tg_missing_token) {
+      tgSt.innerText = '已填 Chat ID · 缺 Bot Token';
+      tgSt.className = 'text-amber-300 font-mono text-[11px]';
+    } else {
+      tgSt.innerText = '未配置';
+      tgSt.className = 'text-slate-500 font-mono text-[11px]';
+    }
+  }
+  const tgChat = document.getElementById('comm-card-tg-chat');
+  if (tgChat && (clearPendingSecrets || document.activeElement !== tgChat)) {
+    tgChat.value = route?.tg_chat_id || '';
+  }
+  const tgTok = document.getElementById('comm-card-tg-token');
+  if (tgTok) {
+    tgTok.placeholder = route?.tg_token_set
+      ? `已保存独立 Token (${route.tg_token_preview}) (留空保持不变)`
+      : (commPushConfigCache.tg_token_set ? '留空自动复用全局 TG Bot Token；填写则使用独立 Bot' : '填写独立 Bot Token（或先配全局 Bot Token）');
+  }
+  const tgBase = document.getElementById('comm-card-tg-api-base');
+  if (tgBase && (clearPendingSecrets || document.activeElement !== tgBase)) {
+    tgBase.value = route?.tg_api_base || '';
+  }
+  const resetTokBtn = document.getElementById('btn-comm-card-tg-reset-tok');
+  if (resetTokBtn) resetTokBtn.classList.toggle('hidden', !route?.tg_token_set);
+  const delBtn = document.getElementById('btn-comm-card-route-delete');
+  if (delBtn) delBtn.classList.toggle('hidden', !cand.route_configured);
+}
+
+function renderCardForwardRoutes() {
+  const listEl = document.getElementById('comm-card-routes-list');
+  const sumEl = document.getElementById('comm-card-routes-summary');
+  const activeCount = Number(commPushConfigCache.card_route_count || 0);
+  if (sumEl) {
+    if (activeCount > 0) {
+      sumEl.innerText = `已独立配置 ${activeCount} 张卡`;
+      sumEl.className = 'px-2 py-0.5 rounded-full text-[10px] font-mono bg-sky-500/20 text-sky-300 border border-sky-500/40 font-bold';
+    } else {
+      sumEl.innerText = '全部跟随全局';
+      sumEl.className = 'px-2 py-0.5 rounded-full text-[10px] font-mono bg-slate-800 text-slate-400 border border-slate-700';
+    }
+  }
+  const panel = document.getElementById('comm-card-routes-panel');
+  if (panel && (commSelectedCardRouteId || activeCount > 0)) {
+    panel.open = true;
+  }
+  const selected = findCardForwardCandidate(commSelectedCardRouteId);
+  if (commSelectedCardRouteId && !selected) {
+    commSelectedCardRouteId = '';
+  }
+  if (!listEl) return;
+  if (!commCardCandidatesCache.length) {
+    listEl.innerHTML = '<div class="text-[11px] text-slate-500">尚未检测到可用 SIM 卡，请先刷新 SIM 卡或 eSIM 列表。</div>';
+    syncCardRouteEditor(null, false);
+    return;
+  }
+  listEl.innerHTML = `
+    <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+      ${commCardCandidatesCache.map(c => {
+        const active = c.card_id === commSelectedCardRouteId;
+        const route = c.route || commCardRoutesCache[c.card_id] || null;
+        const wrapCls = active
+          ? 'border-cyan-400/70 bg-cyan-500/10'
+          : 'border-slate-700/80 bg-slate-900/90 hover:border-slate-500';
+        let badge = '<span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 text-[10px]">跟随全局</span>';
+        if (route?.active) {
+          const ch = formatCardRouteChannels(route);
+          badge = `<span class="px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-500/35 text-[10px]">独立转发${ch ? ' · ' + escapeHtml(ch) : ''}</span>`;
+        } else if (route?.enabled && route?.tg_missing_token) {
+          badge = '<span class="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/35 text-[10px]">缺 Bot Token</span>';
+        } else if (c.route_configured) {
+          badge = '<span class="px-1.5 py-0.5 rounded bg-slate-800 text-amber-300 text-[10px]">已暂停(跟随全局)</span>';
+        }
+        const slotTag = c.slot ? `SIM ${c.slot}` : '离线记录';
+        const sub = [slotTag, c.phone, c.iccid_masked ? `…${c.iccid_suffix || c.iccid_masked.slice(-4)}` : ''].filter(Boolean).join(' · ');
+        return `
+          <div class="flex items-stretch justify-between gap-1 rounded-xl border px-2.5 py-2 text-[11px] font-mono text-slate-200 transition ${wrapCls}">
+            <button type="button" data-action="selectCardForwardTarget" ${dataArgs(c.card_id)} class="flex-1 min-w-0 text-left space-y-0.5">
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <strong class="truncate">${escapeHtml(c.label || c.iccid_masked || 'SIM')}</strong>
+                ${badge}
+              </div>
+              <div class="text-[10px] text-slate-400 truncate">${escapeHtml(sub)}</div>
+            </button>
+            ${c.route_configured ? `<button type="button" data-action="deleteCardForwardRoute" ${dataArgs(c.card_id)} class="px-1.5 text-rose-400 hover:text-rose-300 self-start" title="恢复跟随全局">×</button>` : ''}
+          </div>
+        `;
+      }).join('')}
+    </div>
+  `;
+  syncCardRouteEditor(selected, false);
+}
+
+function selectCardForwardTarget(cardId) {
+  const cand = findCardForwardCandidate(cardId);
+  if (!cand) return;
+  commSelectedCardRouteId = cand.card_id;
+  commCardRouteEditGen++;
+  renderCardForwardRoutes();
+  syncCardRouteEditor(cand, true);
+}
+
+async function openCardForwardConfig(lineId, iccidMasked = '', _label = '') {
+  const openSeq = ++commOpenCardForwardSeq;
+  const startGen = commCardRouteEditGen;
+  const staleOpen = () => openSeq !== commOpenCardForwardSeq || commCardRouteEditGen !== startGen;
+  if (typeof window.isEsimWorkspaceVisible === 'function' && !window.isEsimWorkspaceVisible() && typeof switchTab === 'function') {
+    await switchTab('esim');
+    if (staleOpen()) return;
+  }
+  await invokeAction('switchEsimSubtab', 'forward');
+  if (staleOpen()) return;
+  if (commPushLoadPromise) {
+    try { await commPushLoadPromise; } catch (_) {}
+    if (staleOpen()) return;
+  }
+  if (!window.commPushLoaded || !commCardCandidatesCache.length) {
+    await loadCommPushConfig();
+    if (staleOpen()) return;
+  }
+  const rawLid = String(lineId || '').trim();
+  const mask = String(iccidMasked || '').trim();
+  let hit = null;
+  if (rawLid) {
+    hit = isValidCommCardID(rawLid) ? findCardForwardCandidate(rawLid) : null;
+  } else if (mask) {
+    const matched = commCardCandidatesCache.filter(c => c.iccid_masked === mask);
+    if (matched.length === 1) hit = matched[0];
+  }
+  const panel = document.getElementById('comm-card-routes-panel');
+  if (panel) panel.open = true;
+  if (hit) {
+    selectCardForwardTarget(hit.card_id);
+  } else {
+    commSelectedCardRouteId = '';
+    commCardRouteEditGen++;
+    renderCardForwardRoutes();
+    showToast('未能唯一识别目标卡片，请在下方列表中手动选择', false);
+  }
+  panel?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+}
+
+async function saveCardForwardRoute() {
+  if (!commSelectedCardRouteId) return showToast('请先选择要配置的卡片', false);
+  const getVal = id => ((document.getElementById(id)?.value) || '').trim();
+  const req = {
+    card_id: commSelectedCardRouteId,
+    enabled: !!document.getElementById('comm-card-route-enabled')?.checked,
+    tg_chat_id: getVal('comm-card-tg-chat'),
+    tg_api_base: getVal('comm-card-tg-api-base'),
+  };
+  const whUrl = getVal('comm-card-wh-url');
+  if (whUrl) req.webhook_url = whUrl;
+  const whSec = getVal('comm-card-wh-secret');
+  if (whSec) req.webhook_secret = whSec;
+  const tgTok = getVal('comm-card-tg-token');
+  if (tgTok) req.tg_bot_token = tgTok;
+
+  showToast('正在保存单卡独立转发配置...');
+  const res = await apiCall('comm.card_route_set', req);
+  if (res && res.ok) {
+    applyCommPushPayload(res);
+    syncCardRouteEditor(findCardForwardCandidate(commSelectedCardRouteId), true);
+    showToast(res.msg || '已保存单卡独立转发配置');
+  } else {
+    showToast('保存失败: ' + ((res && res.error) || ''), false);
+  }
+}
+
+async function clearCardForwardChannel(ch) {
+  if (!commSelectedCardRouteId) return showToast('请先选择要配置的卡片', false);
+  const names = { webhook: '此卡 Webhook', tg: '此卡 Telegram', tg_token: '此卡独立 Bot Token（改回复用全局）' };
+  if (!confirm(`确定清除「${names[ch] || ch}」配置吗？`)) return;
+  const req = { card_id: commSelectedCardRouteId };
+  req[`clear_${ch}`] = true;
+  const res = await apiCall('comm.card_route_set', req);
+  if (res && res.ok) {
+    applyCommPushPayload(res);
+    syncCardRouteEditor(findCardForwardCandidate(commSelectedCardRouteId), true);
+    showToast(res.msg || '已更新此卡转发配置');
+  } else {
+    showToast('操作失败: ' + ((res && res.error) || ''), false);
+  }
+}
+
+async function deleteCardForwardRoute(cardIdOverride = '') {
+  const targetId = String(cardIdOverride || commSelectedCardRouteId || '').trim();
+  if (!targetId) return showToast('请先选择卡片', false);
+  const cand = findCardForwardCandidate(targetId);
+  const label = cand?.label || cand?.iccid_masked || '该卡';
+  if (!confirm(`确定移除「${label}」的独立转发配置并恢复跟随全局通道吗？`)) return;
+  const res = await apiCall('comm.card_route_delete', { card_id: targetId });
+  if (res && res.ok) {
+    if (commSelectedCardRouteId === targetId) commSelectedCardRouteId = '';
+    applyCommPushPayload(res);
+    showToast(res.msg || '已恢复跟随全局通道');
+  } else {
+    showToast('移除失败: ' + ((res && res.error) || ''), false);
+  }
+}
+
+async function testCardForwardRoute(channel = '') {
+  if (!commSelectedCardRouteId) return showToast('请先选择卡片', false);
+  const ch = String(channel || '').trim().toLowerCase();
+  const payload = { card_id: commSelectedCardRouteId };
+  if (ch) payload.channel = ch;
+  showToast(`正在测试该卡独立${ch ? ' ' + ch + ' ' : ''}转发通道...`);
+  const res = await apiCall('comm.push_test', payload);
+  const box = document.getElementById('comm-card-route-test-result');
+  if (res && res.ok) {
+    const msg = '测试推送已送达: ' + (res.summary || '成功');
+    showToast(msg);
+    if (box) {
+      box.className = 'p-2.5 rounded-xl border border-emerald-500/40 bg-emerald-950/35 text-emerald-300 text-[11px] font-mono';
+      box.innerText = `✅ ${msg}`;
+      box.classList.remove('hidden');
+    }
+    loadCommPushConfig();
+  } else {
+    const errMsg = '测试失败: ' + ((res && (res.error || res.summary)) || '');
+    showToast(errMsg, false);
+    if (box) {
+      box.className = 'p-2.5 rounded-xl border border-rose-500/40 bg-rose-950/35 text-rose-300 text-[11px] font-mono';
+      box.innerText = `❌ ${errMsg}`;
+      box.classList.remove('hidden');
+    }
+  }
+}
+
+async function testCardTelegramBot() {
+  if (!commSelectedCardRouteId) return showToast('请先选择卡片', false);
+  const tok = (document.getElementById('comm-card-tg-token')?.value || '').trim();
+  const apiBase = (document.getElementById('comm-card-tg-api-base')?.value || '').trim();
+  const btn = document.getElementById('btn-comm-card-tg-check');
+  const box = document.getElementById('comm-card-route-test-result');
+  if (btn) { btn.disabled = true; btn.innerText = '⏳ 检测中...'; }
+  try {
+    const res = await apiCall('comm.tg_test', { card_id: commSelectedCardRouteId, tg_bot_token: tok, tg_api_base: apiBase });
+    if (res && res.ok) {
+      showToast(res.msg || 'Telegram Bot 连通正常');
+      if (box) {
+        box.className = 'p-2.5 rounded-xl border border-emerald-500/40 bg-emerald-950/35 text-emerald-300 text-[11px] font-mono';
+        box.innerText = `✅ ${res.msg}${res.bot_username ? ` (@${res.bot_username})` : ''}`;
+        box.classList.remove('hidden');
+      }
+    } else {
+      const err = (res && res.error) || 'Bot 检测失败';
+      showToast(err, false);
+      if (box) {
+        box.className = 'p-2.5 rounded-xl border border-rose-500/40 bg-rose-950/35 text-rose-300 text-[11px] font-mono';
+        box.innerText = `❌ ${err}`;
+        box.classList.remove('hidden');
+      }
+    }
+  } finally {
+    if (btn) { btn.disabled = false; btn.innerText = '检测 Bot'; }
+  }
+}
 
 async function openEsimForwarding() {
   await switchTab('esim');
@@ -164,8 +492,12 @@ function syncSmsPushSummary(res) {
 
   const chSum = document.getElementById('sms-push-channels-summary');
   if (chSum) {
-    chSum.innerText = activeNames.length ? activeNames.join(' · ') : '尚未配置推送通道';
-    chSum.className = activeNames.length ? 'font-mono text-emerald-300' : 'font-mono text-slate-500';
+    const cardRouteCount = Number(cfg.card_route_count || 0);
+    const suffix = cardRouteCount > 0 ? `（含 ${cardRouteCount} 张卡独立通道）` : '';
+    chSum.innerText = activeNames.length
+      ? activeNames.join(' · ') + suffix
+      : (cardRouteCount > 0 ? `仅 ${cardRouteCount} 张卡独立转发` : '尚未配置推送通道');
+    chSum.className = (activeNames.length || cardRouteCount > 0) ? 'font-mono text-emerald-300' : 'font-mono text-slate-500';
   }
 
   const botSum = document.getElementById('sms-push-bot-summary');
@@ -201,10 +533,24 @@ function syncSmsPushSummary(res) {
 }
 
 async function loadCommPushConfig() {
-  const res = await apiCall('comm.push_get');
-  if (!res || !res.ok) return;
+  const req = apiCall('comm.push_get');
+  commPushLoadPromise = req;
+  try {
+    const res = await req;
+    if (!res || !res.ok) return;
+    applyCommPushPayload(res);
+  } finally {
+    if (commPushLoadPromise === req) commPushLoadPromise = null;
+  }
+}
+
+function applyCommPushPayload(res) {
   const cfg = res.config || {};
   commPushConfigCache = cfg;
+  commCardCandidatesCache = Array.isArray(res.card_candidates) ? res.card_candidates : [];
+  commCardRoutesCache = (cfg.card_routes && typeof cfg.card_routes === 'object') ? cfg.card_routes : {};
+  window.commCardRoutesCache = commCardRoutesCache;
+  window.commPushLoaded = true;
   if (document.getElementById('comm-push-enabled')) document.getElementById('comm-push-enabled').checked = !!cfg.enabled;
   if (document.getElementById('comm-push-sms')) document.getElementById('comm-push-sms').checked = cfg.push_sms !== false;
   if (document.getElementById('comm-push-calls')) document.getElementById('comm-push-calls').checked = cfg.push_calls !== false;
@@ -333,7 +679,9 @@ async function loadCommPushConfig() {
     }
   }
 
+  renderCardForwardRoutes();
   syncSmsPushSummary(res);
+  window.refreshEsimCardRouteView?.();
 }
 
 async function saveCommPushConfig() {
@@ -660,6 +1008,13 @@ window.registerActions({
   deleteSms,
   deleteAllSms,
   openEsimForwarding,
+  openCardForwardConfig,
+  selectCardForwardTarget,
+  saveCardForwardRoute,
+  deleteCardForwardRoute,
+  clearCardForwardChannel,
+  testCardForwardRoute,
+  testCardTelegramBot,
   syncSmsPushSummary,
   loadCommPushConfig,
   saveCommPushConfig,
