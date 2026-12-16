@@ -1,8 +1,8 @@
 // U30 Air WebUI — Core Shell, Global Event Delegation & Lazy ES Module Loader
 // Strict CSP compatible (script-src 'self', zero inline event attributes, zero personal strings)
 
-const MODULE_VERSIONS = {"cellular_sim.js": "439035a2", "esim_vowifi.js": "5e227bc4", "lan_wifi.js": "5770e949", "power_system.js": "6f0257c9", "sms_comm.js": "d2fa7d74", "voice_pcm.js": "340a7634", "vpn.js": "8013880c"};
-const PANEL_VERSIONS = {"at.html": "d3d34509", "backup.html": "04963466", "esim.html": "06c073e8", "network.html": "ac371221", "power.html": "73e4662a", "sms.html": "aa48cf3d", "system.html": "e71aeacd", "traffic.html": "649b7532", "update.html": "fd3184a3", "vpn.html": "222f16e7", "wifi.html": "88000484"};
+const MODULE_VERSIONS = {"cellular_sim.js": "439035a2", "esim_vowifi.js": "29371a63", "lan_wifi.js": "5770e949", "power_system.js": "6f0257c9", "sms_comm.js": "d2fa7d74", "voice_pcm.js": "340a7634", "vpn.js": "8013880c"};
+const PANEL_VERSIONS = {"at.html": "d3d34509", "backup.html": "04963466", "esim.html": "5ccc2777", "network.html": "ac371221", "power.html": "73e4662a", "sms.html": "aa48cf3d", "system.html": "26d347b4", "traffic.html": "649b7532", "vpn.html": "222f16e7", "wifi.html": "88000484"};
 
 // Network, eSIM and IMS are loaded independently. A save invalidates reads
 // that started before it, so changing tabs cannot undo the standby lock.
@@ -29,7 +29,6 @@ const TAB_MODULES = {
   esim: ['esim_vowifi.js', 'sms_comm.js'],
   power: ['power_system.js'],
   system: ['power_system.js'],
-  update: ['power_system.js'],
   backup: ['power_system.js']
 };
 
@@ -342,7 +341,7 @@ async function ensureTabModule(tabId) {
   await Promise.all(mods.map(m => ensureModule(m)));
 }
 
-const VALID_TABS = ['overview', 'network', 'esim', 'sms', 'at', 'traffic', 'wifi', 'vpn', 'power', 'system', 'update', 'backup'];
+const VALID_TABS = ['overview', 'network', 'esim', 'sms', 'at', 'traffic', 'wifi', 'vpn', 'power', 'system', 'backup'];
 const _panelLoadPromises = new Map();
 const _loadedPanels = new Set(['overview']);
 
@@ -1427,12 +1426,21 @@ async function fetchOverview(manual = false) {
       elTopIp.innerText = data.tailscale_ip || data.mgmt_ip || data.lan_ip || window.location.hostname || '--';
     }
 
+    const rawPanelVer = String(data.panel_version || '').trim();
+    if (rawPanelVer) {
+      const panelVerText = rawPanelVer.startsWith('v') ? rawPanelVer : `v${rawPanelVer}`;
+      for (const vid of ['top-panel-ver', 'upd-panel-ver', 'sys-panel-ver-badge']) {
+        const elPv = document.getElementById(vid);
+        if (elPv) elPv.innerText = panelVerText;
+      }
+    }
+
     const curVer = data.system_version || data.release || '--';
     const elCurVer = document.getElementById('upd-cur-ver');
     if (elCurVer) elCurVer.innerText = curVer;
     if (data.kernel) {
       const elCurKernel = document.getElementById('upd-cur-kernel');
-      if (elCurKernel) elCurKernel.innerText = data.kernel.split('-')[0] + ' (Stable 稳定版)';
+      if (elCurKernel) elCurKernel.innerText = data.kernel.split('-')[0];
     }
 
     const qos = data.cellular_qos || {};

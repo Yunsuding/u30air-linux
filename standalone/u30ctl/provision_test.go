@@ -25,7 +25,10 @@ func provisionFixtureFile(t *testing.T, path string, data []byte) {
 func provisionTar(t *testing.T, entries ...[2]string) []byte {
 	t.Helper()
 	var b bytes.Buffer
-	gz := gzip.NewWriter(&b)
+	gz, e := gzip.NewWriterLevel(&b, gzip.BestSpeed)
+	if e != nil {
+		t.Fatal(e)
+	}
 	w := tar.NewWriter(gz)
 	for _, item := range entries {
 		if e := w.WriteHeader(&tar.Header{Name: item[0], Mode: 0600, Size: int64(len(item[1]))}); e != nil {

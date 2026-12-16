@@ -665,6 +665,52 @@ function renderProfileVowifiBadge(p, profiles, slot) {
   return `<button type="button" data-action="switchEsimSubtab" ${dataArgs('vowifi')} class="px-1.5 py-0.5 rounded text-[10px] font-mono border transition ${cls}" title="${escapeHtml(`Wi-Fi Calling ${detail}（点击查看通话状态）`)}">${escapeHtml(text)}</button>`;
 }
 
+function isMultiLineVowifiActive(slot) {
+  if (vowifiStopped || slot !== 2) return false;
+  const st = vowifiLastStatusObj || {};
+  const rawLines = Array.isArray(st.lines) ? st.lines : [];
+  if (rawLines.length === 0) return false;
+  const multiSlot = normalizeEsimSlot(st.slot) || normalizeEsimSlot(vowifiLastConfigObj.slot);
+  return multiSlot === 2;
+}
+
+function findMultiLineEntry(p, profiles, slot) {
+  if (!isMultiLineVowifiActive(slot)) return null;
+  const rawLid = p?.line_id;
+  if (!isVowifiLineID(rawLid)) return null;
+  if (!Array.isArray(profiles) || profiles.filter(x => x?.line_id === rawLid).length !== 1) return null;
+  const pMask = parseOptionalVowifiMask(p?.iccid_masked);
+  if (!pMask.ok) return null;
+  const matchingLines = vowifiLines().filter(l => l.line_id === rawLid);
+  if (matchingLines.length !== 1) return null;
+  const line = matchingLines[0];
+  const lMask = parseOptionalVowifiMask(line.iccid_masked);
+  if (!lMask.ok || (lMask.mask && pMask.mask !== lMask.mask)) return null;
+  return line;
+}
+
+function renderProfileChipStateBadge(p, profiles, slot, wfcHit, dataSlot) {
+  const isEn = !!p.enabled;
+  const multiLine = findMultiLineEntry(p, profiles, slot);
+  if (multiLine) {
+    if (wfcHit && isImsRegistered(wfcHit)) {
+      return isEn
+        ? '<span class="eu-active" title="多号码待机已注册在线；单张实体 eUICC 芯片同一时刻只能选中 1 个配置，当前芯片停留在此卡，各路通过独立隧道同时在线">在线 · 芯片当前</span>'
+        : '<span class="eu-active" title="多号码待机已注册在线；芯片当前停留在其他号码，此卡通过独立 VoWiFi 隧道保持同时在线，仅鉴权时静默借卡">多号在线</span>';
+    }
+    return isEn
+      ? '<span class="eu-active" title="已加入多号码待机；eUICC 芯片当前停留在此卡">芯片当前</span>'
+      : '<span class="eu-note" title="已加入多号码待机，当前未占用芯片槽位，正等待或连接独立 VoWiFi 隧道">多号待机</span>';
+  }
+  if (isEn) {
+    const tip = (!dataSlot && !sim2Standby.protected && !wfcHit)
+      ? 'eUICC 芯片当前已选中此号（未开启蜂窝待机与 Wi-Fi 通话，处于离线待命）'
+      : 'eUICC 芯片当前已启用此号';
+    return `<span class="eu-active" title="${escapeHtml(tip)}">已启用</span>`;
+  }
+  return '<span class="eu-note">已停用</span>';
+}
+
 function renderEsimOverview(res, revision = sim2Standby.revision) {
   const slot = normalizeEsimSlot(res?.slot);
   if (!res?.ok || slot !== getSelectedEsimSlot()) return;
@@ -814,7 +860,9 @@ function renderEsimOverview(res, revision = sim2Standby.revision) {
           || (hasValidLid && Object.values(routesCache).find(v => v?.line_id === rawLid || v?.card_id === rawLid))
           || (maskRouteMatches.length === 1 ? maskRouteMatches[0] : null);
         const canOpenVo = hasValidLid || maskSafe;
+        const wfcHit = matchProfileVowifiState(p, profiles, slot);
         const wfcBadge = renderProfileVowifiBadge(p, profiles, slot);
+        const chipStateBadge = renderProfileChipStateBadge(p, profiles, slot, wfcHit, dataSlot);
         const polBadge = pol
           ? `<button type="button" data-action="openCardVowifiConfig" ${dataArgs(rawLid, p.iccid_masked || '', title)} ${canOpenVo ? '' : 'disabled'} class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-purple-500/15 hover:bg-purple-500/25 text-purple-300 border border-purple-500/30 transition" title="${escapeHtml(`查看或调整此卡 VoWiFi 配置（切卡自启：${pol.auto_start_on_switch ? '已开启' : '未开启'}）`)}">${escapeHtml((pol.preset || 'VoWiFi') + (pol.auto_start_on_switch ? ' · 自启' : ''))}</button>`
           : '';
@@ -844,7 +892,7 @@ function renderEsimOverview(res, revision = sim2Standby.revision) {
               <div>
                 <div class="eu-inline">
                   <strong>${escapeHtml(title)}</strong>
-                  ${isEn ? '<span class="eu-active">已启用</span>' : '<span class="eu-note">已停用</span>'}
+                  ${chipStateBadge}
                   ${wfcBadge}
                   ${kaBadge}
                   ${polBadge}
@@ -2120,7 +2168,7 @@ function renderVowifiProfiles(res, fill) {
   const profileList = [...profiles.values()];
   const html = profileList.map(c => {
     const selected = vowifiChosen.has(c.line_id);
-    const hint = !c.available ? '待核对' : c.enabled ? '上次读取已启用' : '';
+    const hint = !c.available ? '待核对' : c.enabled ? '芯片当前' : '';
     const pol = Object.values(vowifiPoliciesCache || {}).find(v => v?.line_id === c.line_id) || null;
     const polHint = pol ? `<span class="text-[10px] font-mono text-purple-300">${escapeHtml(pol.preset || '')}/${escapeHtml(pol.route_mode || '')}</span>` : '';
     return `<div class="flex items-center justify-between gap-2 rounded-lg bg-slate-950 p-3">

@@ -335,6 +335,7 @@ func overview(q M) M {
 	if !truth(v["ok"]) {
 		return v
 	}
+	v["panel_version"] = panelVersion
 	v["system_version"] = firstNonempty(readText("/etc/mu300/image-version"), readText("/etc/mu300/release"), "unknown")
 	v["realtime"] = overviewRate.sample()
 	v["active_sim_slot"] = activeSlot()

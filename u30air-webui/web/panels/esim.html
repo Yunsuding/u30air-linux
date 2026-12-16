@@ -235,13 +235,13 @@
           </div>
         </div>
         <details class="eu-fold">
-          <summary><span>多号码待机 · 实验功能</span><span id="vowifi-multi-summary" class="text-xs text-slate-400">默认关闭</span></summary>
+          <summary><span>多号码待机</span><span id="vowifi-multi-summary" class="text-xs text-slate-400">默认关闭</span></summary>
           <div class="eu-body space-y-3">
             <label class="flex items-center gap-2 text-sm">
               <input type="checkbox" id="vowifi-multi-enabled" disabled data-change="onVowifiMultiChange">
-              在 SIM 2 上同时接收多个号码的短信
+              在 SIM 2 上开启多号码 Wi-Fi 通话同时待机
             </label>
-            <p class="eu-note">选择 2 至 8 个已开通 Wi-Fi 通话的号码，包含卡上当前启用的号码。各号码独立注册，鉴权时会切换 eSIM 配置，可能短暂影响副卡。能否持续同时在线取决于运营商。不会自动发送 eSIM 通知。</p>
+            <p class="eu-note">选择 2 至 8 个已开通 Wi-Fi 通话的号码（须包含芯片当前选中的号码）。各号码通过独立隧道并行注册在线，仅在鉴权时静默切换 eSIM 配置，不会自动发送 eSIM 通知。</p>
             <div id="vowifi-multi-options" class="hidden space-y-3">
               <div class="eu-row">
                 <strong id="vowifi-multi-count" aria-live="polite">待机号码</strong>

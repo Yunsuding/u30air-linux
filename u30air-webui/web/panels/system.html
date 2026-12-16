@@ -20,21 +20,31 @@
           </div>
         </div>
 
-        <!-- 独立维护固件底座状态卡片 -->
+        <!-- U30Air Linux 版本与独立维护底座卡片 -->
         <div class="glass-card rounded-2xl p-5 space-y-4">
           <div class="flex items-center justify-between gap-3 pb-3 border-b border-slate-800">
             <div>
               <h3 class="font-semibold text-white flex items-center gap-2">
                 <svg class="w-4 h-4 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"></path></svg>
-                独立维护固件底座 (Standalone Baseline)
+                U30Air Linux 版本与独立维护底座
               </h3>
-              <p class="text-xs text-slate-400 mt-0.5">已彻底移除旧版重型面板，由自研轻量控制台 (:8080, ~15MB) 独占托管</p>
+              <p class="text-xs text-slate-400 mt-0.5">纯 Go 三件套自主维护（u30air-panel + mu300-ims-go + u30ctl），已锁定上游 OTA 升级</p>
             </div>
-            <span class="px-2.5 py-1 rounded text-xs font-semibold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 shrink-0">自主维护 · 更新已锁</span>
+            <span id="sys-panel-ver-badge" class="px-2.5 py-1 rounded text-xs font-mono font-semibold bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 shrink-0">v1.0.0</span>
           </div>
-          <div class="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
-            <div class="text-slate-400">黄金基线: <span class="text-slate-200 font-mono">Ubuntu 24.04 LTS · Linux 5.4.254 (v2026.10.27.2)</span></div>
-            <span class="text-slate-500 font-mono">SQC 0mA 旁路 + 改版 Mihomo</span>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1 text-xs">
+            <div class="bg-slate-900/60 px-3 py-2 rounded-xl border border-slate-800/80">
+              <div class="text-[11px] text-slate-400">U30Air Linux 版本</div>
+              <div class="text-sm font-bold text-cyan-300 font-mono mt-0.5" id="upd-panel-ver">v1.0.0</div>
+            </div>
+            <div class="bg-slate-900/60 px-3 py-2 rounded-xl border border-slate-800/80">
+              <div class="text-[11px] text-slate-400">Ubuntu 底包基线</div>
+              <div class="text-sm font-bold text-slate-200 font-mono mt-0.5" id="upd-cur-ver">v2026.10.27.2</div>
+            </div>
+            <div class="bg-slate-900/60 px-3 py-2 rounded-xl border border-slate-800/80">
+              <div class="text-[11px] text-slate-400">Linux 内核版本</div>
+              <div class="text-sm font-bold text-slate-200 font-mono mt-0.5" id="upd-cur-kernel">5.4.254</div>
+            </div>
           </div>
         </div>
       </div>

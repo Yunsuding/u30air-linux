@@ -286,180 +286,182 @@ func TestSIMFlashRejectsCorruptRecovery(t *testing.T) {
 	}
 }
 func TestSIMFlashPoweredDownBackupCard(t *testing.T) {
-	simSandbox(t)
-	simTestWrite(t, cellBrokerDir(1)+"/cmd", "")
-	simTestWrite(t, cellBrokerDir(2)+"/cmd", "")
-	store := simTrafficStore()
-	simTestWrite(t, filepath.Join(store, "active-iccid"), euTestA)
-	simTestWrite(t, filepath.Join(store, "conf"), "DEVICE=sipa_eth0\n")
-	commFixture(t, simSlotFile, M{"0": M{"iccid": euTestA}, "1": M{"iccid": euTestB}})
-	active := 1
-	listCalls := 0
-	var switched []string
-	commandEnvMock = func(_ time.Duration, env []string, _ []byte, bin string, args ...string) (string, error) {
-		if bin == simATBin {
-			switch args[len(args)-1] {
-			case "AT+CLCC":
-				return "OK", nil
-			case "AT+CFUN?":
-				return "+CFUN: 1", nil
-			case "AT+CPIN?":
-				return "+CPIN: READY", nil
-			case "AT+CIMI":
-				return "460001234567890", nil
-			case "AT+CCID":
-				if slices.Contains(env, "MU300_SIM_SLOT=1") {
-					return "+CCID: " + euTestB, nil
+	synctest.Test(t, func(t *testing.T) {
+		simSandbox(t)
+		simTestWrite(t, cellBrokerDir(1)+"/cmd", "")
+		simTestWrite(t, cellBrokerDir(2)+"/cmd", "")
+		store := simTrafficStore()
+		simTestWrite(t, filepath.Join(store, "active-iccid"), euTestA)
+		simTestWrite(t, filepath.Join(store, "conf"), "DEVICE=sipa_eth0\n")
+		commFixture(t, simSlotFile, M{"0": M{"iccid": euTestA}, "1": M{"iccid": euTestB}})
+		active := 1
+		listCalls := 0
+		var switched []string
+		commandEnvMock = func(_ time.Duration, env []string, _ []byte, bin string, args ...string) (string, error) {
+			if bin == simATBin {
+				switch args[len(args)-1] {
+				case "AT+CLCC":
+					return "OK", nil
+				case "AT+CFUN?":
+					return "+CFUN: 1", nil
+				case "AT+CPIN?":
+					return "+CPIN: READY", nil
+				case "AT+CIMI":
+					return "460001234567890", nil
+				case "AT+CCID":
+					if slices.Contains(env, "MU300_SIM_SLOT=1") {
+						return "+CCID: " + euTestB, nil
+					}
+					return "+CCID: " + euTestA, nil
+				default:
+					return "OK", nil
+				}
+			}
+			if commandMock != nil {
+				return commandMock(0, nil, bin, args...)
+			}
+			return "", nil
+		}
+		commandMock = func(_ time.Duration, _ []byte, bin string, args ...string) (string, error) {
+			switch bin {
+			case simTool:
+				switch args[0] {
+				case "active":
+					return fmt.Sprintf("%d", active-1), nil
+				case "status":
+					return fmt.Sprintf(`{"ok":1,"active":%d,"wan_up":true,"capabilities":{"temporary_switch":true}}`, active), nil
+				case "switch":
+					switched = append(switched, args[1])
+					active = num(args[1], 0)
+					simTestWrite(t, "/run/mu300/sim-slot", fmt.Sprintf("%d\n", active-1))
+					return "", nil
+				}
+			case simATBin:
+				if args[len(args)-1] == "AT+CLCC" {
+					return "OK", nil
 				}
 				return "+CCID: " + euTestA, nil
-			default:
-				return "OK", nil
-			}
-		}
-		if commandMock != nil {
-			return commandMock(0, nil, bin, args...)
-		}
-		return "", nil
-	}
-	commandMock = func(_ time.Duration, _ []byte, bin string, args ...string) (string, error) {
-		switch bin {
-		case simTool:
-			switch args[0] {
-			case "active":
-				return fmt.Sprintf("%d", active-1), nil
-			case "status":
-				return fmt.Sprintf(`{"ok":1,"active":%d,"wan_up":true,"capabilities":{"temporary_switch":true}}`, active), nil
-			case "switch":
-				switched = append(switched, args[1])
-				active = num(args[1], 0)
-				simTestWrite(t, "/run/mu300/sim-slot", fmt.Sprintf("%d\n", active-1))
+			case "/usr/local/bin/mu300-api":
+				switch args[0] {
+				case "sms.list":
+					listCalls++
+					if active == 1 {
+						// Backup slot is SFUN=3 powered down prior to switch.
+						return `{"ok":0,"error":"sim powered down"}`, nil
+					}
+					if listCalls == 2 {
+						return `{"ok":1,"messages":[{"id":"1","time":"100","sender":"Bank","text":"Old msg"}]}`, nil
+					}
+					return `{"ok":1,"messages":[{"id":"1","time":"100","sender":"Bank","text":"Old msg"},{"id":"2","time":"200","sender":"Auth","text":"Code 987654"}]}`, nil
+				case "call.status":
+					return `{"ok":1,"calls":[]}`, nil
+				}
+			case "/opt/mu300/bin/mu300-sim-boot-prep":
 				return "", nil
 			}
-		case simATBin:
-			if args[len(args)-1] == "AT+CLCC" {
-				return "OK", nil
+			t.Fatalf("unexpected call %s %v", bin, args)
+			return "", nil
+		}
+		r := simFlashWorker(context.Background(), 1, 2, 15, true, true)
+		if !truth(r["ok"]) || !slices.Equal(switched, []string{"2", "1"}) || active != 1 {
+			t.Fatal(switched, r)
+		}
+		msgs, _ := r["captured_sms"].([]M)
+		if len(msgs) != 1 || msgs[0]["id"] != "2" {
+			t.Fatalf("expected only post-switch new message captured, got %v", r["captured_sms"])
+		}
+
+		// If reading still fails after powering up the target slot, flash switch must fail and roll back.
+		switched = nil
+		commandMock = func(_ time.Duration, _ []byte, bin string, args ...string) (string, error) {
+			switch bin {
+			case simTool:
+				switch args[0] {
+				case "active":
+					return fmt.Sprintf("%d", active-1), nil
+				case "status":
+					return fmt.Sprintf(`{"ok":1,"active":%d,"wan_up":true,"capabilities":{"temporary_switch":true}}`, active), nil
+				case "switch":
+					switched = append(switched, args[1])
+					active = num(args[1], 0)
+					simTestWrite(t, "/run/mu300/sim-slot", fmt.Sprintf("%d\n", active-1))
+					return "", nil
+				}
+			case simATBin:
+				if args[len(args)-1] == "AT+CLCC" {
+					return "OK", nil
+				}
+				return "+CCID: " + euTestA, nil
+			case "/usr/local/bin/mu300-api":
+				if args[0] == "call.status" {
+					return `{"ok":1,"calls":[]}`, nil
+				}
+				return `{"ok":0,"error":"channel dead"}`, nil
+			case "/opt/mu300/bin/mu300-sim-boot-prep":
+				return "", nil
 			}
-			return "+CCID: " + euTestA, nil
-		case "/usr/local/bin/mu300-api":
-			switch args[0] {
-			case "sms.list":
-				listCalls++
+			t.Fatalf("unexpected call %s %v", bin, args)
+			return "", nil
+		}
+		r = simFlashWorker(context.Background(), 1, 2, 15, true, true)
+		if truth(r["ok"]) || !slices.Equal(switched, []string{"2", "1"}) || active != 1 {
+			t.Fatal(switched, r)
+		}
+
+		// Conservative !baseline timestamp filtering: old rows stay in baseline,
+		// ambiguous [switchStart-15s, switchStart) rows are kept in captured WITHOUT
+		// triggering early return until a real post-switch SMS arrives (id=3).
+		switched = nil
+		oldTS := time.Now().Add(-2 * time.Minute).Format(time.DateTime)
+		ambiguousTS := time.Now().Add(-2 * time.Second).Format(time.DateTime)
+		smsPolls := 0
+		commandMock = func(_ time.Duration, _ []byte, bin string, args ...string) (string, error) {
+			switch bin {
+			case simTool:
+				switch args[0] {
+				case "active":
+					return fmt.Sprintf("%d", active-1), nil
+				case "status":
+					return fmt.Sprintf(`{"ok":1,"active":%d,"wan_up":true,"capabilities":{"temporary_switch":true}}`, active), nil
+				case "switch":
+					switched = append(switched, args[1])
+					active = num(args[1], 0)
+					simTestWrite(t, "/run/mu300/sim-slot", fmt.Sprintf("%d\n", active-1))
+					return "", nil
+				}
+			case simATBin:
+				if args[len(args)-1] == "AT+CLCC" {
+					return "OK", nil
+				}
+				return "+CCID: " + euTestA, nil
+			case "/usr/local/bin/mu300-api":
+				if args[0] == "call.status" {
+					return `{"ok":1,"calls":[]}`, nil
+				}
 				if active == 1 {
-					// Backup slot is SFUN=3 powered down prior to switch.
 					return `{"ok":0,"error":"sim powered down"}`, nil
 				}
-				if listCalls == 2 {
-					return `{"ok":1,"messages":[{"id":"1","time":"100","sender":"Bank","text":"Old msg"}]}`, nil
+				smsPolls++
+				if smsPolls == 1 {
+					return fmt.Sprintf(`{"ok":1,"messages":[{"id":"1","time":%q,"sender":"Bank","text":"Old"},{"id":"2","time":%q,"sender":"Auth","text":"MaybeOld"}]}`, oldTS, ambiguousTS), nil
 				}
-				return `{"ok":1,"messages":[{"id":"1","time":"100","sender":"Bank","text":"Old msg"},{"id":"2","time":"200","sender":"Auth","text":"Code 987654"}]}`, nil
-			case "call.status":
-				return `{"ok":1,"calls":[]}`, nil
-			}
-		case "/opt/mu300/bin/mu300-sim-boot-prep":
-			return "", nil
-		}
-		t.Fatalf("unexpected call %s %v", bin, args)
-		return "", nil
-	}
-	r := simFlashWorker(context.Background(), 1, 2, 15, true, true)
-	if !truth(r["ok"]) || !slices.Equal(switched, []string{"2", "1"}) || active != 1 {
-		t.Fatal(switched, r)
-	}
-	msgs, _ := r["captured_sms"].([]M)
-	if len(msgs) != 1 || msgs[0]["id"] != "2" {
-		t.Fatalf("expected only post-switch new message captured, got %v", r["captured_sms"])
-	}
-
-	// If reading still fails after powering up the target slot, flash switch must fail and roll back.
-	switched = nil
-	commandMock = func(_ time.Duration, _ []byte, bin string, args ...string) (string, error) {
-		switch bin {
-		case simTool:
-			switch args[0] {
-			case "active":
-				return fmt.Sprintf("%d", active-1), nil
-			case "status":
-				return fmt.Sprintf(`{"ok":1,"active":%d,"wan_up":true,"capabilities":{"temporary_switch":true}}`, active), nil
-			case "switch":
-				switched = append(switched, args[1])
-				active = num(args[1], 0)
-				simTestWrite(t, "/run/mu300/sim-slot", fmt.Sprintf("%d\n", active-1))
+				freshTS := time.Now().Add(time.Second).Format(time.DateTime)
+				return fmt.Sprintf(`{"ok":1,"messages":[{"id":"1","time":%q,"sender":"Bank","text":"Old"},{"id":"2","time":%q,"sender":"Auth","text":"MaybeOld"},{"id":"3","time":%q,"sender":"OTP","text":"Code 998877"}]}`, oldTS, ambiguousTS, freshTS), nil
+			case "/opt/mu300/bin/mu300-sim-boot-prep":
 				return "", nil
 			}
-		case simATBin:
-			if args[len(args)-1] == "AT+CLCC" {
-				return "OK", nil
-			}
-			return "+CCID: " + euTestA, nil
-		case "/usr/local/bin/mu300-api":
-			if args[0] == "call.status" {
-				return `{"ok":1,"calls":[]}`, nil
-			}
-			return `{"ok":0,"error":"channel dead"}`, nil
-		case "/opt/mu300/bin/mu300-sim-boot-prep":
+			t.Fatalf("unexpected call %s %v", bin, args)
 			return "", nil
 		}
-		t.Fatalf("unexpected call %s %v", bin, args)
-		return "", nil
-	}
-	r = simFlashWorker(context.Background(), 1, 2, 15, true, true)
-	if truth(r["ok"]) || !slices.Equal(switched, []string{"2", "1"}) || active != 1 {
-		t.Fatal(switched, r)
-	}
-
-	// Conservative !baseline timestamp filtering: old rows stay in baseline,
-	// ambiguous [switchStart-15s, switchStart) rows are kept in captured WITHOUT
-	// triggering early return until a real post-switch SMS arrives (id=3).
-	switched = nil
-	oldTS := time.Now().Add(-2 * time.Minute).Format(time.DateTime)
-	ambiguousTS := time.Now().Add(-2 * time.Second).Format(time.DateTime)
-	smsPolls := 0
-	commandMock = func(_ time.Duration, _ []byte, bin string, args ...string) (string, error) {
-		switch bin {
-		case simTool:
-			switch args[0] {
-			case "active":
-				return fmt.Sprintf("%d", active-1), nil
-			case "status":
-				return fmt.Sprintf(`{"ok":1,"active":%d,"wan_up":true,"capabilities":{"temporary_switch":true}}`, active), nil
-			case "switch":
-				switched = append(switched, args[1])
-				active = num(args[1], 0)
-				simTestWrite(t, "/run/mu300/sim-slot", fmt.Sprintf("%d\n", active-1))
-				return "", nil
-			}
-		case simATBin:
-			if args[len(args)-1] == "AT+CLCC" {
-				return "OK", nil
-			}
-			return "+CCID: " + euTestA, nil
-		case "/usr/local/bin/mu300-api":
-			if args[0] == "call.status" {
-				return `{"ok":1,"calls":[]}`, nil
-			}
-			if active == 1 {
-				return `{"ok":0,"error":"sim powered down"}`, nil
-			}
-			smsPolls++
-			if smsPolls == 1 {
-				return fmt.Sprintf(`{"ok":1,"messages":[{"id":"1","time":%q,"sender":"Bank","text":"Old"},{"id":"2","time":%q,"sender":"Auth","text":"MaybeOld"}]}`, oldTS, ambiguousTS), nil
-			}
-			freshTS := time.Now().Add(time.Second).Format(time.DateTime)
-			return fmt.Sprintf(`{"ok":1,"messages":[{"id":"1","time":%q,"sender":"Bank","text":"Old"},{"id":"2","time":%q,"sender":"Auth","text":"MaybeOld"},{"id":"3","time":%q,"sender":"OTP","text":"Code 998877"}]}`, oldTS, ambiguousTS, freshTS), nil
-		case "/opt/mu300/bin/mu300-sim-boot-prep":
-			return "", nil
+		r = simFlashWorker(context.Background(), 1, 2, 15, true, true)
+		if !truth(r["ok"]) || !slices.Equal(switched, []string{"2", "1"}) || str(r["note"]) == "" || smsPolls < 2 {
+			t.Fatalf("expected ambiguous message not to exit early before id=3 poll: polls=%d switched=%v res=%v", smsPolls, switched, r)
 		}
-		t.Fatalf("unexpected call %s %v", bin, args)
-		return "", nil
-	}
-	r = simFlashWorker(context.Background(), 1, 2, 15, true, true)
-	if !truth(r["ok"]) || !slices.Equal(switched, []string{"2", "1"}) || str(r["note"]) == "" || smsPolls < 2 {
-		t.Fatalf("expected ambiguous message not to exit early before id=3 poll: polls=%d switched=%v res=%v", smsPolls, switched, r)
-	}
-	msgs, _ = r["captured_sms"].([]M)
-	if len(msgs) != 2 || msgs[0]["id"] != "2" || msgs[1]["id"] != "3" {
-		t.Fatalf("expected id=2 and confirmed id=3 captured without old id=1, got %v", r["captured_sms"])
-	}
+		msgs, _ = r["captured_sms"].([]M)
+		if len(msgs) != 2 || msgs[0]["id"] != "2" || msgs[1]["id"] != "3" {
+			t.Fatalf("expected id=2 and confirmed id=3 captured without old id=1, got %v", r["captured_sms"])
+		}
+	})
 }
 
 func TestSIMFlashLateAmbiguousPoll(t *testing.T) {

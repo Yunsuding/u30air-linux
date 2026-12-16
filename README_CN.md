@@ -3,6 +3,7 @@
 [English](README.md) · **简体中文** · [Go 部署指南](standalone/GO.md) · [面板使用指南](docs/USER_GUIDE.md)
 
 [![Offline CI](https://github.com/Yunsuding/u30air-linux/actions/workflows/ci.yml/badge.svg)](https://github.com/Yunsuding/u30air-linux/actions/workflows/ci.yml)
+[![Version](https://img.shields.io/badge/Version-v1.0.0-06B6D4)](./VERSION)
 [![Project license](https://img.shields.io/badge/License-MIT-emerald.svg)](./LICENSE)
 [![Ubuntu 24.04 LTS](https://img.shields.io/badge/Ubuntu-24.04.5_LTS_ARM64-E95420)](https://github.com/Yunsuding/u30air-linux/releases/tag/baseline-v2026.10.27.2)
 [![Go](https://img.shields.io/badge/Go-1.26.3%2B-00ADD8?logo=go&logoColor=white)](standalone/GO.md)
@@ -13,9 +14,9 @@
 
 | 程序 | 用途 |
 |---|---|
-| [`u30air-panel`](u30air-webui/) | 在设备的 `8080` 端口提供内嵌网页与 API（非首屏面板采用 `web/panels/*.html` 强缓存按需懒加载 + URL Hash 路由，刷新后自动停留在当前页），处理网络配置、电源、通知与订阅定时更新。网页资源全部本地交付 |
+| [`u30air-panel`](u30air-webui/) | 在设备的 `8080` 端口提供内嵌网页与 API（11 个标签页，非首屏采用 10 个 `web/panels/*.html` 强缓存按需懒加载 + URL Hash 路由，刷新后自动停留在当前页），统一提供 `v1.0.0` 版本查询（`u30air-panel version`、顶栏徽标与「系统」统一版本维护卡），处理网络配置、电源、通知与订阅定时更新。网页资源全部本地交付 |
 | [`mu300-ims-go`](optional/mu300-ims-go/) | 由系统直接启动，为所选 SIM 维护 IMS 注册。每个号码的短信和通话共用该号码的会话，面板通过本机套接字控制，无需另装插件或切换引擎 |
-| [`u30ctl`](standalone/u30ctl/) | 运行于 Windows、Linux 或 macOS，核对设备和 SSH 指纹，备份网络策略，部署并验证服务，支持 Android 分区备份与刷机预检 |
+| [`u30ctl`](standalone/u30ctl/) | 运行于 Windows、Linux 或 macOS，核对设备和 SSH 指纹，备份网络策略，部署并验证服务，支持 Android 分区备份、刷机预检及离线 `u30ctl version` 版本查看 |
 
 面板和通信核心是两个独立的 systemd 服务。如果 IMS 程序及服务文件未变，面板更新会跳过通信服务。更新 IMS 本身可能触发重新注册。升级前请先结束通话并关闭临时接听窗口。
 
@@ -83,12 +84,12 @@ test -f .env || cp .env.example .env
 ## 主要功能
 
 - **Wi-Fi Calling 与短信**　在 **eSIM / VoWiFi → 通话** 查看通信卡槽和注册状态，展开「来电策略与运营商配置」选择通信卡槽、运营商与接听方式。号码和写卡页的卡槽选择只用于管理 eSIM。网页音频需要浏览器信任的 HTTPS 或 SSH 转发到本机回环地址。断开音频后仍需单独挂断。可用功能取决于运营商和套餐。
-- **eUICC 缓存、外置操作与实时进度弹窗**　芯片概览内置 10 分钟新鲜 TTL 与 24 小时后台刷新（SWR）tmpfs 缓存，「刷新芯片 / 更新芯片缓存」可随时手动重读物理芯片。号码卡片外置 `停用` 按钮并展示 `Wi-Fi Calling` 与 `· 自启` 徽章；启用/停用默认不阻塞回执上报，自动刷新列表与通信状态，并弹出可随时关闭的实时滚动日志弹窗（依次展示 APDU 帧数、卡槽复位、缓存刷新与切卡自启 Wi-Fi Calling 上线进程）。
-- **VoWiFi 按卡独立配置与多号码待机（实验，默认关闭）**　支持无需切卡即为每张 eSIM 独立保存运营商预设、出站路由（`auto`/`default`/`direct`/`socks5`）、PDN 类型与切卡自启，并与全局来电策略严格隔离。多号码待机需在通话页读取 SIM 2 号码并勾选 2 至 8 个配置（包含当前启用项，保持 SIM 1 上网）；日常保活全在内存中完成，仅鉴权与重连时切卡，建议**只勾选可稳定注册的号码**，避免异常卡反复重试引发高频切卡。
+- **eUICC 缓存、外置操作与实时进度弹窗**　芯片概览内置 10 分钟新鲜 TTL 与 24 小时后台刷新（SWR）tmpfs 缓存，「刷新芯片 / 更新芯片缓存」可随时手动重读物理芯片。号码卡片外置 `停用` 按钮并展示 `Wi-Fi Calling` 与 `· 自启` 徽章；在多号码待机激活时，卡片自动切换展示 `在线 · 芯片当前` / `多号在线` / `芯片当前` / `多号待机` 组合状态徽标，避免单卡 `已启用`/`已停用` 造成误判。启用/停用默认不阻塞回执上报，自动刷新列表与通信状态，并弹出可随时关闭的实时滚动日志弹窗（依次展示 APDU 帧数、卡槽复位、缓存刷新与切卡自启 Wi-Fi Calling 上线进程）。
+- **VoWiFi 按卡独立配置与多号码待机（默认关闭）**　支持无需切卡即为每张 eSIM 独立保存运营商预设、出站路由（`auto`/`default`/`direct`/`socks5`）、PDN 类型与切卡自启，并与全局来电策略严格隔离。多号码待机需在通话页读取 SIM 2 号码并勾选 2 至 8 个配置（包含当前启用项，保持 SIM 1 上网）；日常保活全在内存中完成，仅鉴权与重连时切卡，建议**只勾选可稳定注册的号码**，避免异常卡反复重试引发高频切卡。
 - **忙时录音**　一路人工通话接通后，其他号码默认拒接，也可选择按白名单自动接听并分别录音。忙时录音仅保存在设备内存中，重启后音频丢失。无自动语音告知，请事先告知来电人并取得所需同意。
 - **双卡与 eSIM**　支持上网卡切换、按 ICCID 统计流量、通过 `lpac` 管理配置文件，以及 Bark、Telegram 和 Webhook 短信通知。二维码可在本地识别，下载配置仍需联网访问运营商。
 - **分流与 Wi-Fi**　支持 Mihomo 多订阅合并、按终端指定 IPv4 和 IPv6 策略、热点设置和终端管理。
-- **电源与系统**　支持限充、插电回落、温度监测，以及 CPU、指示灯和 Wi-Fi 空闲策略调整。
+- **电源与系统**　支持限充、插电回落、温度监测，以及 CPU、指示灯和 Wi-Fi 空闲策略调整；原独立锁定的「更新」标签页已合并进「系统」页，统一展示面板 `v1.0.0`、Ubuntu 底座系统与内核版本。
 
 ### 双卡双待模式与 Wi-Fi Calling 选型
 
@@ -96,7 +97,7 @@ test -f .env || cp .env.example .env
 
 | 你的用卡场景 | 推荐模式 | 说明与边界 |
 |---|---|---|
-| SIM 2 目标卡均支持且能拉起 Wi-Fi Calling | **普通模式（关闭双待）+ 单号或实验性多号码待机** | 副卡不开射频更省电且不锁切卡；多号码待机为分时切卡鉴权并各自保活独立会话（非硬件 MEP），需逐卡实网核验 |
+| SIM 2 目标卡均支持且能拉起 Wi-Fi Calling | **普通模式（关闭双待）+ 单号或多号码待机** | 副卡不开射频更省电且不锁切卡；多号码待机为分时切卡鉴权并各自保活独立会话（非硬件 MEP），需逐卡实网核验 |
 | 存在拉不起 VoWiFi、需 7×24 免切换收蜂窝短信的卡且不断 SIM 1 上网 | **开启双卡双待（`sim2-standby=1`）** | SIM 1 专职 5G 上网，SIM 2 当前启用卡蜂窝待机收短信；每次开机手动确认后，可为**同一张启用卡**叠加单号 Wi-Fi Calling |
 | 平时只用支持 VoWiFi 的卡，偶发给无 VoWiFi 卡接码 | **普通模式（关闭双待）+ 按需闪切接码** | 保持普通模式日常使用，需要接码时发起一次闪切，收码完毕自动切回 SIM 1 |
 

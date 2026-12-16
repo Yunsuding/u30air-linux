@@ -3,7 +3,7 @@
 The bundled Linux ARM64 service runs `/opt/mu300/bin/mu300-ims-go run` under
 `mu300-vowifi.service`. The source directory retains its original name for
 compatibility. One service owns the control socket. The default is one IMS session for
-the configured SIM. Experimental multi-line mode runs one client per profile. The
+the configured SIM. Multi-line standby mode runs one client per profile. The
 service does not invoke a Python launcher or download code at runtime.
 
 ## Operation
@@ -47,7 +47,7 @@ service does not invoke a Python launcher or download code at runtime.
   service. Keep the previous complete release for rollback. Never restore
   individual executables or start two daemons to diagnose a registration issue.
 
-## Experimental multi-line standby
+## Multi-line standby
 
 1. Keep mobile data on SIM 1. Under **eSIM / VoWiFi → 通话 → 多号码待机**,
    read the eSIM list from SIM 2. Select 2–8 installed operational profiles,

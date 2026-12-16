@@ -40,13 +40,17 @@ func run() error {
 		if !deployID.MatchString(flag.Arg(1)) {
 			return errors.New("用法 u30ctl deploy-status 八位任务号")
 		}
-	case "snapshot", "rollback-check", "rollback", "backup", "check", "status", "shadow", "verify", "deploy", "provision", "offline-check":
+	case "snapshot", "rollback-check", "rollback", "backup", "check", "status", "shadow", "verify", "deploy", "provision", "offline-check", "version":
 	default:
-		return errors.New("用法 u30ctl [-root 目录] [-pin 指纹] [-restore 文件] check|status|backup|snapshot|rollback-check|rollback|shadow|verify|deploy|deploy-status 任务号|provision|offline-check|nv")
+		return errors.New("用法 u30ctl [-root 目录] [-pin 指纹] [-restore 文件] check|status|backup|snapshot|rollback-check|rollback|shadow|verify|deploy|deploy-status 任务号|provision|offline-check|version|nv")
 	}
 	restore := command == "rollback" || command == "rollback-check"
 	if flag.NArg() != expectedArgs || *personal != "" && !restore && command != "provision" && command != "offline-check" {
 		return errors.New("参数不适用于该命令")
+	}
+	if command == "version" {
+		fmt.Printf("u30ctl v%s\n", ctlVersion)
+		return nil
 	}
 	if command == "offline-check" {
 		files, e := loadRelease(projectRoot, true, true, true, *personal)
