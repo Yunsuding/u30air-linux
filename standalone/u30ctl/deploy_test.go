@@ -82,6 +82,7 @@ func runTransaction(t *testing.T, dir, scenario, pre string) ([]byte, error) {
 		t.Fatal(err)
 	}
 	script := strings.NewReplacer(
+		"SECONDS + $2", "SECONDS", // Exercise failed rollback probes without waiting minutes.
 		"/proc/uptime", "uptime", "/proc/$pid/exe", "$PWD/proc/$pid/exe",
 		"bin=/opt/mu300/bin/", "bin=$PWD/live/opt/mu300/bin/", "unit=/etc/systemd/system/", "unit=$PWD/live/",
 		"/run/u30air-deploy.lock", "$PWD/deploy.lock", "/run/mu300", "$PWD/run",
@@ -218,6 +219,34 @@ EOF
 	}
 }
 
+func TestProvisionPreview(t *testing.T) {
+	dir := t.TempDir()
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		sh = filepath.Join(os.Getenv("ProgramFiles"), "Git", "bin", "sh.exe")
+	}
+	files := release{panelBin: nil, panelUnit: nil, imsBin: nil}
+	for _, path := range []string{panelBin, panelUnit} {
+		provisionFixtureFile(t, filepath.Join(dir, path[1:]), []byte("installed"))
+	}
+	script := strings.ReplaceAll(provisionPreview, `"/$p"`, `"./$p"`)
+	for _, confirm := range []string{"0", "1"} {
+		cmd := exec.Command(sh, "-ec", script)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "confirm_reprovision="+confirm)
+		cmd.Stdin = strings.NewReader(updatePaths(files))
+		out, err := cmd.CombinedOutput()
+		if (err == nil) != (confirm == "1") || strings.Contains(string(out), imsBin) {
+			t.Fatalf("unexpected preview %v %s", err, out)
+		}
+		for _, want := range append(strings.Fields(retiredUnits), panelBin, panelUnit) {
+			if !strings.Contains(string(out), want) {
+				t.Fatalf("missing %s from preview %s", want, out)
+			}
+		}
+	}
+}
+
 func TestProvisionTransaction(t *testing.T) {
 	const pre = `
 set -eu
@@ -235,6 +264,14 @@ for n in 1 2 4 5; do echo "/dev/stty_nr$n" > "proc/$n/fd/3"; done
 touch dev/stty_nr{4,5} run-at{4,5}/cmd confirmed
 declare -A active=() enabledUnits=()
 case "$scenario" in
+ installed|confirmed-install)
+  echo custom >live/opt/mu300/bin/mu300-ims-go
+  if test "$scenario" = confirmed-install; then export confirm_reprovision=1; fi;;
+ disable-error|restore-error|disable-ok)
+  enabledUnits[cockpit.socket]=1
+  active[mu300-telnetd.service]=1
+  enabledUnits[mu300-update-notice.timer]=1
+  active[mu300-update-notice.timer]=1;;
  preserved)
   for u in mu300-atd{4,5}.service mu300-power.service mu300-vpn.service; do active[$u]=1; enabledUnits[$u]=1; done
   mkdir -p live/etc/mu300/vpn/subscriptions
@@ -255,17 +292,21 @@ fake_service(){
    if test "${active[$u]:-0}" = 1; then echo active; else echo inactive; return 3; fi;;
   is-enabled)
    if test "${enabledUnits[$u]:-0}" = 1; then echo enabled; else echo disabled; return 1; fi;;
-  enable) enabledUnits[$u]=1;;
-  disable) if test "$2" != --now; then enabledUnits[$u]=0; fi;;
+  enable)
+   if test "$scenario:$u" = restore-error:cockpit.socket; then return 1; fi
+   enabledUnits[$u]=1;;
+  disable) enabledUnits[$u]=0;;
   start)
    active[$u]=1
    if test "$scenario:$u" = start-error:mu300-vpn-subscriptions.timer; then return 1; fi;;
-  stop) active[$u]=0;;
+  stop)
+   active[$u]=0
+   case "$scenario:$u" in disable-error:mu300-update-notice.timer|restore-error:mu300-update-notice.timer) return 1;; esac;;
   daemon-reload) ;;
   show)
    case "$3" in
     MainPID) case "$u" in mu300-atd.service) echo 1;; mu300-atd2.service) echo 2;; mu300-atd4.service) echo 4;; mu300-atd5.service) echo 5;; esac;;
-    LoadState) echo loaded;;
+    LoadState) if test "$scenario:$u" = fresh:cockpit.socket; then echo not-found; else echo loaded; fi;;
     ExecStart) echo 'argv[]=/opt/mu300/bin/u30air-panel subscription-timer ;';;
     Result) if test "$scenario:$u" = bad-job:mu300-vpn-subscriptions.service; then echo exit-code; else echo success; fi;;
     SubState)
@@ -279,7 +320,8 @@ fake_service(){
 }
 set -- "$PWD" full
 `
-	for _, scenario := range []string{"fresh", "preserved", "occupied", "drainer", "start-error", "late-failure", "bad-at", "bad-job"} {
+	for _, scenario := range []string{"fresh", "preserved", "occupied", "drainer", "start-error", "late-failure", "bad-at", "bad-job",
+		"installed", "confirmed-install", "disable-ok", "disable-error", "restore-error"} {
 		t.Run(scenario, func(t *testing.T) {
 			dir := t.TempDir()
 			out, err := runTransaction(t, dir, scenario, pre)
@@ -288,7 +330,29 @@ set -- "$PWD" full
 				return string(data)
 			}
 			calls := read("calls")
-			ok := scenario == "fresh" || scenario == "preserved" || scenario == "occupied" || scenario == "drainer"
+			if scenario == "installed" {
+				if err == nil || strings.Contains(calls, "stop ") || !strings.Contains(string(out), "-confirm-reprovision") {
+					t.Fatalf("unconfirmed reinstall: %v %s %s", err, out, calls)
+				}
+				return
+			}
+			ok := scenario == "fresh" || scenario == "preserved" || scenario == "occupied" || scenario == "drainer" || scenario == "confirmed-install" || scenario == "disable-ok"
+			if strings.HasPrefix(scenario, "disable-") || scenario == "restore-error" {
+				for _, action := range []string{"disable cockpit.socket", "stop mu300-telnetd.service", "disable mu300-update-notice.timer", "stop mu300-update-notice.timer"} {
+					if !strings.Contains(calls, action) {
+						t.Fatalf("missing %s: %s", action, calls)
+					}
+				}
+				for _, action := range []string{"enable cockpit.socket", "start mu300-telnetd.service", "enable mu300-update-notice.timer", "start mu300-update-notice.timer"} {
+					if strings.Contains(calls, action) == ok {
+						t.Fatalf("wrong recovery %s: %s", action, calls)
+					}
+				}
+				_, failed := os.Stat(filepath.Join(dir, "rollback-error"))
+				if (failed == nil) != (scenario == "restore-error") || strings.Contains(calls, "start cockpit.socket") || strings.Contains(calls, "enable mu300-telnetd.service") {
+					t.Fatal("wrong service recovery", calls)
+				}
+			}
 			if (err == nil) != ok || !strings.Contains(calls, "enable mu300-sim-warmup.service") {
 				t.Fatalf("exit %v %s %s", err, out, calls)
 			}
@@ -340,7 +404,7 @@ set -- "$PWD" full
 				}
 			}
 			_, readyErr := os.Stat(filepath.Join(dir, "ready"))
-			if (readyErr == nil) != (scenario == "late-failure") || scenario == "late-failure" && (strings.Contains(calls, "stop mu300-atd4") || strings.Contains(calls, "disable mu300-atd4")) {
+			if (readyErr == nil) != (scenario == "late-failure" || scenario == "disable-error" || scenario == "restore-error") || scenario == "late-failure" && (strings.Contains(calls, "stop mu300-atd4") || strings.Contains(calls, "disable mu300-atd4")) {
 				t.Fatal(calls)
 			}
 		})

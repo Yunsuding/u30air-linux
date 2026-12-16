@@ -158,6 +158,8 @@ func TestSIMSavePartialAndRetryOnlyFailed(t *testing.T) {
 		if key == "daily" && len(keys) == 2 {
 			return `{"ok":0,"error":"fixture"}`, nil
 		}
+		conf := filepath.Join(root, "conf")
+		simTestWrite(t, conf, simReplaceConf(readText(conf), strings.ToUpper(key), str(q["value"])))
 		return `{"ok":1}`, nil
 	}
 	q := M{"iccid": euTestA, "slot": 1, "cap_gb": 1, "daily_gb": 1}

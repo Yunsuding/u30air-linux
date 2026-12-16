@@ -24,8 +24,11 @@ const powerDir = "/run/mu300/power/"
 var powerMu sync.Mutex
 
 func perfConfig() M {
+	return perfDefaults(readJSON(perfFile))
+}
+func perfDefaults(saved M) M {
 	v := M{"rps_enabled": true, "rps_mask": "e", "swappiness": 20, "cpu_eco_active": false}
-	maps.Copy(v, readJSON(perfFile))
+	maps.Copy(v, saved)
 	if !regexp.MustCompile("^[0-9a-fA-F]{1,2}$").MatchString(str(v["rps_mask"])) {
 		v["rps_mask"] = "e"
 	}
@@ -116,7 +119,11 @@ func applyTuning(cfg M) error {
 	return err
 }
 func perfSet(q M) M {
-	cfg := perfConfig()
+	saved, err := readJSONObject(pathFor(perfFile))
+	if err != nil {
+		return failure("性能策略读取失败，已保留原文件")
+	}
+	cfg := perfDefaults(saved)
 	if v, ok := q["rps_enabled"]; ok {
 		cfg["rps_enabled"] = truth(v)
 	}

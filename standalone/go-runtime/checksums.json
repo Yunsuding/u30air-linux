@@ -1,17 +1,17 @@
 {
-  "/opt/mu300/bin/u30air-panel": "537d548ce62c375c5a053c3ba61717e737823f39a1903a330e620fd89db7b8f5",
-  "/opt/mu300/bin/mu300-ims-go": "4fdf28c691a62e9fdbee98a45ea44e81b67208249cbd1016d1d03247a1c74f91",
+  "/opt/mu300/bin/u30air-panel": "d22a7fdc7a97a210dea334492c78da6b1ff1e707dd463122b489cff07956c09c",
+  "/opt/mu300/bin/mu300-ims-go": "923424827d3d84f33fdd3d1804ae1d05e006e2942a71fca609363639b99b632a",
   "/etc/systemd/system/mu300-vowifi.service": "95bfcea3c701224f1ab12a4706fd9638760f45d30f50a9520e50160806a7aca2",
   "/etc/systemd/system/u30air-webui.service": "7d7acdc63b226445464db4944f4d752838530d63571323d44f1ce598973c02f1",
   "/etc/systemd/system/mu300-vpn-subscriptions.service.d/u30air-merge.conf": "428c5f0059114f49df9effcc3e1ca856f08a6b81b333a67f7eb6b7e50213e6e0",
-  "/opt/mu300/bin/mobile-data": "39bcf5b8ad2e3c5b560b6f08f5464568a82ee95eb0e461734ac0e254d953e269",
+  "/opt/mu300/bin/mobile-data": "b05b9befd3917e689667a9884b8b36140d95bd02442af09b730a504158170aa1",
   "/opt/mu300/bin/mu300-atd": "574f80b273f38e29557c66493480c446ed2f07f0b1d63dfcda85291974b38c5f",
   "/opt/mu300/bin/mu300-sim": "1a7c448ead814da1e3547cfc4b05d11adf810a2dd556744023225d1cdca7e0f7",
   "/opt/mu300/bin/mu300-sim-boot-prep": "7713548266f8fedcf469cab0681917c41230486f17ebeea8a21834b99c2a7826",
   "/opt/mu300/bin/mu300-sim-radio": "ed6ac003d6c099538838e086fd56e6ef0d64f87a3016ad71d98c251af6377d62",
   "/opt/mu300/bin/mu300-sim-u30": "8fe4371d8e5f95d631dd0aea47883f482ad1d87df31f62a184b45979ea62fd55",
-  "/opt/mu300/bin/mu300-sim2-start": "ebb853b1156fd9e0abf87aeb28ababdef4fbc3176d38e2b34ed332fc891ceb13",
-  "/opt/mu300/bin/mu300-sim2-warmup": "7f85ad120a63f313ea60717561f0b7fb29bd18bfb1951c9c53e1c555df092125",
+  "/opt/mu300/bin/mu300-sim2-start": "8517fa795594cada5154081b9ab4f5c8addf91f729cd27644c60ca25bf0c5ff0",
+  "/opt/mu300/bin/mu300-sim2-warmup": "517f8b8a0f80c74fc3cb101908ad32c6db222206236a44fe4cddc6a23b8863ff",
   "/opt/mu300/bin/mu300-ussd": "a11842989581c1474fdf938cf73d44b06c83365e972983bd94da2e137f33c5af",
-  "/opt/mu300/bin/sms": "cd020aabb58e2e3dcb219e8f022202ce765c895b4af050ebe9e7a6209a4f0aa7"
+  "/opt/mu300/bin/sms": "4410f357147e17e17c34eb20cc65d41eea74d52fc9a2ae3f2dc4a6801d1b54f6"
 }

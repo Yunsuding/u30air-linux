@@ -70,7 +70,17 @@ func euReserveJournal(id string, slot, started int) M {
 	if euSaveJournal(j) != nil {
 		return euRejectDownload("无法记录写卡任务，未提交激活码")
 	}
+	euRememberJournalLocked(j)
 	return nil
+}
+
+// Use the same ID window on acceptance and recovery, without a second FIFO.
+func euRememberJournalLocked(j euJournal) {
+	euState.accepted = make(map[string]bool, len(j.Previous)+1)
+	for _, previous := range j.Previous {
+		euState.accepted[previous] = true
+	}
+	euState.accepted[j.ID] = true
 }
 
 func euBeforeSubmit(id, eid string, before map[string]euProfile) bool {
@@ -104,6 +114,7 @@ func euRecoverDownload() {
 }
 
 func euRestoreLocked(j euJournal) {
+	euRememberJournalLocked(j)
 	job := M{"running": false, "recovered": true, "slot": j.Slot, "operation_id": j.ID,
 		"phase": j.Phase, "started_at": j.Started, "finished_at": j.Finished, "logs": []string{}}
 	if j.APDUs > 0 {

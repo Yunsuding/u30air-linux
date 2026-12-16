@@ -108,6 +108,17 @@ func profileList(row map[string]any, clean *regexp.Regexp, keys ...string) []str
 	return out
 }
 
+func normalizePDNType(value string) string {
+	switch v := strings.ToLower(strings.TrimSpace(value)); v {
+	case "ipv4", "ipv6", "ipv4v6":
+		return v
+	case "dual":
+		return "ipv4v6"
+	default:
+		return "auto"
+	}
+}
+
 func normalizeProfile(row map[string]any, fallback string, builtins map[string]carrierPreset) (carrierPreset, bool) {
 	id := strings.ToLower(profileString(row["id"]))
 	if id == "" {
@@ -145,9 +156,7 @@ func normalizeProfile(row map[string]any, fallback string, builtins map[string]c
 	if v := profileString(row["ip_family"]); v == "ipv4" || v == "ipv6" || v == "dual" {
 		p.defaults.IPFamily = v
 	}
-	if v := strings.ToLower(profileString(row["pdn_type"])); v == "ipv4" || v == "ipv6" || v == "ipv4v6" || v == "dual" {
-		p.defaults.PDNType = v
-	}
+	p.defaults.PDNType = normalizePDNType(profileString(row["pdn_type"]))
 	if v := profileString(row["ipsec_3gpp"]); v == "auto" || v == "on" || v == "off" {
 		p.defaults.IPSec3GPP = v
 	}

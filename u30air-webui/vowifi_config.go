@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 )
 
 const (
@@ -134,6 +135,17 @@ func voConfig() M {
 }
 
 func voConfigFrom(raw M) M {
+	cfg, _ := voCheckedConfig(raw)
+	return cfg
+}
+
+func voPolicyCID(raw string) string {
+	return strings.TrimRight(simCleanCID(raw), "F")
+}
+
+// Read unambiguous legacy keys, but never pick a winner for a collision.
+// All writes require a lossless migration of the entire policy map.
+func voCheckedConfig(raw M) (M, error) {
 	cfg := voDefaults()
 	for key := range cfg {
 		if value, ok := raw[key]; ok {
@@ -143,7 +155,26 @@ func voConfigFrom(raw M) M {
 	if raw["preset_template"] == voLebara && raw["preset"] == "auto" {
 		cfg["preset_template"] = voLebara
 	}
-	cfg["card_policies"] = obj(cfg["card_policies"])
+	policies := M{}
+	var invalid error
+	if _, ok := cfg["card_policies"].(M); !ok && cfg["card_policies"] != nil {
+		invalid = errors.New("卡片策略格式无效，请检查原配置")
+	}
+	for key, policy := range obj(cfg["card_policies"]) {
+		cid := voPolicyCID(key)
+		if _, ok := policy.(M); !ok || !voID.MatchString(cid) || strings.Contains(key, "•") {
+			invalid = errors.New("卡片策略标识无效，请检查原配置")
+			continue
+		}
+		if _, exists := policies[cid]; exists {
+			invalid = errors.New("卡片策略标识规范化后冲突，请检查原配置")
+			policies[cid] = nil
+			continue
+		}
+		policies[cid] = policy
+	}
+	maps.DeleteFunc(policies, func(_ string, p any) bool { return p == nil })
+	cfg["card_policies"] = policies
 	cfg["engine"] = "ims-go"
 	if _, ok := raw["call_mode"]; !ok {
 		_, cfg["call_mode_migrated"] = raw["reject_calls"]
@@ -155,7 +186,7 @@ func voConfigFrom(raw M) M {
 		}
 	}
 	cfg["reject_calls"] = cfg["call_mode"] == "reject"
-	return cfg
+	return cfg, invalid
 }
 func voTail(s string) string {
 	if r := []rune(s); len(r) > 4 {
@@ -165,12 +196,10 @@ func voTail(s string) string {
 }
 func voMaskedPolicies(policies M) map[string]string {
 	result := map[string]string{}
-	for _, key := range slices.Sorted(maps.Keys(policies)) {
-		masked := simMaskICCID(key)
-		if _, found := result[masked]; found {
-			masked += "#" + commDigest(key)[:8]
-		}
-		result[masked] = key
+	for key := range policies {
+		// Even the first owner of a mask needs a stable key. Older clients
+		// send this exact map key back for deletion.
+		result[simMaskICCID(key)+"#"+commRouteID(key)] = key
 	}
 	return result
 }
@@ -199,9 +228,8 @@ func voPublic(cfg M) M {
 		delete(p, "socks5_pass")
 		delete(p, "gemini_api_key")
 		p["iccid_suffix"] = voTail(k)
-		if lid := voLineID(k); lid != "" {
-			p["line_id"] = lid
-		}
+		p["iccid_masked"] = simMaskICCID(k)
+		p["line_id"] = commRouteID(k)
 		dest[masked] = p
 	}
 	out["card_policies"], out["card_policy_count"] = dest, len(dest)
@@ -303,7 +331,39 @@ func voPatchFields(cfg, q M) error {
 		}
 		cfg["voice_auto_dtmf"] = d
 	}
-	for k, n := range map[string]int{"voice_whitelist": 240, "gemini_target_lang": 40, "socks5_user": 128} {
+	if v, ok := q["voice_whitelist"]; ok {
+		raw, valid := v.(string)
+		if !valid || len([]rune(raw)) > 240 {
+			return errors.New("来电白名单应为不超过 240 个字符的号码列表")
+		}
+		// Keep the same entry boundaries as IMS, even after reloading the
+		// single-line input. Never silently truncate a number.
+		var numbers []string
+		for _, part := range strings.FieldsFunc(raw, func(r rune) bool { return strings.ContainsRune(",;，；\r\n", r) }) {
+			if strings.TrimSpace(part) == "" {
+				continue
+			}
+			number := strings.Map(func(r rune) rune {
+				if unicode.IsSpace(r) || r == '(' || r == ')' || r == '-' {
+					return -1
+				}
+				return r
+			}, part)
+			digits := strings.TrimPrefix(number, "+")
+			if digits == number {
+				digits = strings.TrimPrefix(number, "00")
+			}
+			if len(digits) < 5 || strings.Trim(digits, "0123456789") != "" || digits != number && digits[0] == '0' {
+				return errors.New("来电白名单按完整号码匹配，请用逗号、分号或换行分隔，每个号码除 + 或 00 前缀外至少 5 位数字")
+			}
+			numbers = append(numbers, number)
+		}
+		if len(numbers) == 0 && strings.TrimSpace(raw) != "" {
+			return errors.New("来电白名单缺少有效号码，留空才表示不限制来电")
+		}
+		cfg["voice_whitelist"] = strings.Join(numbers, ",")
+	}
+	for k, n := range map[string]int{"gemini_target_lang": 40, "socks5_user": 128} {
 		if v, ok := q[k]; ok {
 			cfg[k] = commCut(strings.TrimSpace(str(v)), n)
 		}
@@ -361,20 +421,19 @@ func voPatch(cfg, q M) error {
 func voPolicy(cfg M, id, label string, remove bool) error {
 	policies := obj(cfg["card_policies"])
 	cfg["card_policies"] = policies
-	id = strings.TrimSpace(id)
+	if strings.Contains(id, "•") {
+		return errors.New("请使用完整 ICCID")
+	}
+	id = voPolicyCID(id)
+	if !voID.MatchString(id) {
+		return errors.New("无效的 ICCID 格式（需为 15~22 位数字或 HEX 字符）")
+	}
 	if remove {
-		if raw, ok := voMaskedPolicies(policies)[id]; ok {
-			id = raw
-		}
 		if _, ok := policies[id]; !ok {
 			return errors.New("指定的卡片策略不存在，请刷新")
 		}
 		delete(policies, id)
 		return nil
-	}
-	id = strings.ToUpper(strings.ReplaceAll(id, " ", ""))
-	if !voID.MatchString(id) {
-		return errors.New("无效的 ICCID 格式（需为 15~22 位数字或 HEX 字符）")
 	}
 	label = cmp.Or(strings.TrimSpace(label), str(obj(policies[id])["label"]))
 	p := M{"label": commCut(label, 40), "updated_at": commNow()}
@@ -386,6 +445,74 @@ func voPolicy(cfg M, id, label string, remove bool) error {
 	}
 	policies[id] = p
 	return nil
+}
+
+// Resolve against the locked document, including for deletes. A stale key
+// must never fall through to the slot or a different owner of the mask.
+func voPolicyTarget(cfg, q M) (string, string, error) {
+	_, hasCID := q["iccid"]
+	_, hasLine := q["line_id"]
+	_, hasKey := q["key"]
+	if hasCID && (hasLine || hasKey) || hasLine && hasKey {
+		return "", "", errors.New("请只指定一个卡片标识")
+	}
+	if hasCID {
+		cid := voPolicyCID(str(q["iccid"]))
+		if !voID.MatchString(cid) || strings.Contains(str(q["iccid"]), "•") {
+			return "", "", errors.New("无效的 ICCID 格式")
+		}
+		return cid, "", nil
+	}
+	policies := obj(cfg["card_policies"])
+	key := strings.TrimSpace(str(q["key"]))
+	lid := strings.TrimSpace(str(q["line_id"]))
+	if hasKey && voLinePattern.MatchString(key) {
+		lid = key
+	}
+	if voLinePattern.MatchString(lid) {
+		for cid, raw := range policies {
+			if commRouteID(cid) == lid {
+				return cid, str(obj(raw)["label"]), nil
+			}
+		}
+		rows, known := voCandidates(cfg)
+		for _, row := range rows {
+			if row["line_id"] == lid && known[lid] != "" {
+				return known[lid], str(row["label"]), nil
+			}
+		}
+		for _, cid := range commStrings(cfg["multi_profiles"]) {
+			if voLineID(cid) == lid {
+				return voPolicyCID(cid), "", nil
+			}
+		}
+	} else if hasKey && key != "" {
+		if cid := voMaskedPolicies(policies)[key]; cid != "" {
+			return cid, str(obj(policies[cid])["label"]), nil
+		}
+		// Legacy keys were either a mask or mask#shortDigest.
+		mask, suffix, qualified := strings.Cut(key, "#")
+		var match string
+		for cid := range policies {
+			if simMaskICCID(cid) != mask || qualified && suffix != commDigest(cid)[:8] {
+				continue
+			}
+			if match != "" {
+				return "", "", errors.New("卡片掩码冲突，请刷新后使用唯一卡片标识")
+			}
+			match = cid
+		}
+		if match != "" && !qualified {
+			_, _, owners := commCardCatalog(commConfig())
+			if owners[mask] != match {
+				return "", "", errors.New("无法唯一确认卡片，请刷新后重试")
+			}
+		}
+		if match != "" {
+			return match, str(obj(policies[match])["label"]), nil
+		}
+	}
+	return "", "", errors.New("未找到指定卡片，请刷新后重试")
 }
 
 func voChange(action string, q M) M {
@@ -449,107 +576,44 @@ func voChange(action string, q M) M {
 		patch = obj(q["config"])
 	}
 	msg := "VoWiFi 配置已保存"
-	id := str(q["iccid"])
+	var id string
 	label := str(q["label"])
-	if action != "config_set" {
-		if action == "policy_delete" {
-			id = cmp.Or(str(q["key"]), id)
-			msg = "已移除卡片专属策略"
-		} else {
-			_, hasICCID := q["iccid"]
-			_, hasLineID := q["line_id"]
-			_, hasKey := q["key"]
-			if hasICCID {
-				id = strings.TrimSpace(str(q["iccid"]))
-				if id == "" {
-					return failure("无效的 ICCID 格式（需为 15~22 位数字或 HEX 字符）")
-				}
-			} else if hasLineID {
-				lid := strings.TrimSpace(str(q["line_id"]))
-				if lid == "" || !voLinePattern.MatchString(lid) {
-					return failure("无效的卡片标识")
-				}
-				cur := voConfig()
-				rows, known := voCandidates(cur)
-				for k, v := range obj(cur["card_policies"]) {
-					if voLineID(k) == lid {
-						id = k
-						label = cmp.Or(label, str(obj(v)["label"]))
-						break
-					}
-				}
-				if cid := known[lid]; cid != "" {
-					if id == "" {
-						id = cid
-					}
-					if strings.TrimSpace(label) == "" {
-						for _, row := range rows {
-							if str(row["line_id"]) == lid {
-								label = str(row["label"])
-								break
-							}
-						}
-					}
-				}
-				if id == "" {
-					for _, cid := range commStrings(cur["multi_profiles"]) {
-						if voLineID(cid) == lid {
-							id = cid
-							break
-						}
-					}
-				}
-				if id == "" {
-					return failure("未找到指定卡片，请先点击「读取 SIM 2 号码」后重试")
-				}
-			} else if hasKey {
-				key := strings.TrimSpace(str(q["key"]))
-				if key == "" {
-					return failure("指定的卡片策略不存在，请刷新")
-				}
-				policies := obj(voConfig()["card_policies"])
-				if raw, ok := voMaskedPolicies(policies)[key]; ok {
-					id = raw
-					label = cmp.Or(label, str(obj(policies[raw])["label"]))
-				} else {
-					return failure("指定的卡片策略不存在，请刷新")
-				}
-			} else {
-				slot := simSlot(q, 0)
-				if slot == 0 {
-					return failure("请指定目标卡片标识或有效 SIM 卡槽")
-				}
-				if len(arr(voLive()["lines"])) > 0 {
-					return failure("多号码正在调度副卡，请停止服务后再保存当前卡策略")
-				}
-				for _, p := range commListOf(euCacheGet(slot)["profiles"]) {
-					if truth(p["enabled"]) && str(p["iccid"]) != "" {
-						id = str(p["iccid"])
-						label = cmp.Or(label, str(p["nickname"]), str(p["provider"]), str(p["profile_name"]))
-						break
-					}
-				}
-				if id == "" {
-					p := voInspect(M{"action": "sim_check", "slot": slot, "ForPolicy": true}, 27*time.Second)
-					if !truth(p["ok"]) || str(p["iccid"]) == "" {
-						return failure("未能识别当前卡片 ICCID")
-					}
-					id = str(p["iccid"])
-				}
+	if action == "policy_delete" {
+		msg = "已移除卡片专属策略"
+	} else if action == "policy_save" {
+		_, iccid := q["iccid"]
+		_, line := q["line_id"]
+		_, key := q["key"]
+		if !iccid && !line && !key {
+			slot := simSlot(q, 0)
+			if slot == 0 {
+				return failure("请指定目标卡片标识或有效 SIM 卡槽")
 			}
-			if name := strings.TrimSpace(label); name != "" {
-				msg = fmt.Sprintf("已保存「%s」专属 VoWiFi 配置", name)
-			} else {
-				msg = "已保存卡片专属 VoWiFi 策略，全局设置和密码保持不变"
+			if len(arr(voLive()["lines"])) > 0 {
+				return failure("多号码正在调度副卡，请停止服务后再保存当前卡策略")
+			}
+			// The cache supplies a label, never authority to select a card.
+			p := voInspect(M{"action": "sim_check", "slot": slot, "ForPolicy": true}, 27*time.Second)
+			id = voPolicyCID(str(p["iccid"]))
+			if !truth(p["ok"]) || !voID.MatchString(id) || num(p["slot"], slot) != slot {
+				return failure("未能识别当前卡片 ICCID")
+			}
+			for _, cached := range commListOf(euCacheGet(slot)["profiles"]) {
+				if truth(cached["enabled"]) {
+					if voPolicyCID(str(cached["iccid"])) != id {
+						return failure("当前卡片已变化，请刷新后重试")
+					}
+					label = cmp.Or(label, str(cached["nickname"]), str(cached["provider"]), str(cached["profile_name"]))
+				}
 			}
 		}
+		msg = "已保存卡片专属 VoWiFi 策略，全局设置和密码保持不变"
 	}
 	prevRaw, prevReadErr := os.ReadFile(pathFor(voConf))
 	prevInfo, prevStatErr := os.Stat(pathFor(voConf))
-	priorPushAt, priorBlocked, wasPending, stampBroken := commInspectStamp(voPushStamp, voPushPending, prevInfo, prevStatErr, "push_sms_at_ms")
-	if !stampBroken && prevStatErr == nil && priorPushAt == 0 {
-		priorPushAt = prevInfo.ModTime().UnixMilli()
-	}
+	prior, wasPending, stampBroken := commInspectStamp(voPushStamp, voPushPending, prevInfo, prevStatErr, "push_sms_at_ms")
+	priorPushAt := int64(num(prior["push_sms_at_ms"], 0))
+	priorBlocked := commStrings(prior["blocked_ids"])
 	if err := writeAtomic(voPushPending, []byte("1"), 0600); err != nil {
 		voConfGuardBroken.Store(true)
 		return failure("无法写入通信提交标记，请检查存储空间")
@@ -557,14 +621,28 @@ func voChange(action string, q M) M {
 	var prevPushSMS, newPushSMS bool
 	var invalid error
 	if err := commEdit(voConf, func(old M) error {
-		prevPushSMS = truth(voConfigFrom(old)["push_sms"])
-		cfg := voConfigFrom(old)
+		cfg, err := voCheckedConfig(old)
+		if err != nil {
+			invalid = err
+			return err
+		}
+		prevPushSMS = truth(cfg["push_sms"])
 		if action != "config_set" {
+			if id == "" {
+				var suggested string
+				id, suggested, invalid = voPolicyTarget(cfg, q)
+				if invalid != nil {
+					return invalid
+				}
+				label = cmp.Or(label, suggested)
+			}
 			// The panel sends the whole form. Use it only as a template for
 			// this card; only config_set may change defaults or save_for_iccid.
 			if action == "policy_save" {
-				targetCID := strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(id), " ", ""))
-				if existing := obj(obj(old["card_policies"])[targetCID]); len(existing) > 0 {
+				if name := strings.TrimSpace(label); name != "" {
+					msg = fmt.Sprintf("已保存「%s」专属 VoWiFi 配置", name)
+				}
+				if existing := obj(obj(cfg["card_policies"])[id]); len(existing) > 0 {
 					for _, k := range voPolicyKeys {
 						if v, ok := existing[k]; ok {
 							cfg[k] = v
@@ -588,7 +666,7 @@ func voChange(action string, q M) M {
 			invalid = voPolicy(cfg, id, label, action == "policy_delete")
 			if invalid == nil {
 				old["card_policies"] = cfg["card_policies"]
-				newPushSMS = truth(voConfigFrom(old)["push_sms"])
+				newPushSMS = prevPushSMS
 			}
 			return invalid
 		}
@@ -598,7 +676,7 @@ func voChange(action string, q M) M {
 		delete(old, "preset_template")
 		maps.Copy(old, cfg)
 		delete(old, "call_mode_migrated")
-		newPushSMS = truth(voConfigFrom(old)["push_sms"])
+		newPushSMS = truth(cfg["push_sms"])
 		return nil
 	}); err != nil {
 		if !wasPending {

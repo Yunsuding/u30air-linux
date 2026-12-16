@@ -18,6 +18,7 @@ DEVICE=${MU300_DEVICE_CMD:-/opt/mu300/bin/mu300-device}
 }
 case "${1:-}" in
     --cold-start) MODE=cold ;;
+    --recover-primary) MODE=recover_primary ;;
     --standby-secondary) MODE=standby_secondary ;;
     *) echo 'Requires an explicitly prepared cold-start boot.' >&2; exit 2 ;;
 esac
@@ -80,7 +81,7 @@ if [[ $(cat /run/mu300/sim2-standby-mode 2>/dev/null || true) == 1 ]]; then
         dual=1
         if [[ ${MU300_COLD_DEFERRED:-0} != 0 ]]; then skip_standby primary_only; fi
     fi
-elif [[ $MODE == standby_secondary ]]; then
+elif [[ $MODE != cold ]]; then
     exit 0
 fi
 # stop REASON TEXT [RC]: the word for the page, the line for the log
@@ -207,6 +208,49 @@ wait_radio() {
 # started, and only if it answers. Never cycle primary SIM power, redial,
 # re-open a channel or reboot to recover from a standby failure.
 primary_verified() { [[ $(rf_level 0) == 1 && $(route_read) == 0 ]]; }
+# Called only by the dial under the same radio lock as cold start. The
+# attempted marker also covers read-only failures. Never clear it or sent.
+if [[ $MODE == recover_primary ]]; then
+    cold_owner && "$SIM_RADIO" allowed 0 || exit 1
+    case $(cat "$STATE" 2>/dev/null) in starting|primary_failed) ;; *) exit 1 ;; esac
+    if [[ ! -e /run/mu300/sim2-cold-start.sent ]]; then
+        if [[ ! -e /run/mu300-ril-handshake ]]; then
+            expect_ok main0 'AT+SMMSWAP=0' || exit 1
+            : > /run/mu300-ril-handshake
+        fi
+        level=$(rf_level 0) || exit 1
+        case $level in 0|1|2) ;; *) exit 1 ;; esac
+        response=$(at main0 'AT+CPIN?' | tr -d '\r') || exit 1
+        [[ $response == *$'+CPIN: READY\nOK' ]] || exit 1
+        expected=$(cat /etc/mu300/sim1-iccid 2>/dev/null || true)
+        if [[ -n $expected ]]; then
+            identity=$(at main0 'AT+CCID' | sed -n 's/^+CCID: *//p' | tr -d '\r" ') || exit 1
+            [[ $identity == "$expected" ]] || exit 1
+        fi
+        route=$(route_read) || exit 1
+        [[ $route == 0 || $route == 1 ]] || exit 1
+        cold_owner && "$SIM_RADIO" allowed 0 || exit 1
+        : > /run/mu300/sim2-cold-start.attempted
+        if [[ $route != 0 ]]; then
+            # If the select times out, a later read-back of 0 may still
+            # proceed to RF. Do not issue another select on an ambiguous reply.
+            ( set -C; : > /run/mu300/sim2-primary-route.sent ) 2>/dev/null || exit 1
+            directed 0 SPSWDATA && [[ $(route_read) == 0 ]] || exit 1
+        fi
+        if [[ $level != 1 ]]; then
+            cold_owner && "$SIM_RADIO" allowed 0 || exit 1
+            : > /run/mu300/sim2-cold-start.sent
+            directed 0 SFUN=4 20 && wait_radio 0 || exit 1
+        fi
+    fi
+    # A command may have completed after the client timed out. Only read
+    # back the two conditions needed for a primary dial in that case.
+    primary_verified && cold_owner && "$SIM_RADIO" allowed 0 || exit 1
+    : > /run/mu300-ril-handshake
+    : > /run/mu300/sim-radio-ready
+    standby_state primary_only
+    exit 0
+fi
 recover_primary() {
     local level
     skip_standby primary_only
@@ -228,7 +272,7 @@ standby_secondary() {
     [[ $STANDBY == 1 ]] || exit 0
     standby_owner && [[ -e /run/mu300/sim-radio-ready ]] || exit 0
     [[ $(cat "$STATE" 2>/dev/null || true) == deferred ]] || exit 0
-    ( set -C; : > "$STANDBY_ATTEMPTED" ) 2>/dev/null || exit 0
+    [[ ! -e $STANDBY_ATTEMPTED ]] || exit 0
     dual=1
     for directory in /run/mu300-at /run/mu300-at4; do
         if [[ ! -p "$directory/cmd" ]] || ! pid_alive "$directory/owner/pid"; then
@@ -247,6 +291,12 @@ standby_secondary() {
         exit 0
     fi
     if ! primary_verified; then skip_standby primary_only; exit 0; fi
+    # The broker checks can take seconds. A pause in the meantime must
+    # leave the one-shot attempt available for the next successful attach.
+    standby_owner && [[ ! -e /run/mu300/wan-user-down && ! -e /run/mu300-mobile-data-down &&
+        ! -s /run/mu300-mobile-data.suspend && ! -e /run/mu300/data-roaming-held ]] || exit 0
+    if declare -F sim_wan_up >/dev/null; then sim_wan_up sipa_eth0 || exit 0; fi
+    ( set -C; : > "$STANDBY_ATTEMPTED" ) 2>/dev/null || exit 0
     attempted_rf=1
     if ! directed 1 SFUN=4 15; then skip_standby "$command_error"
     elif ! wait_radio 1; then skip_standby timeout
@@ -305,7 +355,11 @@ for slot in main0 main1; do
         continue
     fi
     if [[ $STANDBY == 1 ]]; then
-        [[ $(rf_level 0) == 0 ]] || stop not-cold 'SIM1 is not at a verified cold baseline' 2
+        # A missing reply is retryable. Only a reported nonzero level
+        # proves this is no longer a cold start.
+        level=$(rf_level 0) || level=
+        [[ $level =~ ^[0-9]$ ]] || stop modem-silent 'SIM1 radio level unavailable'
+        [[ $level == 0 ]] || stop not-cold 'SIM1 is not at a verified cold baseline' 2
         continue
     fi
     response=$(at "$slot" 'AT+CFUN?') || stop modem-silent "$slot does not answer"

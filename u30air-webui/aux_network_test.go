@@ -44,6 +44,10 @@ func TestAuxMihomoProfileAndMembership(t *testing.T) {
 	if result := a.restore("mihomo"); !truth(result["ok"]) || puts != 2 {
 		t.Fatal(result, puts)
 	}
+	vpnPut(t, n, vpnMerged+"/panel-selection.json", "{")
+	if result := req("select", q); truth(result["ok"]) || puts != 2 || n.read(vpnMerged+"/panel-selection.json") != "{" {
+		t.Fatal("corrupt selections applied or replaced", result, puts)
+	}
 	q["node"] = "invalid"
 	if result := req("select", q); truth(result["ok"]) || puts != 2 {
 		t.Fatal(result)

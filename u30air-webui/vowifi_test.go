@@ -15,6 +15,76 @@ import (
 	"time"
 )
 
+func TestVoPolicyStableIdentity(t *testing.T) {
+	simSandbox(t)
+	commFixture(t, voConf, M{"card_policies": M{euTestA: M{"label": "first"}}})
+	var firstKey string
+	for key := range obj(voPublic(voConfig())["card_policies"]) {
+		firstKey = key
+	}
+	if r := voChange("policy_save", M{"iccid": multiSameMask, "label": "second"}); !truth(r["ok"]) {
+		t.Fatal(r)
+	}
+	before := readText(voConf)
+	for _, action := range []string{"policy_save", "policy_delete"} {
+		if r := voChange(action, M{"key": simMaskICCID(euTestA)}); truth(r["ok"]) || readText(voConf) != before {
+			t.Fatalf("%s accepted ambiguous mask", action)
+		}
+	}
+	if r := voChange("policy_save", M{"key": firstKey, "label": "updated"}); !truth(r["ok"]) ||
+		obj(obj(voConfig()["card_policies"])[euTestA])["label"] != "updated" {
+		t.Fatal("original key changed owner", r)
+	}
+	if r := voChange("policy_delete", M{"line_id": voLineID(euTestA)}); !truth(r["ok"]) {
+		t.Fatal(r)
+	}
+	before = readText(voConf)
+	if r := voChange("policy_delete", M{"key": firstKey}); truth(r["ok"]) || readText(voConf) != before {
+		t.Fatal("stale key removed the other policy")
+	}
+}
+
+func TestVoPolicyRecheckSlot(t *testing.T) {
+	simSandbox(t)
+	euCachePut(2, M{"ok": 1, "profiles_ok": true, "profiles": []M{{"iccid": euTestA, "enabled": true}}})
+	commandMock = func(_ time.Duration, _ []byte, _ string, _ ...string) (string, error) {
+		return string(commJSON(M{"ok": 1, "iccid": euTestB})), nil
+	}
+	if r := voChange("policy_save", M{"slot": 2}); truth(r["ok"]) || commFile(voConf) {
+		t.Fatal("stale cached slot identity accepted", r)
+	}
+}
+
+func TestVoPolicyCanonicalICCID(t *testing.T) {
+	commSandbox(t)
+	legacy := euTestA + "fF"
+	commFixture(t, voConf, M{"card_policies": M{legacy: M{"route_mode": "direct", "label": "legacy"}}})
+	if obj(obj(voConfig()["card_policies"])[euTestA])["label"] != "legacy" {
+		t.Error("padded legacy policy not merged on read")
+	}
+	if r := voChange("policy_save", M{"line_id": voLineID(euTestA), "config": M{"pdn_type": "ipv6"}}); !truth(r["ok"]) {
+		t.Fatal(r)
+	}
+	policies := obj(readJSON(voConf)["card_policies"])
+	if len(policies) != 1 || obj(policies[euTestA])["route_mode"] != "direct" || obj(policies[euTestA])["pdn_type"] != "ipv6" {
+		t.Error("partial edit did not migrate padded policy")
+	}
+	if r := voChange("config_set", M{"save_for_iccid": "89-ab 1234567890123456ff"}); !truth(r["ok"]) ||
+		obj(readJSON(voConf)["card_policies"])["89AB1234567890123456"] == nil {
+		t.Error("formatted ICCID not canonicalized", r)
+	}
+	commFixture(t, voConf, M{"card_policies": M{legacy: M{"label": "one"}, euTestA: M{"label": "two"}}})
+	before := readText(voConf)
+	if len(obj(voConfig()["card_policies"])) != 0 {
+		t.Error("conflicting aliases resolved to a usable policy")
+	}
+	for _, action := range []string{"config_set", "policy_save", "policy_delete"} {
+		if r := voChange(action, M{"iccid": euTestA}); truth(r["ok"]) || before != readText(voConf) {
+			t.Fatalf("%s overwrote conflicting policies", action)
+		}
+	}
+}
+
 func TestVoGoPolicyAndLegacy(t *testing.T) {
 	commSandbox(t)
 	a, b := "890123000011112222", "890123000022222222"
@@ -72,6 +142,9 @@ func TestVoCardPolicyEditsLeaveGlobalConfigUntouched(t *testing.T) {
 	commandMock = func(_ time.Duration, _ []byte, bin string, _ ...string) (string, error) {
 		if bin == "systemctl" {
 			t.Error("policy edits must not change service state")
+		}
+		if bin == voEngine {
+			return string(commJSON(M{"ok": 1, "iccid": euTestB + "F"})), nil
 		}
 		return `{"ok":1}`, nil
 	}
@@ -473,7 +546,7 @@ func TestVoGoPDNTypeConfigAndPolicy(t *testing.T) {
 
 	st := voStatus()
 	pubPols := obj(obj(st["config"])["card_policies"])
-	if str(obj(pubPols[maskB])["line_id"]) != lineB {
+	if str(obj(pubPols[maskB+"#"+lineB])["line_id"]) != lineB {
 		t.Fatalf("voPublic missing line_id on policy: %v", pubPols)
 	}
 	checkPhone := func(src M) {

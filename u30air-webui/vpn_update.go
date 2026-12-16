@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -48,13 +49,27 @@ func vpnFileSHA(path string) string {
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
-func (n *vpnNetwork) localInfo() vpnMap {
-	local := vpnMap{"installed": false, "bin_path": vpnExtra + "/bin/mihomo", "version": "", "go_version": "", "build_tags": "", "bin_size": 0, "rss_mb": nil}
+func (n *vpnNetwork) mihomoBinary() (string, os.FileInfo) {
 	for _, path := range []string{vpnExtra + "/bin/mihomo", "/opt/mu300/bin/mihomo", "/usr/local/bin/mihomo"} {
-		file, err := os.Stat(n.path(path))
-		if err != nil || !file.Mode().IsRegular() || file.Mode()&0111 == 0 {
+		binary, err := exec.LookPath(n.path(path))
+		if err != nil {
 			continue
 		}
+		if file, err := os.Stat(binary); err == nil && file.Mode().IsRegular() {
+			return path, file
+		}
+	}
+	return "", nil
+}
+
+func (n *vpnNetwork) testMihomoConfig(binary, config string) error {
+	_, err := n.cmd(12, binary, "-t", "-d", n.path(vpnCache), "-f", config)
+	return err
+}
+
+func (n *vpnNetwork) localInfo() vpnMap {
+	local := vpnMap{"installed": false, "bin_path": vpnExtra + "/bin/mihomo", "version": "", "go_version": "", "build_tags": "", "bin_size": 0, "rss_mb": nil}
+	if path, file := n.mihomoBinary(); file != nil {
 		local["installed"] = true
 		local["bin_path"] = path
 		local["bin_size"] = file.Size()
@@ -62,7 +77,6 @@ func (n *vpnNetwork) localInfo() vpnMap {
 		local["version"] = vpnMatch(vpnVersionRE, text)
 		local["go_version"] = vpnMatch(regexp.MustCompile("(go[0-9]+\\.[0-9]+(?:\\.[0-9]+)?)"), text)
 		local["build_tags"] = vpnMatch(regexp.MustCompile("Use tags:\\s*([^\\r\\n]+)"), text)
-		break
 	}
 	if pids, _ := n.pids(); len(pids) > 0 {
 		kb := vpnInt(vpnMatch(regexp.MustCompile("VmRSS:\\s*([0-9]+)"), n.read("/proc/"+pids[0]+"/status")))
@@ -117,6 +131,7 @@ func (n *vpnNetwork) engines(result vpnMap) vpnMap {
 	}
 	return result
 }
+
 var vpnUpdateClient = vpnHTTPClient
 
 func vpnRelease(repo string) (vpnMap, error) {
@@ -432,7 +447,7 @@ func (n *vpnNetwork) stageKernel(dir, target, version string) (string, error) {
 		return "", e
 	}
 	if vpnExists(n.path(vpnRuntime)) && vpnExists(n.path(vpnCache)) {
-		if _, e = n.cmd(12, path, "-t", "-d", n.path(vpnCache), "-f", n.path(vpnRuntime)); e != nil {
+		if e = n.testMihomoConfig(path, n.path(vpnRuntime)); e != nil {
 			e = fmt.Errorf("新内核对当前配置的预检未通过")
 			return "", e
 		}

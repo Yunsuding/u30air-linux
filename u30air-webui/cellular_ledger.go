@@ -199,7 +199,11 @@ func simSwapLedger(cid string, slot int) error {
 		}
 		return nil
 	}
-	profile := obj(obj(simCardDB()["cards"])[cid])
+	db, err := simReadCardDB()
+	if err != nil {
+		return err
+	}
+	profile := obj(obj(db["cards"])[cid])
 	newConf, e := simReadFile(filepath.Join(arch, "conf"), simInitialConf(profile, device))
 	if e != nil {
 		return e
@@ -326,7 +330,7 @@ func simApplyChanges(cid string, slotHint int, profile M, changes map[string]str
 			failed[k] = "活动卡发生变化"
 			continue
 		}
-		if live[key] == v {
+		if current, found := live[key]; found && current == v {
 			continue
 		}
 		if key == "CUT" || key == "DAILY_CUT" {
@@ -351,11 +355,10 @@ func simApplyChanges(cid string, slotHint int, profile M, changes map[string]str
 	if writeAtomic(archive, data, 0644) != nil {
 		failed["archive"] = "无法确认活动卡或归档失败"
 	}
-	if requireActive {
-		for k, want := range changes {
-			if key := strings.ToLower(k); confirmed[k] != want && failed[key] == nil {
-				failed[key] = "回读与设定值不一致"
-			}
+	for k, want := range changes {
+		got, found := confirmed[k]
+		if key := strings.ToLower(k); (!found || got != want) && failed[key] == nil {
+			failed[key] = "回读与设定值不一致"
 		}
 	}
 	return failed
@@ -406,7 +409,11 @@ func simSaveCard(q M) M {
 		}
 	}
 	simDBLock.Lock()
-	db := simCardDB()
+	db, err := simReadCardDB()
+	if err != nil {
+		simDBLock.Unlock()
+		return failure("卡片档案读取失败，已保留原文件")
+	}
 	cards := obj(db["cards"])
 	prev := obj(cards[cid])
 	p := maps.Clone(prev)
@@ -466,7 +473,7 @@ func simSaveCard(q M) M {
 	}
 	p["updated_at"] = time.Now().Unix()
 	cards[cid] = p
-	err := saveJSON(simCardsFile, db)
+	err = saveJSON(simCardsFile, db)
 	simDBLock.Unlock()
 	if err != nil {
 		return failure("卡片档案保存失败")
@@ -487,21 +494,25 @@ func simSaveCard(q M) M {
 		}
 	}
 	simDBLock.Lock()
-	db = simCardDB()
-	p = obj(obj(db["cards"])[cid])
-	delete(p, "traffic_pending")
-	delete(p, "traffic_archive_pending")
-	if len(pending) > 0 {
-		p["traffic_pending"] = slices.Sorted(maps.Keys(pending))
-	}
-	if failed["archive"] != nil {
-		p["traffic_archive_pending"] = true
-	}
-	if saveJSON(simCardsFile, db) != nil {
-		failed["traffic_pending"] = "待同步项目保存失败"
+	db, err = simReadCardDB()
+	if current, ok := obj(db["cards"])[cid].(M); err != nil || !ok {
+		failed["traffic_pending"] = "无法重新读取卡片档案，未更新待同步项目"
+	} else {
+		delete(current, "traffic_pending")
+		delete(current, "traffic_archive_pending")
+		if len(pending) > 0 {
+			current["traffic_pending"] = slices.Sorted(maps.Keys(pending))
+		}
+		if failed["archive"] != nil {
+			current["traffic_archive_pending"] = true
+		}
+		if saveJSON(simCardsFile, db) != nil {
+			failed["traffic_pending"] = "待同步项目保存失败"
+		} else {
+			result["profile"] = current
+		}
 	}
 	simDBLock.Unlock()
-	result["profile"] = p
 	if len(failed) > 0 {
 		msg := "SIM 卡片档案已保存，流量策略同步失败：" + strings.Join(slices.Sorted(maps.Keys(failed)), "、")
 		result["ok"], result["partial"], result["traffic_failed"], result["error"], result["msg"] = 0, true, failed, msg, msg

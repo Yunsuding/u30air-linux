@@ -215,7 +215,10 @@ func (n *vpnNetwork) selectNode(id, group, node string) vpnMap {
 		return vpnError("无效的配置、策略组或节点名称")
 	}
 	dir := vpnProfiles + "/" + id
-	saved := vpnReadMap(n.path(dir + "/panel-selection.json"))
+	saved, err := readJSONObject(n.path(dir + "/panel-selection.json"))
+	if err != nil {
+		return vpnError("节点选择记录读取失败，已保留原文件")
+	}
 	saved[group] = node
 	live := n.live(id)
 	paths := []string{dir + "/config.yaml"}

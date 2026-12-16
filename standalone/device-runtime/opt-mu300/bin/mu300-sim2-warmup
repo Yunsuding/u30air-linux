@@ -46,48 +46,9 @@ say() { logger -t mu300-sim "$*" 2>/dev/null || true; }
 DEFERRED=0
 [[ ${1:-} != --deferred ]] || DEFERRED=1
 atomic() { local t; t=$(mktemp "$1.XXXXXX") && printf '%s\n' "$2" > "$t" && mv -f "$t" "$1"; }
-# Only boot-prep can arm this boot. Never promote a running or deferred
-# single-radio session because somebody changed next boot's preference.
-STANDBY=0
-STATE=/run/mu300/sim2-standby-state
-if [[ $(cat /run/mu300/sim2-standby-mode 2>/dev/null || true) == 1 ]]; then
-    STANDBY=1
-    [[ "$SLOT" == 0 ]] || { atomic "$STATE" not_cold; exit 1; }
-    if [[ -e /run/mu300/sim-radio-ready ]]; then exit 0; fi
-    [[ ! -e /run/mu300/sim2-cold-start.attempted ]] || exit 1
-    atomic "$STATE" starting
-fi
+uptime_s() { cut -d. -f1 /proc/uptime 2>/dev/null || date +%s; }
 SIM_RADIO=${MU300_SIM_RADIO_BIN:-/opt/mu300/bin/mu300-sim-radio}
 rf_off() { [[ -x $SIM_RADIO ]] && ! "$SIM_RADIO" allowed "$SLOT" 2>/dev/null; }
-put_off() {
-    rm -f "$PENDING"
-    atomic "$CHECK" kept
-    [[ $STANDBY == 0 ]] || atomic "$STATE" radio_disabled
-    say "SIM$((SLOT+1)): its radio is switched off in its settings; the cold start waits until it is switched on"
-    exit 0
-}
-if [[ $DEFERRED == 1 && -e /run/mu300/sim-radio-ready ]]; then exit 0; fi
-# A second run in one boot is the AT service restarted by hand: the owners were closed and opened again, and the
-# cold start cannot be repeated. Nothing is concluded from it and no setting is changed.
-if [[ -e /run/mu300/sim2-cold-start.attempted ]]; then
-    : > /run/mu300/sim-active-unknown
-    say "the AT service was restarted in a dual-SIM boot: the radio state is unknown, reboot"
-    exit 1
-fi
-MU300_EXPECT_CCID=$(cat /etc/mu300/sim$((SLOT+1))-iccid 2>/dev/null || true)
-export MU300_EXPECT_CCID
-uptime_s() { cut -d. -f1 /proc/uptime 2>/dev/null || date +%s; }
-if rf_off; then
-    [[ $STANDBY == 0 ]] || atomic "$STATE" radio_disabled
-    [[ $DEFERRED == 0 ]] || { echo "SIM$((SLOT+1)): its radio is still switched off in its settings" >&2; exit 1; }
-    put_off
-fi
-broker_ready() {
-    local directory=$1 owner
-    [[ -p "$directory/cmd" && -s "$directory/owner/pid" ]] || return 1
-    owner=$(cat "$directory/owner/pid")
-    [[ "$owner" =~ ^[0-9]+$ ]] && kill -0 "$owner" 2>/dev/null
-}
 # settings_to_sim1 REASON: SIM1 without live switching from the next boot on, the reason for the page. The pending
 # marker goes only when both settings were written: left there, it makes the next boot a SIM1 boot all the same.
 settings_to_sim1() {
@@ -109,6 +70,87 @@ restart_for_sim1() {
     while [[ -r /proc/uptime && $(uptime_s) -lt ${MU300_SIM_REBOOT_AFTER:-120} ]]; do sleep 5; done
     sync 2>/dev/null || true
     exec $REBOOT
+}
+if [[ ${1:-} == --check-data ]]; then
+    # This worker has its own systemd lifetime. A restart retains the deadline.
+    [[ $SLOT == 1 && ! -e /run/mu300/sim2-standby-mode && -e /run/mu300/sim-radio-ready ]] || exit 0
+    read -r phase end < "$CHECK" || exit 0
+    wait=$(sim_cfg_data_wait)
+    if [[ $wait == 0 ]]; then atomic "$CHECK" off; exit 0; fi
+    case $phase in
+        pending)
+            now=$(uptime_s)
+            [[ $now =~ ^[0-9]+$ ]] || exit 1
+            end=$((now + 10#$wait)) ;;
+        waiting) [[ $end =~ ^[0-9]+$ ]] || exit 1 ;;
+        *) exit 0 ;;
+    esac
+    atomic "$CHECK" "waiting $end"
+    while :; do
+        # Do not carry a trial across a live switch or changed boot choice.
+        [[ "$(cat /run/mu300/sim-slot 2>/dev/null)" == 1 && "$(sim_cfg_default 2>/dev/null)" == 1 &&
+           ! -e /run/mu300/sim-switching ]] || { atomic "$CHECK" off; exit 0; }
+        if sim_seen 1 || sim_wan_up sipa_eth8; then
+            sim_seen_add 1 || true
+            atomic "$CHECK" confirmed
+            say "SIM2 has mobile data: remembered, and not checked again"
+            exit 0
+        fi
+        [[ $(uptime_s) -lt $end ]] || break
+        sleep 2
+    done
+    # No verdict on a card whose data nobody was trying to bring up: taken down by hand, switched off in the settings,
+    # suspended by mu300-power, in the middle of a live switch, or held back because it is roaming with data roaming
+    # off (mobile-data, FINDINGS 120: registered, and no data on purpose).
+    if sim_wan_held_down || rf_off || [[ -e /run/mu300-mobile-data-down || -s /run/mu300-mobile-data.suspend || -e /run/mu300/sim-switching ]] ||
+       [[ -e /run/mu300/data-roaming-held ]] ||
+       [[ "$(uci -q get network.wan.auto 2>/dev/null || true)" == 0 || "$(uci -q get network.wan.disabled 2>/dev/null || true)" == 1 ]]; then
+        atomic "$CHECK" kept
+        say "SIM2 has no mobile data, but the connection was off: the choice is kept"
+        exit 0
+    fi
+    atomic "$CHECK" failed
+    settings_to_sim1 no-data
+    restart_for_sim1 "SIM2 got no mobile data within $wait s of being chosen"
+fi
+# Only boot-prep can arm this boot. Never promote a running or deferred
+# single-radio session because somebody changed next boot's preference.
+STANDBY=0
+STATE=/run/mu300/sim2-standby-state
+if [[ $(cat /run/mu300/sim2-standby-mode 2>/dev/null || true) == 1 ]]; then
+    STANDBY=1
+    [[ "$SLOT" == 0 ]] || { atomic "$STATE" not_cold; exit 1; }
+    if [[ -e /run/mu300/sim-radio-ready ]]; then exit 0; fi
+    [[ ! -e /run/mu300/sim2-cold-start.attempted ]] || exit 1
+    atomic "$STATE" starting
+fi
+put_off() {
+    rm -f "$PENDING"
+    atomic "$CHECK" kept
+    [[ $STANDBY == 0 ]] || atomic "$STATE" radio_disabled
+    say "SIM$((SLOT+1)): its radio is switched off in its settings; the cold start waits until it is switched on"
+    exit 0
+}
+if [[ $DEFERRED == 1 && -e /run/mu300/sim-radio-ready ]]; then exit 0; fi
+# A second run in one boot is the AT service restarted by hand: the owners were closed and opened again, and the
+# cold start cannot be repeated. Nothing is concluded from it and no setting is changed.
+if [[ -e /run/mu300/sim2-cold-start.attempted ]]; then
+    : > /run/mu300/sim-active-unknown
+    say "the AT service was restarted in a dual-SIM boot: the radio state is unknown, reboot"
+    exit 1
+fi
+MU300_EXPECT_CCID=$(cat /etc/mu300/sim$((SLOT+1))-iccid 2>/dev/null || true)
+export MU300_EXPECT_CCID
+if rf_off; then
+    [[ $STANDBY == 0 ]] || atomic "$STATE" radio_disabled
+    [[ $DEFERRED == 0 ]] || { echo "SIM$((SLOT+1)): its radio is still switched off in its settings" >&2; exit 1; }
+    put_off
+fi
+broker_ready() {
+    local directory=$1 owner
+    [[ -p "$directory/cmd" && -s "$directory/owner/pid" ]] || return 1
+    owner=$(cat "$directory/owner/pid")
+    [[ "$owner" =~ ^[0-9]+$ ]] && kill -0 "$owner" 2>/dev/null
 }
 fallback() {  # fallback REASON: see 2. above
     local reason=$1
@@ -206,31 +248,6 @@ rm -f "$PENDING" /run/mu300/sim-active-unknown
 if sim_seen 1; then atomic "$CHECK" confirmed; exit 0; fi
 wait=$(sim_cfg_data_wait)
 if [[ "$wait" == 0 ]]; then atomic "$CHECK" off; exit 0; fi
-end=$(( $(uptime_s) + wait ))
-atomic "$CHECK" "waiting $end"
-while :; do
-    if sim_wan_up sipa_eth8; then
-        sim_seen_add 1 || true
-        atomic "$CHECK" confirmed
-        say "SIM2 has mobile data: remembered, and not checked again"
-        exit 0
-    fi
-    # the user moved on: another card now (a live switch), or SIM1 chosen for the next boot
-    [[ "$(cat /run/mu300/sim-slot 2>/dev/null)" == 1 && "$(sim_cfg_default 2>/dev/null)" == 1 ]] || {
-        atomic "$CHECK" off; exit 0; }
-    [[ $(uptime_s) -lt $end ]] || break
-    sleep 2
-done
-# No verdict on a card whose data nobody was trying to bring up: taken down by hand, switched off in the settings,
-# suspended by mu300-power, in the middle of a live switch, or held back because it is roaming with data roaming
-# off (mobile-data, FINDINGS 120: registered, and no data on purpose).
-if sim_wan_held_down || [[ -s /run/mu300-mobile-data.suspend || -e /run/mu300/sim-switching ]] ||
-   [[ -e /run/mu300/data-roaming-held ]] ||
-   [[ "$(uci -q get network.wan.auto 2>/dev/null || true)" == 0 || "$(uci -q get network.wan.disabled 2>/dev/null || true)" == 1 ]]; then
-    atomic "$CHECK" kept
-    say "SIM2 has no mobile data, but the connection was off: the choice is kept"
-    exit 0
-fi
-atomic "$CHECK" failed
-settings_to_sim1 no-data
-restart_for_sim1 "SIM2 got no mobile data within $wait s of being chosen"
+# The first dial schedules the worker. Never wait for data in the
+# Before=mu300-mobile-data.service warm-up unit.
+atomic "$CHECK" pending

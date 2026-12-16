@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -146,7 +147,15 @@ func TestProvisionMigratesLegacyClientPolicies(t *testing.T) {
 func TestProvisionLocalReleaseIfPresent(t *testing.T) {
 	root := filepath.Join("..", "..")
 	if _, err := os.Stat(filepath.Join(root, "device-backups/offline-bundles", provisionVPNBundle)); os.IsNotExist(err) {
-		t.Skip("offline package not present")
+		// Exercise the checked-in overlay even on hosts without the optional bundle.
+		files, err := provisionExtras(root, false, "")
+		if err != nil || len(files[provisionExtrasDir+"vpn/hooks/link"]) == 0 {
+			t.Fatal("invalid local VPN overlay", err)
+		}
+		if _, err := provisionExtras(root, true, ""); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("expected missing local VPN bundle", err)
+		}
+		return
 	}
 	files, e := provisionExtras(root, true, "")
 	if e != nil {

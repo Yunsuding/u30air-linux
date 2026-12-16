@@ -121,7 +121,7 @@ func TestCommVoiceQueueRecovery(t *testing.T) {
 	commFixture(t, commConf, M{"enabled": true, "tg_bot_token": "mock", "tg_chat_id": "1"})
 	commFixture(t, voEvents, `{"category":"sms","created_at":1,"otp_code":"123456","title":"expired"}
 {"category":"call","voice_msg_id":"old","title":"old"}
-{"category":"call","voice_msg_id":"present","title":"new"}`)
+{"category":"call","voice_msg_id":"present","line_id":"1234567890abcdef12345678","title":"new"}`)
 	commFixture(t, voMessages, "malformed")
 	commDrainVoice()
 	if !commFile(voEvents+".draining") || pushStats()["pending"] != 0 {
@@ -238,7 +238,7 @@ func TestPushDeliverIncludesCardAttribution(t *testing.T) {
 		}
 		return 200, M{"code": 200}
 	}
-	meta := M{"card_label": "Carrier A", "card_phone": "****1111", "iccid_masked": "890100••••1111"}
+	meta := M{"card_label": "Carrier A", "card_phone": "****1111", "iccid_masked": simMaskICCID(euTestA), "line_id": voLineID(euTestA)}
 	if r := commPush("Carrier A SMS", "Your OTP is 001234", "sms", "001234", meta, false); !truth(r["ok"]) {
 		t.Fatal(r)
 	}
@@ -567,7 +567,7 @@ func TestCommPerCardRoutingAcrossSourcesAndAmbiguity(t *testing.T) {
 		}
 	}
 
-	// 2. VoWiFi inbound SMS with line_id routes to esim1.invalid; ambiguous mask-only event falls back to global.
+	// 2. A stable line ID disambiguates identical masks. A mask alone cannot.
 	sent = nil
 	msgTime := time.Now().UnixMilli()
 	imsRow := M{
@@ -586,8 +586,8 @@ func TestCommPerCardRoutingAcrossSourcesAndAmbiguity(t *testing.T) {
 
 	sent = nil
 	rAmb := commPush("Ambiguous Mask", "hello", "sms", "", M{"iccid_masked": simMaskICCID(cidEsim1)}, false)
-	if !truth(rAmb["ok"]) || truth(rAmb["scoped"]) || len(sent) != 1 || sent[0]["endpoint"] != "https://global.invalid/hook" {
-		t.Fatalf("ambiguous masked card must fall back to global, got res=%v sent=%v", rAmb, sent)
+	if truth(rAmb["ok"]) || len(sent) != 0 || str(rAmb["error"]) == "" {
+		t.Fatalf("ambiguous masked card must stop forwarding, got res=%v sent=%v", rAmb, sent)
 	}
 
 	// 3. Queued retry item for SIM 1 is discarded cleanly if SIM 1's route changes before drain.

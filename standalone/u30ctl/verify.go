@@ -33,16 +33,33 @@ echo '目标设备和依赖检查通过'
 `
 
 func (d *device) verifyWeb(root, port string, live bool) error {
-	return d.checkWeb(context.Background(), root, port, live, nil)
+	return d.checkWeb(context.Background(), root, port, live, nil, "")
 }
 
-func (d *device) checkWeb(ctx context.Context, root, port string, live bool, restored []byte) error {
+func (d *device) checkWeb(ctx context.Context, root, port string, live bool, restored []byte, identity string) error {
+	if port == "18081" && identity == "" {
+		return errors.New("缺少影子实例身份，拒绝登录")
+	}
 	cfg, e := loadEnv(root)
 	if e != nil {
 		return e
 	}
 	tr := &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-		return d.client.DialContext(ctx, network, addr)
+		// Check both sides of every new tunnel, including HTTP reconnects.
+		// No request bytes are written until the transport receives the connection.
+		if identity != "" {
+			if _, err := d.output(identity); err != nil {
+				return nil, fmt.Errorf("影子实例身份或监听端口未确认，拒绝登录: %w", err)
+			}
+		}
+		conn, err := d.client.DialContext(ctx, network, addr)
+		if err == nil && identity != "" {
+			if _, err = d.output(identity); err != nil {
+				conn.Close()
+				return nil, fmt.Errorf("影子实例身份或监听端口发生变化，拒绝登录: %w", err)
+			}
+		}
+		return conn, err
 	}}
 	defer tr.CloseIdleConnections()
 	jar, _ := cookiejar.New(nil)
@@ -165,12 +182,30 @@ func (d *device) checkWeb(ctx context.Context, root, port string, live bool, res
 	}
 	return nil
 }
+func shadowIdentity(unit, bin, sum string) string {
+	return "unit=" + shellQuote(unit) + "\nbin=" + shellQuote(bin) + "\nexpected=" + shellQuote(sum) + `
+test "$(systemctl show -p Transient --value "$unit")" = yes
+test "$(systemctl show -p ActiveState --value "$unit")" = active
+pid=$(systemctl show -p MainPID --value "$unit")
+case "$pid" in ''|0|*[!0-9]*) exit 1;; esac
+test "/proc/$pid/exe" -ef "$bin"
+sum=$(sha256sum "/proc/$pid/exe")
+test "${sum%% *}" = "$expected"
+listeners=$(ss -H -ltnp 'sport = :18081')
+printf '%s\n' "$listeners" | awk -v pid="$pid" '
+ NR == 1 && $1 == "LISTEN" && $4 == "127.0.0.1:18081" && NF == 6 &&
+ $6 ~ /^users:[(][(]"[^"]+",pid=[0-9]+,fd=[0-9]+[)][)]$/ && index($6, ",pid=" pid ",") { ok=1 }
+ END { exit !(NR == 1 && ok) }'
+test "$(systemctl show -p MainPID --value "$unit")" = "$pid"
+`
+}
+
 func (d *device) shadow(root string, files release) error {
 	dir, e := d.stage()
 	if e != nil {
 		return e
 	}
-	unit := "u30air-shadow-" + filepath.Base(dir)
+	unit := "u30air-shadow-" + filepath.Base(dir) + ".service"
 	defer d.output("systemctl stop " + unit + " 2>/dev/null || :; rm -rf -- " + dir)
 	payload, e := release{panelBin: files[panelBin]}.archive()
 	if e != nil {
@@ -192,7 +227,8 @@ func (d *device) shadow(root string, files release) error {
 	if e = waitHTTPReady(d.client.DialContext, "18081", 6*time.Second); e != nil {
 		return e
 	}
-	if e = d.verifyWeb(root, "18081", false); e != nil {
+	identity := shadowIdentity(unit, bin, digest(files[panelBin]))
+	if e = d.checkWeb(context.Background(), root, "18081", false, nil, identity); e != nil {
 		return e
 	}
 	current, e := d.output(pid)

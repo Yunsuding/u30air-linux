@@ -20,6 +20,61 @@ import (
 	simcard "github.com/damonto/wwan-go/sim/card"
 )
 
+func TestSingleATFullFIFOReleasesLocks(t *testing.T) {
+	root := t.TempDir()
+	r := newATFIFOReaderAt(2, root)
+	run := filepath.Join(root, "run/mu300")
+	for _, dir := range []string{run, r.atDir} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(run, "sim-slot"), []byte("0\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(r.cmdFIFO, 0600); err != nil {
+		t.Fatal(err)
+	}
+	fd, err := syscall.Open(r.cmdFIFO, syscall.O_RDWR|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Close(fd)
+	block := make([]byte, os.Getpagesize())
+	for {
+		if _, err := syscall.Write(fd, block); errors.Is(err, syscall.EAGAIN) {
+			break
+		} else if err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := r.ReadIMEI(ctx)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "FIFO") {
+			t.Fatal("expected a failed FIFO write", err)
+		}
+	case <-ctx.Done():
+		// Unstick a regressed blocking writer before ending the test.
+		_, _ = syscall.Read(fd, block)
+		t.Fatal("AT write blocked on full FIFO")
+	}
+	if _, err := os.Stat(r.atLockDir); !os.IsNotExist(err) {
+		t.Fatal("AT lock still present", err)
+	}
+	f, err := acquireEuiccFlock(t.Context(), filepath.Join(run, "euicc.lock"), 0)
+	if err != nil {
+		t.Fatal("eUICC lock still held", err)
+	}
+	f.Close()
+}
+
 func TestProfileLeaseAndFIFO(t *testing.T) {
 	root := t.TempDir()
 	r := newATFIFOReaderAt(2, root)

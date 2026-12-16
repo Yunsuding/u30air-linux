@@ -15,11 +15,20 @@ import (
 type vpnSource struct{ id, name, group, url, interval, updated string }
 
 func (n *vpnNetwork) sources() []vpnSource {
+	return n.sourcesWith(nil)
+}
+
+// A refresh must plan against the proposed subscriptions before replacing any
+// files. Keep the same directory order and legacy fallback as a disk-only merge.
+func (n *vpnNetwork) sourcesWith(pending map[string]vpnPending) []vpnSource {
 	var out []vpnSource
 	for _, root := range []string{vpnSubscriptions, vpnProfiles} {
 		entries, _ := os.ReadDir(n.path(root))
 		for _, e := range entries {
 			id := e.Name()
+			if _, replaced := pending[id]; replaced {
+				continue
+			}
 			if !e.IsDir() || !vpnIDPattern.MatchString(id) && !(root == vpnSubscriptions && vpnSubID.MatchString(id)) {
 				continue
 			}
@@ -39,6 +48,12 @@ func (n *vpnNetwork) sources() []vpnSource {
 				}
 			}
 			out = append(out, source)
+		}
+		if len(pending) > 0 {
+			for _, p := range pending {
+				out = append(out, p.s)
+			}
+			slices.SortFunc(out, func(a, b vpnSource) int { return strings.Compare(a.id, b.id) })
 		}
 		if len(out) > 0 {
 			break
@@ -84,9 +99,13 @@ func (n *vpnNetwork) inputDigest() string {
 	return vpnSHA(canonical.Bytes())
 }
 func (n *vpnNetwork) hasOverlay(ov vpnMap) bool {
+	return n.hasOverlayWith(ov, nil)
+}
+
+func (n *vpnNetwork) hasOverlayWith(ov vpnMap, pending map[string]vpnPending) bool {
 	for _, role := range []string{"home", "direct", "backup"} {
 		id := vpnStr(vpnObj(vpnObj(ov["sources"])[role])["id"])
-		if vpnIDPattern.MatchString(id) && vpnExists(n.path(vpnProfiles+"/"+id+"/config.yaml")) {
+		if vpnIDPattern.MatchString(id) && (pending[id].text != "" || vpnExists(n.path(vpnProfiles+"/"+id+"/config.yaml"))) {
 			return true
 		}
 	}
@@ -223,13 +242,23 @@ func (p *vpnPlan) order() {
 		g.nodes = vpnNodeFirst(g.nodes, selected)
 	}
 }
-func (n *vpnNetwork) plan() (vpnPlan, error) {
-	p := vpnPlan{used: map[string]bool{"DIRECT": true, "REJECT": true}, selections: vpnReadMap(n.path(vpnMerged + "/panel-selection.json"))}
+func (n *vpnNetwork) plan(pending map[string]vpnPending) (vpnPlan, error) {
+	saved, err := readJSONObject(n.path(vpnMerged + "/panel-selection.json"))
+	if err != nil {
+		return vpnPlan{}, fmt.Errorf("节点选择记录读取失败，已保留原文件")
+	}
+	p := vpnPlan{used: map[string]bool{"DIRECT": true, "REJECT": true}, selections: saved}
 	ov := n.overlay()
 	specs := vpnObj(ov["sources"])
-	sources := n.sources()
+	sources := n.sourcesWith(pending)
+	sourceText := func(id string) string {
+		if text := pending[id].text; text != "" {
+			return text
+		}
+		return n.read(vpnProfiles + "/" + id + "/config.yaml")
+	}
 	exclude := map[string]bool{}
-	if len(specs) > 0 && (n.hasOverlay(ov) || len(sources) == 0 || vpnExists(n.path(vpnMerged+"/config.yaml"))) {
+	if len(specs) > 0 && (n.hasOverlayWith(ov, pending) || len(sources) == 0 || vpnExists(n.path(vpnMerged+"/config.yaml"))) {
 		p.overlay = ov
 		for i, role := range []string{"home", "direct", "backup"} {
 			spec := vpnObj(specs[role])
@@ -242,8 +271,8 @@ func (n *vpnNetwork) plan() (vpnPlan, error) {
 			}
 			exclude[id] = true
 			group := vpnOr(vpnStr(spec["group"]), id)
-			text := n.read(vpnProfiles + "/" + id + "/config.yaml")
-			if role == "home" && !vpnExists(n.path(vpnProfiles+"/"+id+"/config.yaml")) && n.meta(vpnMerged + "/meta")["SOURCE"] != "merged" {
+			text := sourceText(id)
+			if role == "home" && text == "" && !vpnExists(n.path(vpnProfiles+"/"+id+"/config.yaml")) && n.meta(vpnMerged + "/meta")["SOURCE"] != "merged" {
 				old := n.read(vpnMerged + "/config.yaml")
 				if old != "" && !strings.Contains(old, group) {
 					text = old
@@ -251,6 +280,9 @@ func (n *vpnNetwork) plan() (vpnPlan, error) {
 				}
 			}
 			doc := vpnParseYAML(text)
+			if err := doc.validateProxies(); err != nil {
+				return p, err
+			}
 			if role == "backup" && len(doc.proxies) == 0 {
 				delete(p.selections, group)
 				continue
@@ -270,7 +302,10 @@ func (n *vpnNetwork) plan() (vpnPlan, error) {
 		if exclude[s.id] {
 			continue
 		}
-		doc := vpnParseYAML(n.read(vpnProfiles + "/" + s.id + "/config.yaml"))
+		doc := vpnParseYAML(sourceText(s.id))
+		if err := doc.validateProxies(); err != nil {
+			return p, err
+		}
 		if len(doc.proxies) == 0 {
 			continue
 		}
@@ -446,14 +481,48 @@ func (n *vpnNetwork) render(p vpnPlan, rules []string) string {
 	b.WriteString("sniffer:\n  enable: true\n  parse-pure-ip: true\n  override-destination: false\n  sniff:\n    HTTP:\n      ports: [80]\n      override-destination: false\n    TLS:\n      ports: [443, 8443]\n    QUIC:\n      ports: [443, 8443]\n")
 	return b.String()
 }
+func (n *vpnNetwork) preflightMerged(yaml string) error {
+	binary, _ := n.mihomoBinary()
+	if binary == "" {
+		return nil
+	}
+	f, err := os.CreateTemp(n.path(vpnBase), ".panel-check-*.yaml")
+	if err != nil {
+		return errors.New("无法创建融合配置预检文件")
+	}
+	defer os.Remove(f.Name())
+	_, err = f.WriteString(yaml)
+	if errors.Join(err, f.Close()) != nil {
+		return errors.New("无法写入融合配置预检文件")
+	}
+	if n.testMihomoConfig(n.path(binary), f.Name()) != nil {
+		// The engine's diagnostics can contain subscription credentials.
+		return errors.New("Mihomo 融合配置预检失败，已保留原配置")
+	}
+	return nil
+}
+
 func (n *vpnNetwork) mergeLocked(live bool) vpnMap {
-	p, err := n.plan()
+	return n.mergePending(live, nil, nil)
+}
+
+func (n *vpnNetwork) mergePending(live bool, pending map[string]vpnPending, persist func() error) vpnMap {
+	p, err := n.plan(pending)
 	if err != nil {
 		return vpnMap{"ok": 0, "stage": "generate", "error": err.Error(), "applied": false}
 	}
 	rules, def, count, err := n.rules(p)
 	if err != nil {
 		return vpnMap{"ok": 0, "stage": "generate", "error": err.Error(), "applied": false}
+	}
+	yaml := n.render(p, rules)
+	if err := n.preflightMerged(yaml); err != nil {
+		return vpnMap{"ok": 0, "stage": "preflight", "error": err.Error(), "applied": false}
+	}
+	if persist != nil {
+		if err := persist(); err != nil {
+			return vpnError(err)
+		}
 	}
 	groups := []vpnMap{}
 	names := []string{}
@@ -488,7 +557,7 @@ func (n *vpnNetwork) mergeLocked(live bool) vpnMap {
 			return vpnError(errors.Join(err, migration.finish(true)))
 		}
 	}
-	result := n.saveMerged(n.render(p, rules), title, p.selections, live)
+	result := n.saveMerged(yaml, title, p.selections, live)
 	if err := migration.finish(!truth(result["ok"])); err != nil {
 		return vpnError(err)
 	}

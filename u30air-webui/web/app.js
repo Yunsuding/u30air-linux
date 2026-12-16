@@ -1,7 +1,7 @@
 // U30 Air WebUI — Core Shell, Global Event Delegation & Lazy ES Module Loader
 // Strict CSP compatible (script-src 'self', zero inline event attributes, zero personal strings)
 
-const MODULE_VERSIONS = {"cellular_sim.js": "439035a2", "esim_vowifi.js": "fc3b44ae", "lan_wifi.js": "5770e949", "power_system.js": "6f0257c9", "sms_comm.js": "d2fa7d74", "voice_pcm.js": "340a7634", "vpn.js": "8013880c"};
+const MODULE_VERSIONS = {"cellular_sim.js": "439035a2", "esim_vowifi.js": "5e227bc4", "lan_wifi.js": "5770e949", "power_system.js": "6f0257c9", "sms_comm.js": "d2fa7d74", "voice_pcm.js": "340a7634", "vpn.js": "8013880c"};
 const PANEL_VERSIONS = {"at.html": "d3d34509", "backup.html": "04963466", "esim.html": "06c073e8", "network.html": "ac371221", "power.html": "73e4662a", "sms.html": "aa48cf3d", "system.html": "e71aeacd", "traffic.html": "649b7532", "update.html": "fd3184a3", "vpn.html": "222f16e7", "wifi.html": "88000484"};
 
 // Network, eSIM and IMS are loaded independently. A save invalidates reads

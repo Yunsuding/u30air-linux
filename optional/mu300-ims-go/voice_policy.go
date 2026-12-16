@@ -31,7 +31,7 @@ type voicePlan struct {
 	reject, record bool
 	localOnly      bool
 	slot           int
-	iccid          string
+	iccid, lineID  string
 	armedUntil     int64
 }
 
@@ -47,61 +47,69 @@ func (m *DaemonManager) armVoice(seconds int) map[string]any {
 	return map[string]any{"ok": 1, "voice_otp_until": until, "remaining_sec": seconds}
 }
 
-func callerAllowed(list, caller string) bool {
-	return matchCaller(list, caller, false)
+// Keep the full digit string. Only + and 00 mark an international number.
+// An invalid entry must never become a wildcard, including in old configs.
+func voiceNumber(raw string) (string, bool) {
+	s := strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) || r == '(' || r == ')' || r == '-' {
+			return -1
+		}
+		return r
+	}, raw)
+	international := strings.HasPrefix(s, "+") || strings.HasPrefix(s, "00")
+	if international {
+		if s[0] == '+' {
+			s = s[1:]
+		} else {
+			s = s[2:]
+		}
+	}
+	if len(s) < 5 || strings.Trim(s, "0123456789") != "" || international && s[0] == '0' {
+		return "", false
+	}
+	return s, international
 }
 
-func matchCaller(list, caller string, exact bool) bool {
+// Only accept known full national forms. Never guess a country code by
+// matching suffixes or compare two different international numbers locally.
+func voiceLocalNumber(international string) string {
+	switch {
+	case len(international) == 11 && strings.HasPrefix(international, "1"):
+		return international[1:]
+	case len(international) == 12 && strings.HasPrefix(international, "44"):
+		return "0" + international[2:]
+	case len(international) == 13 && strings.HasPrefix(international, "861"):
+		return international[2:]
+	}
+	return ""
+}
+
+func callerAllowed(list, caller string) bool {
 	if strings.TrimSpace(list) == "" {
 		return true
 	}
 	// Match the subscriber part only, never the operator domain.
 	caller, _, _ = strings.Cut(caller, "@")
 	if scheme, user, ok := strings.Cut(caller, ":"); ok {
-		if exact {
-			switch strings.ToLower(scheme) {
-			case "tel", "sip", "sips":
-			default:
-				return false
-			}
+		switch strings.ToLower(scheme) {
+		case "tel", "sip", "sips":
+			caller = user
+		default:
+			return false
 		}
-		caller = user
 	}
 	caller, _, _ = strings.Cut(caller, ";")
-	if exact {
-		// Busy recording may remain enabled outside an OTP window. A
-		// partial match must not authorize recording another caller.
-		normalize := func(s string) string {
-			s = strings.Map(func(r rune) rune {
-				if r == '(' || r == ')' || r == '-' || r == '.' || unicode.IsSpace(r) {
-					return -1
-				}
-				return r
-			}, strings.TrimPrefix(strings.TrimSpace(s), "+"))
-			return s
-		}
-		number := normalize(caller)
-		for _, pat := range strings.FieldsFunc(list, func(r rune) bool { return r == ',' || r == ';' || r == '，' || r == '；' }) {
-			if number != "" && strings.EqualFold(number, normalize(pat)) {
-				return true
-			}
-		}
+	number, intl := voiceNumber(caller)
+	if number == "" {
 		return false
 	}
-	digits := func(s string) string {
-		return strings.Map(func(r rune) rune {
-			if r >= '0' && r <= '9' {
-				return r
-			}
-			return -1
-		}, s)
-	}
-	number := digits(caller)
-	for _, pat := range strings.FieldsFunc(list, func(r rune) bool { return r == ',' || r == ';' || unicode.IsSpace(r) }) {
-		if strings.Contains(strings.ToLower(caller), strings.ToLower(pat)) {
-			return true
+	for _, pat := range strings.FieldsFunc(list, func(r rune) bool { return strings.ContainsRune(",;，；\r\n", r) }) {
+		entry, foreign := voiceNumber(pat)
+		if entry == "" {
+			continue
 		}
-		if n := digits(pat); n != "" && strings.Contains(number, n) {
+		if entry == number || foreign && !intl && voiceLocalNumber(entry) == number ||
+			intl && !foreign && voiceLocalNumber(number) == entry {
 			return true
 		}
 	}
@@ -110,9 +118,9 @@ func matchCaller(list, caller string, exact bool) bool {
 
 func (m *DaemonManager) inboundPlan(caller string) voicePlan {
 	m.mu.Lock()
-	cfg, until, iccid := m.cfg, m.voiceUntil, m.iccidMasked
+	cfg, until, iccid, lineID := m.cfg, m.voiceUntil, m.iccidMasked, m.lineID
 	m.mu.Unlock()
-	p := voicePlan{VoiceConfig: cfg.VoiceConfig, slot: cfg.Slot, iccid: iccid, armedUntil: until}
+	p := voicePlan{VoiceConfig: cfg.VoiceConfig, slot: cfg.Slot, iccid: iccid, lineID: lineID, armedUntil: until}
 	allowed := callerAllowed(cfg.VoiceWhitelist, caller)
 	p.record = allowed && (until > time.Now().Unix() || cfg.CallMode == "auto_answer")
 	manual := cfg.CallMode == "manual" || (cfg.CallMode == "" && !cfg.RejectCalls)

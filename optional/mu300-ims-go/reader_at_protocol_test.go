@@ -18,6 +18,68 @@ import (
 	"github.com/damonto/wwan-go/sim/simfile"
 )
 
+type deadlineSIMReader struct {
+	stubSIMReader
+	deadline time.Time
+}
+
+func (r *deadlineSIMReader) ListApplications(ctx context.Context) ([]simcard.Application, error) {
+	r.deadline, _ = ctx.Deadline()
+	return nil, errors.New("stop after deadline check")
+}
+
+func TestSessionPreparationDeadline(t *testing.T) {
+	r := &deadlineSIMReader{}
+	m := &DaemonManager{}
+	start := time.Now()
+	if err := m.prepareSessionConfig(context.Background(), r); err == nil || !r.deadline.After(start) || r.deadline.After(start.Add(time.Minute)) {
+		t.Fatalf("SIM preparation deadline = %v, err=%v", r.deadline, err)
+	}
+}
+
+func TestAPDUBounds(t *testing.T) {
+	for _, tc := range []struct {
+		name, reply string
+		maxCalls    int
+	}{
+		{"wrong_Le", "6C01", 3},
+		{"empty_chain", "6100", 32},
+		{"cumulative_size", strings.Repeat("AA", 256) + "6100", 17},
+		{"large_final", strings.Repeat("AA", 4097) + "9000", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			send := func(context.Context, string, int) (string, error) {
+				calls++
+				if calls > tc.maxCalls {
+					t.Fatalf("sent %d commands, limit %d", calls, tc.maxCalls)
+				}
+				return fmt.Sprintf("+CGLA: %d,%s", len(tc.reply), tc.reply), nil
+			}
+			body, _, err := txAPDU(t.Context(), 1, 0, 0xB0, 0, 0, nil, 8, send)
+			if err == nil || len(body) != 0 {
+				t.Fatalf("returned %d bytes, err=%v", len(body), err)
+			}
+		})
+	}
+}
+
+func TestAPDUCorrectLeAndContinue(t *testing.T) {
+	steps := []struct{ frame, reply string }{{"01B0000008", "6C02"}, {"01B0000002", "AB6101"}, {"01C0000001", "CD9000"}}
+	send := func(_ context.Context, cmd string, _ int) (string, error) {
+		if len(steps) == 0 || cmd != fmt.Sprintf(`AT+CGLA=1,10,"%s"`, steps[0].frame) {
+			t.Fatalf("unexpected command %s", cmd)
+		}
+		reply := steps[0].reply
+		steps = steps[1:]
+		return fmt.Sprintf("+CGLA: %d,%s", len(reply), reply), nil
+	}
+	body, sw, err := txAPDU(t.Context(), 1, 0, 0xB0, 0, 0, nil, 8, send)
+	if err != nil || sw != 0x9000 || !bytes.Equal(body, []byte{0xAB, 0xCD}) || len(steps) != 0 {
+		t.Fatalf("result %x, %04x, %v", body, sw, err)
+	}
+}
+
 func TestATAnswerNames(t *testing.T) {
 	// The vendor FIFO drops the entire request unless the suffix is numeric.
 	want := regexp.MustCompile(fmt.Sprintf(`^answer\.%d[0-9]{20}$`, os.Getpid()))

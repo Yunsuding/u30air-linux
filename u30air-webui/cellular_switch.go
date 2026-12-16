@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -173,14 +174,25 @@ func simLiveWorker(original, target, wait int, persist bool) M {
 	return result
 }
 
-func simRestoreFlash(orig int, held bool) (simObservation, string) {
+func simRestoreFlash(orig int, held, recovering bool) (simObservation, string) {
 	obs := simObserve()
+	if recovering {
+		if obs.slot == 0 || obs.result == "reboot_required" || obs.result == "restarting" {
+			return obs, "卡槽状态未确认"
+		}
+		if !euExists(pathFor(cellBrokerDir(obs.slot)+"/cmd")) || simCallsBusy(obs.slot) {
+			return obs, "正在通话或无法确认通话状态"
+		}
+	}
 	for i := 0; i < 2 && obs.slot != orig && obs.result != "reboot_required" && obs.result != "restarting"; i++ {
 		if simVoiceBusy() {
 			return obs, "正在通话，未能确认原卡槽"
 		}
 		_ = simSwitch(orig, 45, false, true)
 		obs = simObserve()
+		if recovering {
+			break // A new attempt must back off and recheck all guards.
+		}
 	}
 	if obs.slot != orig {
 		return obs, "未能确认原卡槽"
@@ -213,7 +225,7 @@ func simRestoreFlash(orig int, held bool) (simObservation, string) {
 }
 func simFlashFinish(orig int, held bool, captured []M, issue string) M {
 	simUpdate(true, M{"phase": "returning", "msg": fmt.Sprintf("正在自动切回主流量卡 SIM %d 并恢复数据连接", orig)})
-	observed, restoreErr := simRestoreFlash(orig, held)
+	observed, restoreErr := simRestoreFlash(orig, held, false)
 	if restoreErr == "" {
 		_ = simRemove(simFlashMarker)
 	}
@@ -383,6 +395,9 @@ func simFlashWorker(ctx context.Context, orig, target, duration int, early, radi
 		}
 	}
 }
+
+const simSwitchBusy = "设备正在部署、恢复或操作卡片，请稍后重试"
+
 func simBegin(q M, flash bool, reason string) M {
 	def := 1
 	if flash {
@@ -392,17 +407,26 @@ func simBegin(q M, flash bool, reason string) M {
 	if target == 0 {
 		return failure("无效的目标卡槽")
 	}
-	if !simChangeLock.TryLock() {
-		return failure("已有卡片操作在运行，请稍后重试")
+	release, err := euBeginWrite()
+	if err != nil {
+		return failure(simSwitchBusy)
 	}
 	started := false
 	defer func() {
 		if !started {
-			simChangeLock.Unlock()
+			release()
 		}
 	}()
 	if simStandbyProtected() {
 		return failure(standbyBlocked)
+	}
+	if flash {
+		simState.Lock()
+		recovering := truth(simState.flash["running"])
+		simState.Unlock()
+		if _, err := os.Lstat(pathFor(simFlashMarker)); recovering || !os.IsNotExist(err) {
+			return failure("上次闪切尚未恢复，请先核对并切回原卡")
+		}
 	}
 	initial := simObserve()
 	if initial.result == "runtime_upgrade_required" {
@@ -431,10 +455,10 @@ func simBegin(q M, flash bool, reason string) M {
 		started = true
 		euCacheInvalidateAll()
 		go func() {
+			defer release()
 			res := simFlashWorker(ctx, orig, target, duration, early, radio)
 			cancel()
 			simUpdate(true, res)
-			simChangeLock.Unlock()
 		}()
 		return M{"ok": 1, "started": true, "orig_slot": orig, "target_slot": target, "duration_sec": duration}
 	}
@@ -446,7 +470,7 @@ func simBegin(q M, flash bool, reason string) M {
 	started = true
 	euCacheInvalidateAll()
 	go func() {
-		defer simChangeLock.Unlock()
+		defer release()
 		res := simLiveWorker(orig, target, wait, persist)
 		simUpdate(false, res)
 		if truth(res["ok"]) {
@@ -456,24 +480,80 @@ func simBegin(q M, flash bool, reason string) M {
 	return M{"ok": 1, "started": true, "target_slot": target, "wan_wait": wait, "msg": fmt.Sprintf("已启动切换至 SIM %d", target)}
 }
 func simRecoverFlash() error {
-	if !euExists(pathFor(simFlashMarker)) {
+	path := pathFor(simFlashMarker)
+	info, err := os.Stat(path)
+	if os.IsNotExist(err) {
 		return nil
 	}
-	marker := readJSON(simFlashMarker)
-	orig, target := num(marker["orig_slot"], 0), num(marker["target_slot"], 0)
+	fail := func(err error) error {
+		simUpdate(true, simObservation{}.finish("failed", "闪切恢复失败："+err.Error(), err.Error()))
+		return err
+	}
+	marker, readErr := readJSONObject(path)
+	orig, target := simSlot(M{"slot": marker["orig_slot"]}, 0), simSlot(M{"slot": marker["target_slot"]}, 0)
 	held, ok := marker["held"].(bool)
-	if !ok || (orig != 1 && orig != 2) || target != 3-orig {
-		return errors.New("闪切恢复信息无效")
+	if err != nil || readErr != nil || !ok || orig == 0 || target != 3-orig {
+		return fail(errors.New("闪切恢复信息无效"))
 	}
-	if !simChangeLock.TryLock() {
-		return errors.New("有进行中的卡片操作")
+	simState.Lock()
+	ctx := simState.ctx
+	simState.Unlock()
+	simUpdate(true, M{"running": true, "phase": "returning", "orig_slot": orig, "target_slot": target, "started_at": time.Now().Unix()})
+	// Cover the installer's 210-second acceptance window without holding
+	// either lock during backoff. A manual recovery can supersede this job.
+	const attempts = 8
+	delay := 5 * time.Second
+	for attempt := 1; attempt <= attempts; attempt++ {
+		if ctx.Err() != nil {
+			return fail(ctx.Err())
+		}
+		simUpdate(true, M{"attempt": attempt, "msg": fmt.Sprintf("正在恢复 SIM %d（第 %d 次）", orig, attempt)})
+		err = simRecoverAttempt(info, orig, held)
+		if err == nil {
+			return nil
+		}
+		if attempt == attempts {
+			break
+		}
+		simUpdate(true, M{"error": err.Error(), "deadline": time.Now().Add(delay).Unix(), "msg": fmt.Sprintf("%s，%d 秒后重试", err, delay/time.Second)})
+		select {
+		case <-ctx.Done():
+			return fail(ctx.Err())
+		case <-time.After(delay):
+		}
+		delay = min(2*delay, time.Minute)
 	}
-	defer simChangeLock.Unlock()
-	simUpdate(true, M{"running": true, "orig_slot": orig, "target_slot": target})
-	res := simFlashFinish(orig, held, []M{}, "")
-	simUpdate(true, res)
-	if !truth(res["ok"]) {
-		return errors.New(str(res["error"]))
+	return fail(err)
+}
+
+func simRecoverAttempt(marker os.FileInfo, orig int, held bool) error {
+	release, err := euBeginWrite()
+	if err != nil {
+		return errors.New(simSwitchBusy)
 	}
+	defer release()
+	current, err := os.Stat(pathFor(simFlashMarker))
+	if os.IsNotExist(err) || err == nil && !os.SameFile(marker, current) {
+		simUpdate(true, simObservation{}.finish("cancelled", "恢复标记已变化，已停止自动恢复", "恢复标记已变化"))
+		return nil
+	}
+	if err != nil || simStandbyProtected() || euSwitchBusy(pathFor) || voPending() ||
+		truth(euJobStatus()["running"]) || euControlBusy(pathFor("/run/mu300/euicc.lock")) {
+		return errors.New("卡片状态待确认，暂不能自动恢复")
+	}
+	if simVoiceBusy() {
+		return errors.New("通话或自动接听窗口内不能恢复卡槽")
+	}
+	obs, issue := simRestoreFlash(orig, held, true)
+	if issue != "" {
+		return errors.New(issue)
+	}
+	if !simReconcile(orig) {
+		return errors.New("原卡已恢复，流量账本未确认")
+	}
+	if simRemove(simFlashMarker) != nil {
+		return errors.New("无法清除闪切恢复标记")
+	}
+	simUpdate(true, obs.finish("done", "闪切已恢复，"+obs.detail(), ""))
 	return nil
 }

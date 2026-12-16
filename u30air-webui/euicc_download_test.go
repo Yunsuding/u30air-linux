@@ -10,6 +10,38 @@ import (
 	"testing"
 )
 
+func TestEUDownloadRejectsActiveOrUnknownSlot(t *testing.T) {
+	for _, tc := range []struct {
+		slot  int
+		state string
+	}{{1, "0"}, {2, "1"}, {2, "unknown"}} {
+		t.Run(fmt.Sprint(tc.slot, "-", tc.state), func(t *testing.T) {
+			simSandbox(t)
+			simTestWrite(t, "/run/mu300/sim-slot", tc.state)
+			s := euMock(t, failure("unexpected card access"))
+			r := euStartDownload(tc.slot, M{"smdp": "server.invalid"}, false)
+			if r["accepted"] != false || !strings.Contains(str(r["error"]), "数据卡") || s.closed != 0 || euExists(pathFor(euJournalPath)) {
+				t.Fatal("unsafe download reserved or opened the card", r)
+			}
+		})
+	}
+}
+
+func TestEUDownloadRechecksDataSlot(t *testing.T) {
+	simSandbox(t)
+	s := euMock(t, euChip(), euRows(euActiveRow()), M{"ok": 1}, euChip(), euRows(euActiveRow(), euIdleRow()))
+	open := euOpen
+	euOpen = func(slot int, progress euProgress, noReset bool) (euSession, error) {
+		simTestWrite(t, "/run/mu300/sim-slot", "1")
+		return open(slot, progress, noReset)
+	}
+	r := euStartDownload(2, M{"smdp": "server.invalid", "auto_notify": false}, false)
+	j, err := euReadJournal()
+	if truth(r["ok"]) || !strings.Contains(str(r["error"]), "数据卡") || len(s.commands) != 2 || s.closed != 1 || err != nil || j.Phase != "failed" || j.Chip != "" {
+		t.Fatal("changed data slot reached submission", s.commands, j.Phase)
+	}
+}
+
 func TestEUProtectedDownloadPreflight(t *testing.T) {
 	simSandbox(t)
 	s := euMock(t)

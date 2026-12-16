@@ -206,10 +206,11 @@ func simQuotaPeriod(usage, profile M, now time.Time) string {
 	return ""
 }
 func (q *simQuota) check(now time.Time) {
-	if !simChangeLock.TryLock() {
+	release, err := euBeginWrite()
+	if err != nil {
 		return
 	}
-	defer simChangeLock.Unlock()
+	defer release()
 	slot := simActive()
 	if slot == 0 || simHeld() || euSwitchBusy(pathFor) || euExists(pathFor(simFlashMarker)) {
 		return
@@ -218,7 +219,11 @@ func (q *simQuota) check(now time.Time) {
 	if !simCIDRE.MatchString(cid) {
 		return
 	}
-	cards := obj(simCardDB()["cards"])
+	db, err := simReadCardDB()
+	if err != nil {
+		return
+	}
+	cards := obj(db["cards"])
 	profile := obj(cards[cid])
 	store := simTrafficStore()
 	if profile["over_limit_action"] != "switch_sim" && readText(filepath.Join(store, "active-iccid")) == cid &&
@@ -289,7 +294,7 @@ func simStart(ctx context.Context) {
 	simState.ctx = ctx
 	simState.Unlock()
 	go func() {
-		_ = simRecoverFlash()
+		simRecoverFlash() // publishes retry and terminal states through sim.switch_status
 		q := simQuota{switched: map[string]bool{}, cooldown: map[string]time.Time{}}
 		ticker := time.NewTicker(time.Minute)
 		defer ticker.Stop()

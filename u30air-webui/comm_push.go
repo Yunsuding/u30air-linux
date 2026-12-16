@@ -23,6 +23,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -36,10 +37,15 @@ const (
 )
 
 var commRound, commDispatch, commTimeouts atomic.Int64
+var commConfigMu sync.Mutex
 
 func commConfig() M {
+	return commConfigFrom(readJSON(commConf))
+}
+
+func commConfigFrom(raw M) M {
 	cfg := M{"enabled": false, "bark_url": "", "tg_bot_token": "", "tg_chat_id": "", "tg_api_base": "", "tg_bot_enabled": false, "webhook_url": "", "webhook_secret": "", "pushplus_token": "", "smtp_host": "", "smtp_port": 465, "smtp_user": "", "smtp_pass": "", "smtp_from": "", "smtp_to": "", "smtp_tls": "ssl", "keyword_blocklist": "", "push_sms": true, "push_calls": true, "auto_hangup_calls": false, "card_routes": M{}}
-	maps.Copy(cfg, readJSON(commConf))
+	maps.Copy(cfg, raw)
 	cfg["card_routes"] = obj(cfg["card_routes"])
 	return cfg
 }
@@ -49,6 +55,38 @@ func commEvent(kind, title, detail string, ok bool) {
 		doc["items"] = append([]M{{"time": commNow(), "kind": kind, "title": commCut(title, 80), "detail": commCut(detail, 160), "ok": ok}}, rows[:min(29, len(rows))]...)
 		return nil
 	})
+}
+
+func commMaskedPeer(peer string) string {
+	user, _, _ := strings.Cut(peer, "@")
+	user, _, _ = strings.Cut(user, ";")
+	digits := strings.ReplaceAll(simPhoneClean.ReplaceAllString(user, ""), "+", "")
+	if len(digits) <= 4 {
+		return "****"
+	}
+	return "****" + digits[len(digits)-4:]
+}
+
+// History is visible outside the inbox. Never copy a notification title,
+// body, transcript or user-defined card label into it.
+func commHistoryTitle(category, otp string, meta M) string {
+	title := cmp.Or(map[string]string{
+		"sms": "短信", "flash_sms": "闪切接码", "call": "来电提醒",
+		"test": "推送测试", "keepalive": "保号提醒", "quota_switch": "流量超限自动切卡",
+	}[category], "通信通知")
+	if meta["source"] == "vowifi" {
+		title = "VoWiFi " + title
+	}
+	if slot := num(meta["slot"], 0); slot == 1 || slot == 2 {
+		title = fmt.Sprintf("SIM %d %s", slot, title)
+	}
+	if peer := cmp.Or(str(meta["sender"]), str(meta["caller"])); peer != "" {
+		title += " " + commMaskedPeer(peer)
+	}
+	if otp != "" {
+		title += " 已识别验证码"
+	}
+	return title
 }
 
 func commPreview(s string) string {
@@ -96,7 +134,7 @@ func commRouteSummary(cfg, route M) M {
 	enabled := truth(route["enabled"])
 	return M{
 		"enabled":              enabled,
-		"active":               enabled && (whReady || tgReady),
+		"active":               enabled && (tgReady || whReady && !hasChat),
 		"label":                str(route["label"]),
 		"updated_at":           str(route["updated_at"]),
 		"webhook_configured":   whReady,
@@ -314,19 +352,27 @@ type commErrMsg string
 func (e commErrMsg) Error() string { return string(e) }
 
 func commCommitConfig(mutate func(cfg M) error) error {
+	commConfigMu.Lock()
+	defer commConfigMu.Unlock()
 	prevRaw, prevReadErr := os.ReadFile(pathFor(commConf))
 	prevInfo, prevStatErr := os.Stat(pathFor(commConf))
-	_, priorBlocked, wasPending, _ := commInspectStamp(commPushStamp, commPushPending, prevInfo, prevStatErr, "cutoff_ms")
+	if prevReadErr != nil && !os.IsNotExist(prevReadErr) || prevStatErr != nil && !os.IsNotExist(prevStatErr) {
+		return commErrMsg("读取通知配置失败，请检查文件")
+	}
+	prior, wasPending, broken := commInspectStamp(commPushStamp, commPushPending, prevInfo, prevStatErr, "cutoff_ms")
 	if err := writeAtomic(commPushPending, []byte("1"), 0600); err != nil {
 		commConfGuardBroken.Store(true)
 		return commErrMsg("无法写入通知提交标记，请检查存储空间")
 	}
 	var validErr error
+	var before, after M
 	if err := commEdit(commConf, func(cfg M) error {
+		before = commConfigFrom(cfg)
 		if err := mutate(cfg); err != nil {
 			validErr = err
 			return err
 		}
+		after = commConfigFrom(cfg)
 		return nil
 	}); err != nil {
 		if !wasPending {
@@ -362,13 +408,13 @@ func commCommitConfig(mutate func(cfg M) error) error {
 		rollbackConf()
 		return commErrMsg("保存通知水位失败，请检查配置文件")
 	}
-	cutoffMS := info.ModTime().UnixMilli()
-	blocked, snapErr := commSnapshotFutureIMS(cutoffMS, priorBlocked)
+	reset := broken || commConfGuardBroken.Load()
+	stamp, snapErr := commNextStamp(before, after, prior, info.ModTime().UnixMilli(), reset)
 	if snapErr != nil {
 		rollbackConf()
 		return commErrMsg("校验待推短信水位失败，未保存配置")
 	}
-	if err := saveJSON(commPushStamp, M{"cutoff_ms": cutoffMS, "conf_mtime_ms": cutoffMS, "blocked_ids": blocked}); err != nil {
+	if err := saveJSON(commPushStamp, stamp); err != nil {
 		rollbackConf()
 		return commErrMsg("保存通知水位失败，请检查存储空间")
 	}
@@ -423,14 +469,12 @@ func commResolveCardKey(cfg M, q M) (cid, label string, err error) {
 }
 
 func commCardRouteSave(q M) M {
-	cur := commConfig()
-	cid, defaultLabel, err := commResolveCardKey(cur, q)
-	if err != nil {
-		return failure(err.Error())
-	}
-	savedLabel := defaultLabel
-	clearedOnly := false
+	var savedLabel string
 	if err := commCommitConfig(func(cfg M) error {
+		cid, defaultLabel, err := commResolveCardKey(cfg, q)
+		if err != nil {
+			return err
+		}
 		routes := obj(cfg["card_routes"])
 		normRoutes := M{}
 		var existing M
@@ -498,18 +542,14 @@ func commCardRouteSave(q M) M {
 			existing["tg_bot_token"], existing["tg_chat_id"], existing["tg_api_base"] = "", "", ""
 		}
 
-		isClearAction := truth(q["clear_webhook"]) || truth(q["clear_tg"]) || truth(q["clear_tg_token"]) || truth(q["clear_webhook_secret"])
 		hasWH := str(existing["webhook_url"]) != ""
 		hasChat := len(commSplit(str(existing["tg_chat_id"]))) > 0
 		effTok := cmp.Or(str(existing["tg_bot_token"]), str(cfg["tg_bot_token"]))
-		if !hasWH && !hasChat && isClearAction {
-			existing["enabled"] = false
-			clearedOnly = true
-		} else if truth(existing["enabled"]) {
+		if truth(existing["enabled"]) {
 			if !hasWH && !hasChat {
-				return commErrMsg("请至少配置该卡的 Webhook 地址或 Telegram Chat ID")
+				return commErrMsg("请保留独立 Webhook 地址或 Telegram Chat ID，若要跟随全局请先停用或删除独立通道")
 			}
-			if !hasWH && hasChat && effTok == "" {
+			if hasChat && effTok == "" {
 				return commErrMsg("请填写独立 Telegram Bot Token，或先配置全局 Telegram Bot Token")
 			}
 		}
@@ -521,21 +561,18 @@ func commCardRouteSave(q M) M {
 		return failure(err.Error())
 	}
 	res := commView()
-	if clearedOnly {
-		res["msg"] = fmt.Sprintf("已清空「%s」独立通道并暂停覆盖，现已跟随全局通道", savedLabel)
-	} else {
-		res["msg"] = fmt.Sprintf("已保存「%s」独立转发通道", savedLabel)
-	}
+	res["msg"] = fmt.Sprintf("已保存「%s」独立转发通道", savedLabel)
 	return res
 }
 
 func commCardRouteDelete(q M) M {
-	cur := commConfig()
-	cid, label, err := commResolveCardKey(cur, q)
-	if err != nil {
-		return failure(err.Error())
-	}
+	var cid, label string
 	if err := commCommitConfig(func(cfg M) error {
+		var err error
+		cid, label, err = commResolveCardKey(cfg, q)
+		if err != nil {
+			return err
+		}
 		routes := obj(cfg["card_routes"])
 		normRoutes := M{}
 		removed := false
@@ -719,67 +756,117 @@ func pushID(parts ...string) string {
 	return commDigest("[" + strings.Join(v, ", ") + "]")[:24]
 }
 
-func commEffectiveConfig(cfg M, j pushJob) (eff M, routeID string, scoped bool) {
+const commIdentityWarning = "无法唯一确认通知所属卡片，已停止转发"
+
+// A slot is not an identity. Only a unique original mask can identify a
+// legacy event. A same-slot registration may contradict it, never replace it.
+func commLegacyOwner(cfg, meta, live M) string {
+	mask := str(meta["iccid_masked"])
+	if mask == "" {
+		return ""
+	}
+	_, _, owners := commCardCatalog(cfg)
+	cid := owners[mask]
+	if cid == "" || simMaskICCID(cid) != mask {
+		return ""
+	}
+	if meta["source"] != "vowifi" {
+		return cid
+	}
+	id := commRouteID(cid)
+	if simRegistered(live) && num(meta["slot"], 2) == num(live["slot"], 2) {
+		if lid := str(live["line_id"]); str(live["iccid_masked"]) != mask || lid != "" && lid != id {
+			return ""
+		}
+	}
+	for _, line := range commListOf(live["lines"]) {
+		if line["iccid_masked"] == mask && line["line_id"] != id {
+			return ""
+		}
+	}
+	return cid
+}
+
+type pushRoute struct {
+	cfg          M
+	id           string
+	fallbackCard string
+	issue        string
+}
+
+func commEffectiveConfig(cfg M, j pushJob) pushRoute {
 	forceCard := truth(j.Meta["test_card_route"])
-	routes := obj(cfg["card_routes"])
-	normRoutes := map[string]M{}
-	for k, v := range routes {
-		if nc := commRouteCID(k); nc != "" {
-			normRoutes[nc] = obj(v)
+	card, line := str(j.Meta["card_id"]), str(j.Meta["line_id"])
+	id, mask := cmp.Or(card, line), str(j.Meta["iccid_masked"])
+	if id != "" {
+		if !voLinePattern.MatchString(id) || line != "" && line != id {
+			return pushRoute{issue: commIdentityWarning}
+		}
+	} else if mask != "" || j.Meta["source"] == "vowifi" {
+		id = commRouteID(commLegacyOwner(cfg, j.Meta, voLive()))
+		if id == "" {
+			return pushRoute{issue: commIdentityWarning}
 		}
 	}
-	matchedCID := ""
-	if tid := strings.TrimSpace(cmp.Or(str(j.Meta["card_id"]), str(j.Meta["line_id"]))); voLinePattern.MatchString(tid) {
-		for _, cid := range slices.Sorted(maps.Keys(normRoutes)) {
-			if commRouteID(cid) == tid {
-				matchedCID = cid
-				break
-			}
+	var route M
+	for key, raw := range obj(cfg["card_routes"]) {
+		cid := commRouteCID(key)
+		if cid == "" || commRouteID(cid) != id {
+			continue
 		}
-	} else if mask := strings.TrimSpace(str(j.Meta["iccid_masked"])); mask != "" {
-		_, _, maskOwners := commCardCatalog(cfg)
-		if owner, known := maskOwners[mask]; known && owner != "" && normRoutes[owner] != nil {
-			matchedCID = owner
+		if route != nil || mask != "" && simMaskICCID(cid) != mask {
+			return pushRoute{issue: commIdentityWarning}
+		}
+		route = obj(raw)
+	}
+	if route == nil && mask != "" && j.Meta["source"] == "vowifi" && line != "" {
+		// An unconfigured line may use global targets, but not if the
+		// original mask contradicts its known full identity.
+		_, byID, owners := commCardCatalog(cfg)
+		cid := byID[id]
+		if _, known := owners[mask]; cid != "" && simMaskICCID(cid) != mask || cid == "" && known {
+			return pushRoute{issue: commIdentityWarning}
 		}
 	}
-	if matchedCID == "" {
+	return commCardConfig(cfg, route, id, forceCard)
+}
+
+func commCardConfig(cfg, route M, id string, forceCard bool) pushRoute {
+	if !truth(route["enabled"]) {
 		if forceCard {
-			return M{"enabled": true}, "", true
+			return pushRoute{issue: "请先启用该卡的独立转发通道"}
 		}
-		return cfg, "", false
-	}
-	route := normRoutes[matchedCID]
-	rid := commRouteID(matchedCID)
-	if !forceCard && !truth(route["enabled"]) {
-		return cfg, "", false
-	}
-	scopedCfg := M{
-		"enabled":           cfg["enabled"],
-		"push_sms":          cfg["push_sms"],
-		"push_calls":        cfg["push_calls"],
-		"keyword_blocklist": cfg["keyword_blocklist"],
-		"webhook_url":       str(route["webhook_url"]),
-		"webhook_secret":    str(route["webhook_secret"]),
+		return pushRoute{cfg: cfg, fallbackCard: id}
 	}
 	chat := str(route["tg_chat_id"])
 	tok := cmp.Or(str(route["tg_bot_token"]), str(cfg["tg_bot_token"]))
-	base := cmp.Or(str(route["tg_api_base"]), str(cfg["tg_api_base"]))
-	if len(commSplit(chat)) > 0 && tok != "" {
-		scopedCfg["tg_bot_token"], scopedCfg["tg_chat_id"], scopedCfg["tg_api_base"] = tok, chat, base
+	hasChat := len(commSplit(chat)) > 0
+	if hasChat && tok == "" {
+		return pushRoute{issue: "独立 Telegram 通道缺少 Bot Token，已停止该卡转发，请补充 Token 或明确停用独立通道"}
 	}
-	hasWH := str(scopedCfg["webhook_url"]) != ""
-	hasTG := str(scopedCfg["tg_bot_token"]) != "" && len(commSplit(str(scopedCfg["tg_chat_id"]))) > 0
-	if !hasWH && !hasTG {
-		if forceCard {
-			return scopedCfg, rid, true
-		}
-		return cfg, "", false
+	if !hasChat && str(route["webhook_url"]) == "" {
+		return pushRoute{issue: "独立通道缺少接收目标，已停止该卡转发"}
 	}
-	return scopedCfg, rid, true
+	return pushRoute{id: id, cfg: M{
+		"webhook_url":    str(route["webhook_url"]),
+		"webhook_secret": str(route["webhook_secret"]),
+		"tg_chat_id":     chat,
+		"tg_bot_token":   tok,
+		"tg_api_base":    cmp.Or(str(route["tg_api_base"]), str(cfg["tg_api_base"])),
+	}}
 }
 
 func pushTargets(cfg M, j pushJob) []pushRecipient {
-	effCfg, routeID, scoped := commEffectiveConfig(cfg, j)
+	route := commEffectiveConfig(cfg, j)
+	if route.issue != "" {
+		commEvent(j.Category, "通知已停止转发", route.issue, false)
+		return nil
+	}
+	return route.targets(j)
+}
+
+func (route pushRoute) targets(j pushJob) []pushRecipient {
+	effCfg := route.cfg
 	ch := strings.ToLower(strings.TrimSpace(j.Channel))
 	if alias := map[string]string{"tg": "telegram", "mail": "email", "smtp": "email", "wh": "webhook"}[ch]; alias != "" {
 		ch = alias
@@ -790,8 +877,8 @@ func pushTargets(cfg M, j pushJob) []pushRecipient {
 			return
 		}
 		idParts := append([]string{name}, parts...)
-		if scoped {
-			idParts = append([]string{"card:" + routeID, name}, parts...)
+		if route.id != "" {
+			idParts = append([]string{"card:" + route.id, name}, parts...)
 		}
 		id := pushID(idParts...)
 		if j.Target == "" || j.Target == id {
@@ -1031,6 +1118,11 @@ func commPush(title, body, category, otp string, meta M, background bool) M {
 	return pushDispatch(pushJob{Title: title, Body: body, Category: category, OTP: otp, Meta: meta}, false, background)
 }
 func pushPlan(cfg M, j pushJob) ([]pushRecipient, M) {
+	return commEffectiveConfig(cfg, j).plan(cfg, j)
+}
+
+func (route pushRoute) plan(cfg M, j pushJob) ([]pushRecipient, M) {
+	recipients := route.targets(j)
 	if j.Category != "test" {
 		flag := map[string]string{"sms": "push_sms", "call": "push_calls", "flash_sms": "push_sms"}[j.Category]
 		if !truth(cfg["enabled"]) || flag != "" && (!truth(cfg[flag]) || j.Meta["source"] == "vowifi" && !truth(voConfig()[flag])) {
@@ -1042,19 +1134,29 @@ func pushPlan(cfg M, j pushJob) ([]pushRecipient, M) {
 				// Legacy or unpersisted events only have a whole-second clock.
 				at = int64(num(j.Meta["created_at"], 0)) * 1000
 			}
-			if !smsIMSCurrentEvent(commEventDigest(j.Meta), at, j.OTP != "") {
+			digest := commEventDigest(j.Meta)
+			scopes, ok := smsIMSScopes(digest, at, j.OTP != "")
+			allowed := func(key string) bool {
+				raw, exists := scopes[key]
+				return !exists || commAfterStamp(obj(raw), "cutoff_ms", digest, at)
+			}
+			if !ok || !allowed("fallback:"+route.fallbackCard) {
 				return nil, M{"ok": 0, "skipped": true, "error": "短信已过期或无法确认原通知设置"}
 			}
+			recipients = slices.DeleteFunc(recipients, func(t pushRecipient) bool { return !allowed(t.id) })
 		}
 		hay := strings.ToLower(j.Title + "\n" + j.Body)
 		for _, kw := range strings.FieldsFunc(str(cfg["keyword_blocklist"]), func(r rune) bool { return strings.ContainsRune("\r\n,，", r) }) {
 			if word := strings.TrimSpace(kw); word != "" && strings.Contains(hay, strings.ToLower(word)) {
-				commEvent(j.Category, "[已过滤] "+j.Title, "命中屏蔽词", true)
+				commEvent(j.Category, "[已过滤] "+commHistoryTitle(j.Category, j.OTP, j.Meta), "命中屏蔽词", true)
 				return nil, M{"ok": 0, "skipped": true, "blocked_keyword": word}
 			}
 		}
 	}
-	recipients := pushTargets(cfg, j)
+	if route.issue != "" {
+		commEvent(j.Category, "通知已停止转发", route.issue, false)
+		return nil, M{"ok": 0, "error": route.issue, "route_blocked": true}
+	}
 	if len(recipients) == 0 {
 		if j.Category == "test" && truth(j.Meta["test_card_route"]) {
 			return nil, failure("该卡尚未启用有效的独立转发通道（或缺少 Telegram Bot Token），请先保存后再测试")
@@ -1066,11 +1168,12 @@ func pushPlan(cfg M, j pushJob) ([]pushRecipient, M) {
 func pushDispatch(j pushJob, retry, background bool) M {
 	start := time.Now()
 	cfg := commConfig()
-	recipients, skipped := pushPlan(cfg, j)
+	route := commEffectiveConfig(cfg, j)
+	recipients, skipped := route.plan(cfg, j)
 	if skipped != nil {
 		return skipped
 	}
-	effCfg, _, scoped := commEffectiveConfig(cfg, j)
+	effCfg, scoped := route.cfg, route.id != ""
 	if j.Category != "test" && !retry {
 		ok, err := pushPrepare(j, recipients, background)
 		if err != nil {
@@ -1125,7 +1228,7 @@ func pushDispatch(j pushJob, retry, background bool) M {
 	if scoped {
 		eventDetail = "独立通道 · " + summary
 	}
-	commEvent(j.Category, j.Title, eventDetail, ok == 1)
+	commEvent(j.Category, commHistoryTitle(j.Category, j.OTP, j.Meta), eventDetail, ok == 1)
 	if j.Category == "keepalive" && success > 0 {
 		voAck(j.Meta, true)
 	}

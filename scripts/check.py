@@ -143,8 +143,11 @@ def verify_webui_inline_js():
 def verify_runtime_manifest():
     rt_dir = ROOT / "standalone" / "device-runtime"
     manifest_path = rt_dir / "manifest.json"
-    if not manifest_path.exists():
+    if not (ROOT / "standalone").exists():
+        # The source mirror is checked before the standalone tree is assembled.
         return
+    if not manifest_path.is_file():
+        raise SystemExit("[FAIL] Missing standalone/device-runtime/manifest.json")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     assert len(manifest["entries"]) == manifest["entry_count"]
     recorded = {row["repo_path"] for row in manifest["entries"] if row["type"] == "file"}

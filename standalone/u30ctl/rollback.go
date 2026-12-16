@@ -76,11 +76,27 @@ var deferredStandby = map[string]string{
 	"/opt/mu300/bin/sms":                 "248545eb773f97c5b02ce44d155af90a570e2f1f1fbdd3dd2579490bda641213",
 }
 
+// Audited live standby baseline shipped with ebdc6bf3 (mu300-atd and sms
+// changed after d9281af). Devices on that release carry exactly this set, so
+// snapshots taken before the round-4 runtime fixes must recognize it.
+var ebdcStandby = map[string]string{
+	"/opt/mu300/bin/mobile-data":         "39bcf5b8ad2e3c5b560b6f08f5464568a82ee95eb0e461734ac0e254d953e269",
+	"/opt/mu300/bin/mu300-atd":           "574f80b273f38e29557c66493480c446ed2f07f0b1d63dfcda85291974b38c5f",
+	"/opt/mu300/bin/mu300-sim":           "1a7c448ead814da1e3547cfc4b05d11adf810a2dd556744023225d1cdca7e0f7",
+	"/opt/mu300/bin/mu300-sim-boot-prep": "7713548266f8fedcf469cab0681917c41230486f17ebeea8a21834b99c2a7826",
+	"/opt/mu300/bin/mu300-sim-radio":     "ed6ac003d6c099538838e086fd56e6ef0d64f87a3016ad71d98c251af6377d62",
+	"/opt/mu300/bin/mu300-sim-u30":       "8fe4371d8e5f95d631dd0aea47883f482ad1d87df31f62a184b45979ea62fd55",
+	"/opt/mu300/bin/mu300-sim2-start":    "ebb853b1156fd9e0abf87aeb28ababdef4fbc3176d38e2b34ed332fc891ceb13",
+	"/opt/mu300/bin/mu300-sim2-warmup":   "7f85ad120a63f313ea60717561f0b7fb29bd18bfb1951c9c53e1c555df092125",
+	"/opt/mu300/bin/mu300-ussd":          "a11842989581c1474fdf938cf73d44b06c83365e972983bd94da2e137f33c5af",
+	"/opt/mu300/bin/sms":                 "cd020aabb58e2e3dcb219e8f022202ce765c895b4af050ebe9e7a6209a4f0aa7",
+}
+
 // Audited 128M panel systemd unit prior to MemoryMax expansion.
 const priorPanelUnit = "b69e415789791a4b624bf76ffaf854e48541e3b1364dbe601be4167bc0bb74ba"
 
 func auditedStandbySet(files release) bool {
-	for _, set := range []map[string]string{priorStandby, prevStandby, deferredStandby} {
+	for _, set := range []map[string]string{priorStandby, prevStandby, deferredStandby, ebdcStandby} {
 		if len(set) == 0 {
 			continue
 		}
@@ -251,5 +267,5 @@ func (d *device) verifyRestored(ctx context.Context, root string, files release)
 	if err := d.verifyRuntime(files); err != nil {
 		return err
 	}
-	return d.checkWeb(ctx, root, "8080", true, files[panelBin])
+	return d.checkWeb(ctx, root, "8080", true, files[panelBin], "")
 }

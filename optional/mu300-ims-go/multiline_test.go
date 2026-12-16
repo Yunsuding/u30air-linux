@@ -67,6 +67,44 @@ func TestMultilineIsolationAndStartup(t *testing.T) {
 	}
 }
 
+func TestSingleLineMessageAndEventIdentity(t *testing.T) {
+	dir := t.TempDir()
+	m := startupManager(t, `{"slot":2}`, RunOptions{
+		MessagesPath: filepath.Join(dir, "messages"), EventsPath: filepath.Join(dir, "events"), StatusPath: filepath.Join(dir, "status"),
+	})
+	for _, cid := range []string{"8901230000000001111", "8901230000000011111"} {
+		if err := m.applySessionIdentity(simIdentity{iccid: cid + "f"}); err != nil {
+			t.Fatal(err)
+		}
+		m.handleInboundSMS(ims.SMS{From: "service", Text: "code 123456"})
+		m.handleInboundCall(t.Context(), ims.IncomingCall{FromNumber: "+12025550101"})
+		rows := loadMessages(m.opts.MessagesPath)
+		data, err := os.ReadFile(m.opts.EventsPath)
+		if err != nil || len(rows) < 2 || strings.Contains(string(data), cid) {
+			t.Fatal("missing records or exposed ICCID", err)
+		}
+		events := strings.Split(strings.TrimSpace(string(data)), "\n")
+		if len(events) != len(rows) {
+			t.Fatal("missing notification")
+		}
+		for _, raw := range events[len(events)-2:] {
+			var ev PushEventRecord
+			if json.Unmarshal([]byte(raw), &ev) != nil || ev.LineID != profileID(cid) || ev.ICCIDMasked != maskICCID(cid) {
+				t.Errorf("missing or inconsistent single-line %s event identity", ev.Category)
+			}
+		}
+		count := 0
+		for _, row := range rows {
+			if row.LineID == profileID(cid) && row.ICCIDMasked == maskICCID(cid) {
+				count++
+			}
+		}
+		if count != 2 {
+			t.Errorf("got %d records for this line, want 2", count)
+		}
+	}
+}
+
 func TestMultilineConfigurationGuard(t *testing.T) {
 	t.Setenv("MU300_VOWIFI_PROFILES_DIR", t.TempDir())
 	a, b := "8901230000000001111", "8901230000000011111"

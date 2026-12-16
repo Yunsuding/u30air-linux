@@ -1745,8 +1745,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 128753,
-      "sha256": "39bcf5b8ad2e3c5b560b6f08f5464568a82ee95eb0e461734ac0e254d953e269"
+      "size": 132870,
+      "sha256": "b05b9befd3917e689667a9884b8b36140d95bd02442af09b730a504158170aa1"
     },
     {
       "device_path": "/opt/mu300/bin/modem-log-drain",
@@ -2055,8 +2055,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 23639,
-      "sha256": "ebb853b1156fd9e0abf87aeb28ababdef4fbc3176d38e2b34ed332fc891ceb13"
+      "size": 26464,
+      "sha256": "8517fa795594cada5154081b9ab4f5c8addf91f729cd27644c60ca25bf0c5ff0"
     },
     {
       "device_path": "/opt/mu300/bin/mu300-sim2-warmup",
@@ -2065,8 +2065,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 12917,
-      "sha256": "7f85ad120a63f313ea60717561f0b7fb29bd18bfb1951c9c53e1c555df092125"
+      "size": 13792,
+      "sha256": "517f8b8a0f80c74fc3cb101908ad32c6db222206236a44fe4cddc6a23b8863ff"
     },
     {
       "device_path": "/opt/mu300/bin/mu300-sms-forward",
@@ -2115,8 +2115,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 54834,
-      "sha256": "3353fd67d9529bd990346257a89193893b4c1a6ecb8470da401e7b5e17282e9f"
+      "size": 56077,
+      "sha256": "459a4c9899c086b4c136a8abd5caa5bcd42d67c03a15e8a8d985ce4f6d12458b"
     },
     {
       "device_path": "/opt/mu300/bin/mu300-ttl",
@@ -2274,8 +2274,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 25227,
-      "sha256": "cd020aabb58e2e3dcb219e8f022202ce765c895b4af050ebe9e7a6209a4f0aa7"
+      "size": 25411,
+      "sha256": "4410f357147e17e17c34eb20cc65d41eea74d52fc9a2ae3f2dc4a6801d1b54f6"
     },
     {
       "device_path": "/opt/mu300/bin/thermal-guard",
@@ -2961,7 +2961,7 @@
       "gid": 0,
       "type": "file",
       "size": 13959328,
-      "sha256": "4fdf28c691a62e9fdbee98a45ea44e81b67208249cbd1016d1d03247a1c74f91"
+      "sha256": "923424827d3d84f33fdd3d1804ae1d05e006e2942a71fca609363639b99b632a"
     },
     {
       "device_path": "/etc/systemd/system/mu300-vowifi.service",

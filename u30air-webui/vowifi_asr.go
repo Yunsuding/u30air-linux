@@ -17,6 +17,7 @@ import (
 )
 
 var voASRBusy sync.Map
+var voASRLimit sync.Mutex
 
 func voRecognize(action string, q M) M {
 	cfg := voConfig()
@@ -79,6 +80,11 @@ func voRecognize(action string, q M) M {
 			return M{"ok": 0, "pending": true, "error": "录音正在识别中"}
 		}
 	}
+	// Avoid holding multiple large audio/JSON buffers or queuing HTTP requests.
+	if !voASRLimit.TryLock() {
+		return failure("其他录音正在识别，请稍后重试")
+	}
+	defer voASRLimit.Unlock()
 	file, err := os.Open(path)
 	if err != nil {
 		return failure("录音文件已过期")

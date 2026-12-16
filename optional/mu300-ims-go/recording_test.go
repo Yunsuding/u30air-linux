@@ -62,30 +62,56 @@ func TestLocalVoiceRTP(t *testing.T) {
 	}
 }
 
+func TestVoiceWhitelistWholeNumbers(t *testing.T) {
+	for _, tc := range []struct {
+		list, caller string
+		want         bool
+	}{
+		{"+1 202 555 0101", "sip:+12025550101@ims.example", true},
+		{"+1 202 555 0101", "sip:99199@ims.example", false},
+		{"+1 202 555 0101", "2025550101", true},
+		{"001 (202) 555-0101", "tel:+12025550101;user=phone", true},
+		{"2025550101", "0012025550101", true},
+		{"020 7946 0123", "+442079460123", true},
+		{"01234,12345;56789\n65432", "65432", true},
+		{"01234", "01234", true},
+		{"1234", "1234", false},
+		{"12345", "9123456", false},
+		{"12345", "sip:alice12345@ims.example", false},
+		{"12345", "sip:99999@ims.12345.example", false},
+		{"+1 202 555 0101", "+442025550101", false},
+		{"", "anonymous", true},
+	} {
+		if callerAllowed(tc.list, tc.caller) != tc.want {
+			t.Errorf("callerAllowed(%q, %q) want %t", tc.list, tc.caller, tc.want)
+		}
+	}
+}
+
 func TestVoicePolicies(t *testing.T) {
 	m := &DaemonManager{opts: RunOptions{StatusPath: filepath.Join(t.TempDir(), "status")}, cfg: RuntimeConfig{VoiceConfig: defaultVoiceConfig(), RejectCalls: true}}
-	if !m.inboundPlan("123").reject {
+	if !m.inboundPlan("12345").reject {
 		t.Fatal("unexpected pickup")
 	}
 	m.cfg.CallMode = "manual"
-	if p := m.inboundPlan("123"); p.reject || p.record {
+	if p := m.inboundPlan("12345"); p.reject || p.record {
 		t.Fatal("manual")
 	}
 	m.cfg.CallMode = "otp_window"
-	m.cfg.VoiceWhitelist = "123,456"
-	if !m.inboundPlan("123").reject {
+	m.cfg.VoiceWhitelist = "12345,45678"
+	if !m.inboundPlan("12345").reject {
 		t.Fatal("closed window")
 	}
 	m.armVoice(60)
-	if !m.inboundPlan("sip:123@example.org").record || !m.inboundPlan("sip:999@ims.mnc123.org").reject {
+	if !m.inboundPlan("sip:12345@example.org").record || !m.inboundPlan("sip:999@ims.mnc123.org").reject {
 		t.Fatal("whitelist")
 	}
 	m.armVoice(0)
-	if !m.inboundPlan("123").reject {
+	if !m.inboundPlan("12345").reject {
 		t.Fatal("disarm")
 	}
 	m.cfg.CallMode = "auto_answer"
-	if !m.inboundPlan("123").record {
+	if !m.inboundPlan("12345").record {
 		t.Fatal("auto answer")
 	}
 }
@@ -150,7 +176,7 @@ func TestVoiceFilesAndRecognition(t *testing.T) {
 
 func TestArmExpires(t *testing.T) {
 	m := &DaemonManager{voiceUntil: time.Now().Unix() - 1, cfg: RuntimeConfig{VoiceConfig: VoiceConfig{CallMode: "otp_window"}}}
-	if !m.inboundPlan("123").reject {
+	if !m.inboundPlan("12345").reject {
 		t.Fatal("expired window")
 	}
 }

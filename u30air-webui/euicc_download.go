@@ -11,10 +11,18 @@ import (
 
 // Check under the SIM change lock, then again after the potentially slow
 // eUICC preflight. No AT command here: the caller may already own the lease.
-func euInstallReady(slot int) bool {
-	return slot == 2 && simActive() == 1 && !euSwitchBusy(pathFor) &&
-		!euExists(pathFor(simFlashMarker)) && !voPending() &&
-		len(arr(voLive()["lines"])) == 0 && !simVoiceBusy()
+func euDownloadReady(slot int, only bool) error {
+	// With two slots the only safe data slot is the other one.
+	if (slot != 1 && slot != 2) || simActive() != 3-slot || euSwitchBusy(pathFor) || euExists(pathFor(simFlashMarker)) {
+		return errors.New("目标卡正在上网或数据卡状态不确定，请核对卡槽，未提交激活码")
+	}
+	if slot == 2 && (voPending() || len(arr(voLive()["lines"])) > 0) {
+		return errors.New("请先停止多号码待机并核实副卡状态")
+	}
+	if only && (slot != 2 || simVoiceBusy()) {
+		return errors.New("仅安装需 SIM 1 提供数据，SIM 2 空闲，未提交激活码")
+	}
+	return nil
 }
 
 // The client can select only a named transport. Keep its credentials out of
@@ -35,8 +43,8 @@ func euDownloadOptions(slot int, q M) (string, error) {
 					return "", errors.New("仅安装模式禁止自动启用或附带 IMEI")
 				}
 			}
-			if str(q["imei"]) != "" || !euInstallReady(slot) {
-				return "", errors.New("仅安装需 SIM 1 提供数据，SIM 2 空闲，且不填写 IMEI")
+			if slot != 2 || str(q["imei"]) != "" {
+				return "", errors.New("仅安装需使用 SIM 2 且不填写 IMEI")
 			}
 		}
 	}

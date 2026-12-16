@@ -3,8 +3,10 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -21,6 +23,28 @@ type vpnDocument struct {
 	lines           []string
 	proxies, groups []vpnItem
 	rules           []string
+	unnamedProxy    bool
+}
+
+var vpnProtocol = regexp.MustCompile("^[a-zA-Z][a-zA-Z0-9_-]*$")
+var vpnServerName = regexp.MustCompile(`^[[:alnum:]_-]+(\.[[:alnum:]_-]+)*\.?$`)
+
+// Check the common endpoint fields even when no Mihomo executable is installed.
+// Protocol-specific options remain intact for Mihomo's full configuration test.
+func (d vpnDocument) validateProxies() error {
+	if d.unnamedProxy {
+		return fmt.Errorf("订阅节点缺少名称")
+	}
+	for i, p := range d.proxies {
+		server, protocol := p.fields["server"], p.fields["type"]
+		port, err := strconv.ParseUint(p.fields["port"], 10, 16)
+		if strings.TrimSpace(p.name) == "" || !vpnProtocol.MatchString(protocol) || strings.EqualFold(protocol, "null") ||
+			strings.EqualFold(server, "null") || len(server) > 253 || (net.ParseIP(server) == nil && !vpnServerName.MatchString(server)) ||
+			err != nil || port == 0 {
+			return fmt.Errorf("第 %d 个节点的 name、type、server 或 port 缺失或无效", i+1)
+		}
+	}
+	return nil
 }
 
 func vpnQuote(s string) string { b, _ := json.Marshal(s); return string(b) }
@@ -173,6 +197,9 @@ func vpnParseYAML(text string) vpnDocument {
 		item.end = i
 		item.readFields()
 		if item.name == "" {
+			if section == "proxies" {
+				d.unnamedProxy = true
+			}
 			continue
 		}
 		if section == "proxies" {

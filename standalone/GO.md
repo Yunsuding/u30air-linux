@@ -25,7 +25,7 @@ test -f .env || cp .env.example .env
 
 后文的 `u30ctl` 在 Windows PowerShell 中写为 `.\dist\u30ctl.exe`，在 macOS / Linux 中写为 `./dist/u30ctl`。默认根目录是当前工作目录，可以在子命令前用 `-root` 指向仓库。电脑端应用读取仓库根目录的本地 .env 或环境变量 SSH_HOST、SSH_PORT、SSH_USER、SSH_PASSWORD，兼容 SSH_KEY_PASS。支持密码登录与 sudo。设备的面板和 SSH 使用同一系统账号。管理页面使用 HTTP，请仅限可信管理网络访问。
 
-已有指纹按 SSH_KNOWN_HOSTS_FILE 和 SSH_HOST_KEY_ALIAS 使用，默认是 .ssh_known_hosts 和 u30air-device。新机先在可信本地终端核对 SSH 主机公钥指纹，用 `u30ctl -pin SHA256:已核对的指纹 check` 记录。主机密钥冲突或认证失败立即停止，只有 TCP 无法连接时才回退至 USB 网卡地址。这不包括 ADB 端口转发。更换设备请使用独立的指纹文件。
+已有指纹按 SSH_KNOWN_HOSTS_FILE 和 SSH_HOST_KEY_ALIAS 使用，默认是 .ssh_known_hosts 和 u30air-device。新机先在可信本地终端核对 SSH 主机公钥指纹，用 `u30ctl -pin SHA256:已核对的指纹 check` 记录。Python 运维工具共用该记录，遇到未知密钥会在认证前中止，不会自动登记。主机密钥冲突或认证失败立即停止，只有 TCP 无法连接时才回退至 USB 网卡地址。这不包括 ADB 端口转发。更换设备请使用独立的指纹文件。
 
 ## 日常管理和恢复
 

@@ -121,10 +121,10 @@ smsc_refresh() {
         echo "sms: the modem's SMSC answer was not understood; sending without the refresh" >&2
         return 0
     fi
-    _w=$(at "AT+CSCA=\"$_addr\",$_type" 8) || _w=
+    _w=$(printf 'AT+CSCA="%s",%s\n' "$_addr" "$_type" | at - 8) || _w=
     case $(printf '%s\n' "$_w" | tr -d '\r' | tail -n 1) in
         OK) ;;
-        *) echo "sms: the modem refused to refresh its SMSC: $(printf '%s\n' "$_w" | grep -E 'CMS|CME|ERROR' | head -n 1)" >&2 ;;
+        *) echo "sms: the modem refused to refresh its SMSC" >&2 ;;
     esac
     return 0
 }
@@ -398,6 +398,11 @@ send)
     [ -n "$len" ] && [ -n "$pdu" ] || { echo "sms: could not build the message" >&2; exit 1; }
     # The whole conversation with the modem under one AT client lock (at_lock): the SMSC refresh, PDU mode and the
     # submission reach it with nothing from another client in between (FINDINGS 46).
+    # Exclude a simultaneous watchdog teardown from the whole transaction.
+    if [ -d /run/mu300 ] && command -v flock >/dev/null 2>&1; then
+        exec 7>>/run/mu300/sms-send.lock
+        flock -sn 7 || { echo "sms: data recovery busy" >&2; exit 1; }
+    fi
     at_lock
     smsc_refresh
     pdu_mode
@@ -405,12 +410,12 @@ send)
     # the length and the PDU has no newline, so as a request of its own "AT+CMGS=N" was never answered in the
     # daemon's eyes (its whole 10 s, and a 25 s drain for a silent command before the PDU); mu300-atd writes the
     # whole request and collects the answer (FINDINGS 46 on why it stays so).
-    reply=$(at "$(printf 'AT+CMGS=%s\r%s\032' "$len" "$pdu")" 40)
+    reply=$(printf 'AT+CMGS=%s\r%s\032\n' "$len" "$pdu" | at - 40)
     at_unlock
     case $reply in
-        *+CMGS:*) echo "sent (reference $(echo "$reply" | sed -n 's/^+CMGS: *\([0-9]*\).*/\1/p' | head -1))" ;;
-        *ERROR*)  echo "sms: the modem refused it: $(echo "$reply" | tr '\n' ' ')" >&2; exit 1 ;;
-        *)        echo "sms: no confirmation from the modem: $(echo "$reply" | tr '\n' ' ')" >&2; exit 1 ;;
+        *+CMGS:*) echo "sent (reference $(printf '%s\n' "$reply" | tr -d '\r' | sed -n 's/^+CMGS: *\([0-9]\{1,3\}\)$/\1/p' | head -1))" ;;
+        *ERROR*)  echo "sms: the modem refused it" >&2; exit 1 ;;
+        *)        echo "sms: no confirmation from the modem" >&2; exit 1 ;;
     esac
     ;;
 

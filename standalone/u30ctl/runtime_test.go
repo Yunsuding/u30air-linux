@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -47,17 +48,34 @@ systemctl(){
  else echo 42;fi
 }
 case "$scenario" in
- no-exec) chmod -x opt/mu300/bin/u30air-panel;;
+ no-exec) if [ "$fixture_os" != windows ]; then chmod -x opt/mu300/bin/u30air-panel; fi;;
  old-running) echo old >proc/41/exe;;
  bad-ims) echo old >proc/42/exe;;
  wrong-unit) echo old >` + vpnTimer[1:] + `;;
- link) mv opt/mu300/bin/u30air-panel data; ln -s ../../../data opt/mu300/bin/u30air-panel;;
+ link) if [ "$fixture_os" != windows ]; then mv opt/mu300/bin/u30air-panel data; ln -s ../../../data opt/mu300/bin/u30air-panel; fi;;
 esac
 `
+			if runtime.GOOS == "windows" {
+				// MSYS infers executability from the file header and may copy
+				// symlink targets. Model only those two metadata bits.
+				pre += `
+test(){
+ case "$1:$2" in
+  -x:opt/mu300/bin/u30air-panel) [ "$scenario" != no-exec ];;
+  -x:opt/mu300/bin/mu300-ims-go) return 0;;
+  !:-L) [ "$3" != opt/mu300/bin/u30air-panel ] || [ "$scenario" != link ];;
+  *) command test "$@";;
+ esac
+}
+`
+			}
 			cmd := exec.Command(sh, "-c", pre+script)
 			cmd.Dir = dir
-			cmd.Env = append(os.Environ(), "scenario="+scenario)
+			cmd.Env = append(os.Environ(), "scenario="+scenario, "fixture_os="+runtime.GOOS)
 			out, err := cmd.CombinedOutput()
+			if scenario == "no-exec" && !strings.Contains(string(out), "not executable opt/mu300/bin/u30air-panel") {
+				t.Fatalf("wrong executable check: %s", out)
+			}
 			if (err == nil) != (scenario == "ok" || scenario == "inactive") {
 				t.Fatalf("%v %s", err, out)
 			}
@@ -80,9 +98,12 @@ func TestIMSBootOnlyChange(t *testing.T) {
 	}
 	const audited = "2b1fafe7128b94bea6680e4de93807846a31902817b0ee85d49b0f0a9095ab69"
 	restorePanels := map[string]string{
-		"legacy-restore":  digest([]byte("legacy panel")),
-		"audited-restore": audited,
-		"unknown-restore": audited[:63] + "8",
+		"legacy-restore":   digest([]byte("legacy panel")),
+		"audited-restore":  audited,
+		"unknown-restore":  audited[:63] + "8",
+		"restore-5c7bb6e1": "03b45976df794073b05481b5c164e752c4e361bbb21d92b79e80dd00d661df78",
+		"restore-7868afc2": "537d548ce62c375c5a053c3ba61717e737823f39a1903a330e620fd89db7b8f5",
+		"restore-59bdda4d": "ff8dee8ea4f8bd044b18ff92e9d7ce44066861be7c86c3605c94a0c8dc54d601",
 	}
 	for _, tc := range []struct {
 		name      string
@@ -94,6 +115,9 @@ func TestIMSBootOnlyChange(t *testing.T) {
 		{"legacy-restore", string(current), legacy, true},
 		{"audited-restore", string(current), string(current), false},
 		{"unknown-restore", string(current), string(current), true},
+		{"restore-5c7bb6e1", string(current), string(current), false},
+		{"restore-7868afc2", string(current), string(current), false},
+		{"restore-59bdda4d", string(current), string(current), false},
 		{"old-process", legacy, string(current), true},
 		{"unknown", string(current) + "# unknown\n", legacy, true}, {"binary", legacy, string(current), true},
 	} {

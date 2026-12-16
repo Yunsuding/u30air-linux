@@ -515,7 +515,7 @@ func commCall(method string, q M, slot int) M {
 		if !send("ATD"+number+";", 8) {
 			return failure("拨号未确认，请先检查通话状态")
 		}
-		commEvent("dial", fmt.Sprintf("SIM %d 外呼保号", slot), "已拨打 "+number, true)
+		commEvent("dial", fmt.Sprintf("SIM %d 外呼保号", slot), "已拨打 "+commMaskedPeer(number), true)
 		return M{"ok": 1, "slot": slot, "number": number, "msg": "已发起语音呼叫"}
 	case "call.dtmf":
 		digits := strings.ToUpper(strings.TrimSpace(str(q["digits"])))

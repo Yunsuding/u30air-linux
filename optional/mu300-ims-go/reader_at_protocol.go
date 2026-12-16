@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -642,4 +643,68 @@ func readEFDirRecord(read func(int) ([]byte, int, int, error)) ([]byte, int, int
 		}
 	}
 	return data, sw1, sw2, err
+}
+
+var reCGLA = regexp.MustCompile(`\+CGLA:\s*\d+\s*,\s*"?([0-9A-Fa-f]+)"?`)
+
+func formatCLAForChannel(ch int, baseCLA byte) byte {
+	if ch <= 3 {
+		return (baseCLA & 0xFC) | byte(ch)
+	}
+	return 0x40 | (baseCLA & 0x10) | byte((ch-4)&0x0F)
+}
+
+func txAPDU(ctx context.Context, ch int, baseCLA, ins, p1, p2 byte, data []byte, le int, send func(context.Context, string, int) (string, error)) ([]byte, uint16, error) {
+	cla := formatCLAForChannel(ch, baseCLA)
+	frame := []byte{cla, ins, p1, p2}
+	if len(data) > 0 {
+		frame = append(frame, byte(len(data)))
+		frame = append(frame, data...)
+	}
+	if le >= 0 {
+		frame = append(frame, byte(le))
+	}
+
+	// Share the budget across Le corrections and GET RESPONSE, even if
+	// the card alternates the two status words or sends empty fragments.
+	const maxFrames, maxCorrections, maxBytes = 32, 2, 4096
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	timeout, corrections := 25, 0
+	canCorrect := len(data) == 0 // Never replay a command with a payload.
+	var body []byte
+	for range maxFrames {
+		cmd := fmt.Sprintf(`AT+CGLA=%d,%d,"%X"`, ch, 2*len(frame), frame)
+		out, err := send(ctx, cmd, timeout)
+		if err != nil {
+			return nil, 0, err
+		}
+		m := reCGLA.FindStringSubmatch(out)
+		if len(m) < 2 {
+			return nil, 0, fmt.Errorf("CGLA error (%02X %02X)", ins, p1)
+		}
+		if len(m[1]) > 2*(maxBytes-len(body)+2) {
+			return nil, 0, errors.New("APDU response too large")
+		}
+		raw, err := hex.DecodeString(m[1])
+		if err != nil || len(raw) < 2 {
+			return nil, 0, errors.New("invalid CGLA hex response")
+		}
+		sw1, sw2 := raw[len(raw)-2], raw[len(raw)-1]
+		if sw1 == 0x6C && len(raw) == 2 && canCorrect {
+			if corrections >= maxCorrections {
+				return nil, 0, errors.New("APDU Le retry limit exceeded")
+			}
+			corrections++
+			frame = append(frame[:4], sw2)
+			continue
+		}
+		body = append(body, raw[:len(raw)-2]...)
+		if sw1 != 0x61 {
+			return body, uint16(sw1)<<8 | uint16(sw2), nil
+		}
+		frame = []byte{cla, 0xC0, 0, 0, sw2}
+		timeout, canCorrect = 10, true
+	}
+	return nil, 0, errors.New("APDU continuation limit exceeded")
 }

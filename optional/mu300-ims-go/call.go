@@ -66,7 +66,9 @@ func (m *DaemonManager) startPlannedCallLocked(direction, peer string, signal ca
 	c := &managedCall{created: now, signal: signal}
 	// The control ID exists before INVITE and never depends on a remote SIP ID.
 	c.CallID = randomHex(16)
-	c.LineID = m.lineID
+	if m.group != nil {
+		c.LineID = m.lineID
+	}
 	c.Direction = direction
 	c.StartedAt = now.Format("2006-01-02 15:04:05")
 	if direction == "outgoing" {
@@ -436,7 +438,7 @@ func (m *DaemonManager) handleInboundCall(ctx context.Context, ic ims.IncomingCa
 func (m *DaemonManager) receiveCall(ctx context.Context, signal callSignal, caller string, ts time.Time, plan voicePlan) {
 	tsStr := ts.Local().Format("2006-01-02 15:04:05")
 	m.mu.Lock()
-	iccid, slot := m.iccidMasked, m.cfg.Slot
+	iccid, slot := plan.iccid, plan.slot
 	code := m.cfg.RejectCode
 	if signal != nil && m.call != nil && m.call.signal == signal {
 		m.mu.Unlock()
@@ -490,14 +492,14 @@ func (m *DaemonManager) receiveCall(ctx context.Context, signal callSignal, call
 		detail = "来电振铃中（可在 WebUI 接听或挂断）"
 	}
 	_ = appendMessage(m.opts.MessagesPath, MessageRecord{
-		LineID:    m.lineID,
+		LineID:    plan.lineID,
 		Direction: "inbound", Kind: "call", Slot: slot, ICCIDMasked: iccid,
 		Channel: "vowifi", Unread: true, DeliveryStatus: "delivered",
 		Peer: caller, Text: "VoWiFi " + detail, Time: tsStr,
 	})
 	m.logEvent(level, fmt.Sprintf("收到 VoWiFi 来电 %s，%s", maskedPeer(caller), detail))
 	if err := appendEventJSONL(m.opts.EventsPath, PushEventRecord{
-		LineID:   m.lineID,
+		LineID:   plan.lineID,
 		Category: "call",
 		Title:    fmt.Sprintf("[SIM %d VoWiFi 来电提醒] %s", slot, caller),
 		Body:     fmt.Sprintf("来电号码: %s\n处理状态: %s\n时间: %s", caller, detail, tsStr),

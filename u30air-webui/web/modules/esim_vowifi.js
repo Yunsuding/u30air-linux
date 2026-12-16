@@ -2950,6 +2950,13 @@ function populateVowifiPresetOptions(selectedPreset) {
   const presetObj = vowifiPresetsCache.find(p => p.id === val) || vowifiPresetsCache[0];
   const notesEl = document.getElementById('vowifi-preset-notes');
   if (notesEl) notesEl.textContent = (presetObj && presetObj.notes) ? presetObj.notes : '';
+  return presetObj?.id === val ? presetObj : null;
+}
+
+function vowifiPdnType(value) {
+  const pdn = String(value || '').trim().toLowerCase();
+  if (pdn === 'dual') return 'ipv4v6';
+  return ['ipv4', 'ipv6', 'ipv4v6'].includes(pdn) ? pdn : 'auto';
 }
 
 function fillVowifiCardForm(target) {
@@ -2961,7 +2968,7 @@ function fillVowifiCardForm(target) {
   const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v ?? ''; };
   const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
 
-  populateVowifiPresetOptions(src.preset || 'vodafone_nl');
+  const preset = populateVowifiPresetOptions(src.preset || 'vodafone_nl');
   setVal('vowifi-route-mode', src.route_mode || 'auto');
   setVal('vowifi-socks5-host', src.socks5_host || '');
   setVal('vowifi-socks5-port', src.socks5_port || 1080);
@@ -2972,7 +2979,8 @@ function fillVowifiCardForm(target) {
   setVal('vowifi-apn', src.apn || 'ims');
   setVal('vowifi-epdg-port', src.epdg_port || 500);
   setVal('vowifi-ip-family', src.ip_family || 'ipv4');
-  setVal('vowifi-pdn-type', src.pdn_type || 'auto');
+  const savedPdn = pol?.preset ? pol.pdn_type : src.pdn_type;
+  setVal('vowifi-pdn-type', vowifiPdnType(savedPdn || preset?.pdn_type));
   setVal('vowifi-ipsec-3gpp', src.ipsec_3gpp || 'auto');
   setVal('vowifi-sip-transport', src.sip_transport || 'udp');
   setVal('vowifi-nat-keepalive', src.nat_keepalive || 25);
@@ -3160,7 +3168,7 @@ function onVowifiPresetChange() {
     setVal('vowifi-dh-group', String(p.dh_group || 14));
     setVal('vowifi-epdg-port', p.epdg_port || 500);
     setVal('vowifi-ip-family', p.ip_family || 'ipv4');
-    setVal('vowifi-pdn-type', p.pdn_type || 'auto');
+    setVal('vowifi-pdn-type', vowifiPdnType(p.pdn_type));
     setVal('vowifi-ipsec-3gpp', p.ipsec_3gpp || 'auto');
     setVal('vowifi-sip-transport', p.sip_transport || 'udp');
   }

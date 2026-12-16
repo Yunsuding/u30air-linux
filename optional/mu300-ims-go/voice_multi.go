@@ -58,14 +58,14 @@ func (h *voiceHub) reserve(c *managedCall, p *voicePlan) bool {
 		return false
 	}
 	if h.foreground != nil {
-		if p == nil || !h.connected || p.BusyCallMode != "record" || !matchCaller(p.VoiceWhitelist, c.From, true) {
+		if p == nil || !h.connected || p.BusyCallMode != "record" || !callerAllowed(p.VoiceWhitelist, c.From) {
 			return false
 		}
 		// Opting into busy recording does not authorize keypad tones,
 		// cloud transcription, or consuming an armed OTP window.
 		*p = voicePlan{
 			VoiceConfig: VoiceConfig{VoiceMaxDuration: p.VoiceMaxDuration, Silence: p.Silence},
-			slot:        p.slot, iccid: p.iccid, record: true, localOnly: true,
+			slot:        p.slot, iccid: p.iccid, lineID: p.lineID, record: true, localOnly: true,
 		}
 	}
 	if p != nil && p.reject {

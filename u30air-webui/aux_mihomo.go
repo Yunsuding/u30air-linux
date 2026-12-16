@@ -225,14 +225,17 @@ func (a *auxMihomo) execute(args []string, input io.Reader) M {
 			if e != nil || !info.IsDir() {
 				return auxFailure("Profile no longer exists")
 			}
+			path := dir + "/panel-selection.json"
+			saved, e := readJSONObject(path)
+			if e != nil {
+				return auxFailure("Could not read saved node selection")
+			}
 			if _, e = a.request(id, "PUT", "/proxies/"+url.PathEscape(group), M{"name": node}); e != nil {
 				return auxFailure(e)
 			}
 			if e = a.current(id); e != nil {
 				return auxFailure(e)
 			}
-			path := dir + "/panel-selection.json"
-			saved := vpnReadMap(path)
 			saved[group] = node
 			if e = vpnSave(path, vpnJSON(saved), 0600); e != nil {
 				return auxFailure("Could not save node selection")

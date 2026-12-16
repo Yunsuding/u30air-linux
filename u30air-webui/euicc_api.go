@@ -893,10 +893,11 @@ func euStartDownload(slot int, q M, async bool) M {
 		euState.Unlock()
 		return euRejectDownload(err.Error())
 	}
-	if slot == 2 && (voPending() || len(arr(voLive()["lines"])) > 0) {
+	installOnly := q["install_only"] == true
+	if err := euDownloadReady(slot, installOnly); err != nil {
 		release()
 		euState.Unlock()
-		return euRejectDownload("请先停止多号码待机并核实副卡状态")
+		return euRejectDownload(err.Error())
 	}
 	proxy, err := euDownloadOptions(slot, q)
 	if err != nil {
@@ -904,17 +905,12 @@ func euStartDownload(slot int, q M, async bool) M {
 		euState.Unlock()
 		return euRejectDownload(err.Error())
 	}
-	installOnly := q["install_only"] == true
 	now := time.Now()
 	if rejected := euReserveJournal(id, slot, int(now.Unix())); rejected != nil {
 		release()
 		euState.Unlock()
 		return rejected
 	}
-	if euState.accepted == nil {
-		euState.accepted = make(map[string]bool)
-	}
-	euState.accepted[id] = true
 	euState.request = request
 	euState.job = M{"running": true, "operation_id": id, "slot": slot, "smdp": parsed["smdp"], "phase": "starting", "msg": "正在连接运营商发起写卡会话",
 		"apdu_count": 0, "started_at": now.Unix(), "finished_at": 0, "ok": nil, "error": "", "new_iccid": "", "new_iccid_masked": "",

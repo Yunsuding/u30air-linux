@@ -288,6 +288,13 @@ func (n *vpnNetwork) removeSub(id string) vpnMap {
 	if !vpnExists(n.path(vpnSubscriptions + "/" + id)) {
 		return vpnError("未找到指定订阅")
 	}
+	active, err := os.ReadFile(n.path(vpnBase + "/active"))
+	if err != nil && !os.IsNotExist(err) {
+		return vpnError("无法确认活动配置，已取消删除")
+	}
+	if strings.TrimSpace(string(active)) == id && n.enabled() {
+		return vpnError("当前 VPN 正在使用此订阅，请先切换到其他配置再删除")
+	}
 	if len(n.sources()) < 2 {
 		return vpnError("为避免代理中断，已保留最后一个订阅，请先添加替代订阅")
 	}
@@ -329,16 +336,21 @@ func (n *vpnNetwork) removeSub(id string) vpnMap {
 	return vpnMap{"ok": 1, "id": id}
 }
 func (n *vpnNetwork) refreshState() vpnMap {
+	state, _ := n.loadRefreshState()
+	return state
+}
+func (n *vpnNetwork) loadRefreshState() (vpnMap, error) {
 	state := vpnMap{"enabled": true, "checks": vpnMap{}, "last_source": "", "changed_ids": []string{}, "unchanged_ids": []string{}, "failed_ids": []string{}}
 	for _, key := range []string{"last_check", "last_change", "next_check"} {
 		state[key+"_ts"] = 0
 		state[key+"_at"] = ""
 	}
-	maps.Copy(state, vpnReadMap(n.path(vpnRefreshFile)))
+	saved, err := readJSONObject(n.path(vpnRefreshFile))
+	maps.Copy(state, saved)
 	if vpnObj(state["checks"]) == nil {
 		state["checks"] = vpnMap{}
 	}
-	return state
+	return state, err
 }
 func vpnDue(s vpnSource, state vpnMap) int64 {
 	hours := vpnInt(s.interval)
@@ -403,7 +415,10 @@ func (n *vpnNetwork) persistSub(p vpnPending, candidate bool, now int64, t *vpnT
 // Caller holds the refresh lock. Downloads happen outside the config lock,
 // so an unreachable provider cannot block node selection or local DHCP edits.
 func (n *vpnNetwork) refresh(id string, auto, force bool, candidate *vpnSource, now int64) vpnMap {
-	state := n.refreshState()
+	state, err := n.loadRefreshState()
+	if err != nil {
+		return vpnError("订阅刷新记录读取失败，已保留原文件")
+	}
 	skip := vpnMap{"ok": 1, "skipped": true, "changed": false}
 	if auto && !vpnTruthy(state["enabled"]) {
 		return skip
@@ -441,12 +456,16 @@ func (n *vpnNetwork) refresh(id string, auto, force bool, candidate *vpnSource, 
 	}
 	changed, unchanged, failed := []string{}, []string{}, []string{}
 	results := []vpnMap{}
-	pending := []vpnPending{}
+	pending := map[string]vpnPending{}
 	firstError := ""
 	for _, key := range targets {
 		s := byID[key]
 		text, err := n.download(s.url, vpnExists(n.path(vpnSubscriptions+"/"+key+"/insecure")))
-		count := len(vpnParseYAML(text).proxies)
+		doc := vpnParseYAML(text)
+		count := len(doc.proxies)
+		if err == nil {
+			err = doc.validateProxies()
+		}
 		if err == nil && count == 0 {
 			err = fmt.Errorf("订阅内容无效或无可用节点")
 		}
@@ -463,7 +482,7 @@ func (n *vpnNetwork) refresh(id string, auto, force bool, candidate *vpnSource, 
 			text = ""
 		}
 		if different || candidate != nil {
-			pending = append(pending, vpnPending{s, text, count})
+			pending[key] = vpnPending{s, text, count}
 		}
 		if update {
 			changed = append(changed, key)
@@ -477,10 +496,13 @@ func (n *vpnNetwork) refresh(id string, auto, force bool, candidate *vpnSource, 
 	}
 	merged := n.locked(false, func() vpnMap {
 		var t vpnTxn
-		for _, p := range pending {
-			if err := n.persistSub(p, candidate != nil, now, &t); err != nil {
-				return vpnError(errors.Join(err, t.finish(true)))
+		persist := func() error {
+			for _, p := range pending {
+				if err := n.persistSub(p, candidate != nil, now, &t); err != nil {
+					return err
+				}
 			}
+			return nil
 		}
 		result := vpnMap{"ok": 1, "skipped": true, "reason": "no_changes"}
 		digest := n.meta(vpnMerged + "/meta")["INPUT_SHA256"]
@@ -488,7 +510,9 @@ func (n *vpnNetwork) refresh(id string, auto, force bool, candidate *vpnSource, 
 		if len(changed)+len(unchanged) > 0 && (len(changed) > 0 || stale || vpnTruthy(state["merge_pending"])) {
 			current := n.activeProfile()
 			live := current == "mihomo" || !auto && (current == "" || !n.enabled())
-			result = n.mergeLocked(live)
+			result = n.mergePending(live, pending, persist)
+		} else if err := persist(); err != nil {
+			result = vpnError(err)
 		}
 		if err := t.finish(!vpnTruthy(result["ok"])); err != nil {
 			result["error"] = vpnStr(result["error"]) + "，恢复失败：" + err.Error()

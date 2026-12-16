@@ -289,8 +289,8 @@ func euDownload(s euSession, slot int, q, parsed M) M {
 		pending = euNotifications(s)
 	}
 	only := q["install_only"] == true
-	if only && !euInstallReady(slot) {
-		return failure("仅安装条件已变化，请先核对卡槽和通话状态，未提交激活码")
+	if err := euDownloadReady(slot, only); err != nil {
+		return failure(err.Error())
 	}
 	if id := str(q["operation_id"]); id != "" && !euBeforeSubmit(id, eid, before) {
 		return failure("无法保存写卡前的校验记录，未提交激活码")

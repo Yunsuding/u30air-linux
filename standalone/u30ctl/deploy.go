@@ -251,6 +251,33 @@ done < paths
 tar -C / -czf previous.tar.gz --no-recursion -T "$PWD/existing" -C "$PWD" missing paths
 `
 
+const retiredUnits = "cockpit.socket mu300-telnetd.service mu300-update-notice.timer"
+
+// Use the same installation markers before uploading and again under flock.
+const provisionProbe = `
+for p in opt/mu300/bin/u30air-panel opt/mu300/bin/mu300-ims-go opt/u30air-webui/server.py \
+         opt/mu300/bin/mu300-sim2-start etc/systemd/system/u30air-webui.service \
+         etc/systemd/system/mu300-atd4.service etc/systemd/system/u30air-uplink-ready.service \
+         etc/systemd/system/mu300-atd.service.d/u30air-slot0.conf; do
+ if test -e "/$p" || test -L "/$p"; then
+  echo "检测到已安装的面板或定制底座 /$p"
+  if test "${confirm_reprovision:-0}" != 1; then
+   echo "请核对覆盖范围，确认重装时使用 -confirm-reprovision provision"
+   exit 3
+  fi
+  break
+ fi
+done
+`
+
+const provisionPreview = `echo "完整安装将停用以下已安装的服务"
+echo "` + retiredUnits + `"
+echo "以下已有文件或链接可能被覆盖"
+while read -r p; do
+ if test -e "/$p" || test -L "/$p"; then echo "/$p"; fi
+done
+` + provisionProbe
+
 // Provision only. Preserve live network and power daemons, and never execute
 // the cold-boot SIM preparation, radio warmup or subscription job by hand.
 const provisionServices = `
@@ -372,6 +399,47 @@ provision_check(){
   echo "运行状态已核验 $unit"
  done
 }
+retire_services(){
+ local unit load boot_state active_state
+ for unit in ` + retiredUnits + `; do
+  load=$(systemctl show -p LoadState --value "$unit")
+  case "$load" in not-found) continue;; loaded|masked) ;; *) return 1;; esac
+  boot_state=$(systemctl is-enabled "$unit" || :)
+  active_state=$(systemctl is-active "$unit" || :)
+  case "$boot_state" in enabled|enabled-runtime|disabled|static|indirect|masked|masked-runtime) ;; *) return 1;; esac
+  case "$active_state" in active|inactive|failed) ;; *) return 1;; esac
+  # A masked active unit cannot be restarted without changing its mask.
+  case "$boot_state:$active_state" in masked*:active) return 1;; esac
+  echo "$unit $boot_state $active_state" >> retired.before
+ done
+ if ! test -f retired.before; then return 0; fi
+ while read -r unit boot_state active_state; do
+  case "$boot_state" in
+   enabled) systemctl disable "$unit";;
+   enabled-runtime) systemctl disable --runtime "$unit";;
+  esac
+  if test "$active_state" = active; then systemctl stop "$unit"; fi
+  case "$(systemctl is-enabled "$unit" || :)" in disabled|static|indirect|masked|masked-runtime) ;; *) return 1;; esac
+  case "$(systemctl is-active "$unit" || :)" in inactive|failed) ;; *) return 1;; esac
+ done < retired.before
+}
+restore_services(){
+ local unit boot_state active_state status=0
+ while read -r unit boot_state active_state; do
+  if test "$(systemctl is-enabled "$unit")" != "$boot_state"; then
+   case "$boot_state" in
+    enabled) systemctl enable "$unit" || status=1;;
+    enabled-runtime) systemctl enable --runtime "$unit" || status=1;;
+   esac
+  fi
+  if test "$active_state" = active && ! systemctl is-active --quiet "$unit"; then
+   systemctl start "$unit" || status=1
+  fi
+  test "$(systemctl is-enabled "$unit")" = "$boot_state" || status=1
+  test "$(systemctl is-active "$unit")" = "$active_state" || status=1
+ done < retired.before
+ return "$status"
+}
 `
 
 var errIMSProtected = errors.New("本次更新需要重启 IMS 或长时间锁定读卡，已在停面板前中止")
@@ -384,6 +452,9 @@ mode=$2
 # Keep the installer lock through verification and the entire rollback trap.
 exec 9>>/run/u30air-deploy.lock
 flock -n 9 || { touch esim-busy; exit 4; }
+if test "$mode" = full; then
+` + provisionProbe + `
+fi
 # Do not roll an active/armed standby installation back to a panel
 # that can silently hand data to the secondary SIM.
 if test "$2" = restore && { test -e /run/mu300/sim2-standby-mode || test "$(cat /etc/mu300/sim2-standby 2>/dev/null || true)" = 1; }; then
@@ -461,44 +532,105 @@ if test "${keep_ims:-0}" = 1 && { test "$ims" = 1 || { test "$legacy_restore" = 
  touch ims-restart-required
  exit 5
 fi
+# /tmp may be on a different filesystem. Charge each changed file against
+# the device of its nearest existing parent, without credit for old blocks.
+declare -A available=() saved=()
+changes=()
+while read -r p; do
+ dest="/$p"
+ if ! test -L "new/$p" && ! test -L "$dest" && cmp -s "new/$p" "$dest" && test "$(stat -c %a "new/$p")" = "$(stat -c %a "$dest")"; then continue; fi
+ changes+=("$p")
+ parent=${dest%/*}
+ while ! test -d "$parent"; do parent=${parent%/*}; test -n "$parent" || parent=/; done
+ dev=$(stat -Lc %d "$parent")
+ if [[ ! -v available[$dev] ]]; then
+  space=$(stat -f -c '%a %S' "$parent")
+  read -r blocks blocksize <<< "$space"
+  # Keep 8 MiB per filesystem for rollback metadata and restarting services.
+  available[$dev]=$((blocks * blocksize - 8 * 1024 * 1024))
+ fi
+ size=$(stat -c %s "new/$p")
+ # Charge extra blocks for rounding, the private directory and its entries.
+ available[$dev]=$((available[$dev] - size - 16384))
+ if (( available[$dev] < 0 )); then touch space-low; exit 3; fi
+done < paths
 copy_atomic(){
  local src=$1 dest=$2 parent tmp
- parent=$(dirname "$dest") || return 1
+ parent=${dest%/*}
  mkdir -p "$parent" || return 1
  tmp=$(mktemp -d "$parent/.u30.XXXXXXXX") || return 1
- cp -a "$src" "$tmp/part" || return 1
- mv -Tf "$tmp/part" "$dest" || return 1
+ # Link the original inode (including a symlink itself) before replacement.
+ # A failed copy or rename leaves the destination untouched.
+ if cp -a "$src" "$tmp/part" &&
+    { if test -e "$dest" || test -L "$dest"; then ln -P -- "$dest" "$tmp/old"; fi; } &&
+    mv -Tf "$tmp/part" "$dest"; then
+  saved[$dest]=$tmp
+  return 0
+ fi
+ rm -f -- "$tmp/part" "$tmp/old"
  rmdir "$tmp"
+ return 1
+}
+rollback_probe(){
+ local end=$((SECONDS + $2))
+ until "$tool" install-check "$1" >/dev/null; do
+  (( SECONDS < end )) || return 1
+  sleep 1
+ done
+}
+original_process(){
+ local pid sum
+ pid=$(systemctl show -p MainPID --value "$1") || return 1
+ [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+ sum=$(sha256sum "/proc/$pid/exe") || return 1
+ test "${sum%% *}" = "$2" && systemctl is-active --quiet "$1" &&
+  test "$(systemctl show -p MainPID --value "$1")" = "$pid"
 }
 rollback(){
  trap - EXIT
  set +e
+ local failed=0
  write_state rolling-back
- systemctl stop u30air-webui.service || touch rollback-error
+ systemctl stop u30air-webui.service || failed=1
  # Stop and disable only our additions while their unit files still exist.
- if test -f started.new; then while read -r unit; do systemctl stop "$unit" || touch rollback-error; done < started.new; fi
- if test -f enabled.new; then while read -r unit; do systemctl disable "$unit" || touch rollback-error; done < enabled.new; fi
- if test "$enabled" = 0 && test -f panel-enable; then systemctl disable u30air-webui.service || touch rollback-error; fi
- while read -r p; do copy_atomic "previous/$p" "/$p" || touch rollback-error; done < existing
- while read -r p; do rm -f -- "/$p" || touch rollback-error; done < missing
- systemctl daemon-reload || touch rollback-error
+ if test -f started.new; then while read -r unit; do systemctl stop "$unit" || failed=1; done < started.new; fi
+ if test -f enabled.new; then while read -r unit; do systemctl disable "$unit" || failed=1; done < enabled.new; fi
+ if test "$enabled" = 0 && test -f panel-enable; then systemctl disable u30air-webui.service || failed=1; fi
+ for p in "${changes[@]}"; do
+  dest="/$p"
+  tmp=${saved[$dest]:-}
+  test -n "$tmp" || continue
+  if test -e "previous/$p" || test -L "previous/$p"; then
+   mv -Tf "$tmp/old" "$dest" || failed=1
+  else
+   rm -f -- "$dest" || failed=1
+  fi
+  rmdir "$tmp" || failed=1
+ done
+ systemctl daemon-reload || failed=1
+ if test "$mode" = full && test -f retired.before; then restore_services || failed=1; fi
  # The original IMS daemon needs to read the SIM during rollback too.
  exec 8>&-
  if test "$imsTouched" = 1; then
   if "$tool" install-check guard >/dev/null || ! systemctl is-active --quiet mu300-vowifi.service; then
-   systemctl restart mu300-vowifi.service || touch rollback-error
+   systemctl restart mu300-vowifi.service || failed=1
   else
-   touch rollback-error
+   failed=1
   fi
  fi
  if test "$was" = 1; then
-  systemctl start u30air-webui.service && systemctl is-active --quiet u30air-webui.service || touch rollback-error
+  systemctl start u30air-webui.service || failed=1
  fi
- if test "${keep_ims:-0}" = 1; then
-  same_ims || touch rollback-error
-  if test "$before" != inactive; then "$tool" install-check "$before" || touch rollback-error; fi
+ if test "$before" != inactive; then
+  rollback_probe "$before" 120 && original_process mu300-vowifi.service "${old_ims%% *}" || failed=1
  fi
- touch rollback-done
+ if test "$was" = 1; then
+  rollback_probe http 20 && original_process u30air-webui.service "${old_panel%% *}" || failed=1
+ fi
+ same_ims || failed=1
+ # /tmp itself may be full. The launcher also recognizes this exit status.
+ if test "$failed" = 1; then touch rollback-error; exit 6; fi
+ touch rollback-done || exit 6
  echo "rollback attempted"
  exit 1
 }
@@ -508,6 +640,15 @@ rollback(){
 mkdir -p /run/mu300
 exec 8>>/run/mu300/euicc.lock
 flock -n 8 || { touch esim-busy; exit 4; }
+old_panel=
+old_ims=
+if test "$was" = 1 && test -f previous/opt/mu300/bin/u30air-panel; then
+ old_panel=$(sha256sum previous/opt/mu300/bin/u30air-panel)
+fi
+if test "$before" != inactive; then
+ bin=/opt/mu300/bin/mu300-ims-go
+ old_ims=$(sha256sum "$bin")
+fi
 same_ims
 trap rollback EXIT
 systemctl stop u30air-webui.service || test "$was" = 0
@@ -516,10 +657,9 @@ test "$before" = "$("$tool" install-check guard)"
 # the APDU lock to read the IMEI and authenticate, even on a later rekey.
 exec 8>&-
 mkdir -p /opt/u30air-webui
-while read -r p; do
- if ! test -L "new/$p" && ! test -L "/$p" && cmp -s "new/$p" "/$p" && test "$(stat -c %a "new/$p")" = "$(stat -c %a "/$p")"; then continue; fi
+for p in "${changes[@]}"; do
  copy_atomic "new/$p" "/$p"
-done < paths
+done
 systemctl daemon-reload
 if test "$ims" = 1 && test "$before" != inactive; then
  test "$before" = "$("$tool" install-check guard)"
@@ -571,10 +711,14 @@ write_state confirming
 if test "$before" != inactive; then "$tool" install-check "$before"; fi
 if test "$2" = full; then
  provision_check > running
- systemctl disable --now cockpit.socket mu300-telnetd.service mu300-update-notice.timer 2>/dev/null || true
+ retire_services
 fi
 same_ims
 trap - EXIT
+for tmp in "${saved[@]}"; do
+ rm -f -- "$tmp/old"
+ rmdir "$tmp"
+done
 echo "panel ready"
 `
 
@@ -589,7 +733,14 @@ func auditedInstallerLock(panelSHA string) bool {
 		"ffae66c2331c1c7a4f4335847684cc0b87a9f0860cdb3bcb85ae2a1c1ef3b17e",
 		"8f9aa28bd2a475811afe32d550d5b2aa75c4c7d38095424287fa1d20954b7d65",
 		"cc6ac06f3db6c66a45ef1b5eed90bac37cd4af11b59f7502239ea1b167a2bbab",
-		"272cf41d4a712fc61c7f0df15f7d1ccbaa0f6b3c4f7b1c90c769d5b582594ab3":
+		"272cf41d4a712fc61c7f0df15f7d1ccbaa0f6b3c4f7b1c90c769d5b582594ab3",
+		"4d3ce0e49fed12ef4acff3a0a0c94a404f58abf1dd55934e4ea1e1d9f32560d1", // 4b70b6f6
+		"253ef5a00f3aaa9eb09f6b57952e865a66d57f0f1d6d63c2f263ff0e4c8ffce2", // 62937267
+		"2d917580c5fec85ec778f43d1765bb12f6a3633c73cbf091a230b2ee97980519", // b7ea52bf
+		"a78ed73b8417d7cd19498ddffbde17818c34a96356ac8de7e8c2b0a0e393cbe7", // b818fe26
+		"03b45976df794073b05481b5c164e752c4e361bbb21d92b79e80dd00d661df78", // 5c7bb6e1
+		"537d548ce62c375c5a053c3ba61717e737823f39a1903a330e620fd89db7b8f5", // 7868afc2
+		"ff8dee8ea4f8bd044b18ff92e9d7ce44066861be7c86c3605c94a0c8dc54d601": // 59bdda4d
 		return true
 	}
 	return false
@@ -606,9 +757,17 @@ func launchProbeCommand(id string) string {
 	return "if load=$(systemctl show -p LoadState --value " + unitName + ".service 2>/dev/null) && test \"$load\" = not-found && test ! -e /run/u30ctl-" + id + "/state; then echo absent; else echo active; fi"
 }
 
-func (d *device) deploy(root string, files release, full, restoring, keepIMS bool) error {
+func (d *device) deploy(root string, files release, full, restoring, keepIMS, confirmReprovision bool) error {
 	runtimeFiles := files
+	confirmation := ""
 	if full {
+		confirmation = "export confirm_reprovision=0\n"
+		if confirmReprovision {
+			confirmation = "export confirm_reprovision=1\n"
+		}
+		if err := d.run(confirmation+provisionPreview, strings.NewReader(updatePaths(files)), os.Stdout, 50*time.Second); err != nil {
+			return fmt.Errorf("完整安装预检未通过，未上传文件 %w", err)
+		}
 		var err error
 		runtimeFiles, err = loadRelease(root, false, false, false, "")
 		if err != nil {
@@ -684,7 +843,7 @@ func (d *device) deploy(root string, files release, full, restoring, keepIMS boo
 	// systemd and the rollback deadline survive an interrupted SSH session.
 	id := strings.TrimPrefix(filepath.Base(dir), "u30ctl.")
 	// Keep shell expressions out of systemd-run's environment expansion.
-	launch := launchTransaction(dir, id, mode, reuseIMS)
+	launch := confirmation + launchTransaction(dir, id, mode, reuseIMS)
 	if restoring {
 		// This release and the previous audited Go panels use the installer
 		// lock for writes, so no long-lived APDU lock is needed on rollback.
@@ -732,7 +891,10 @@ func (d *device) deploy(root string, files release, full, restoring, keepIMS boo
 			return errors.New("部署、恢复或 eSIM 操作正在进行，本次未停止面板")
 		}
 		if state == "incomplete" {
-			return errors.New("回滚未完全确认，请核对本地备份与服务")
+			return errRollbackIncomplete
+		}
+		if state == "space-low" {
+			return errTargetSpace
 		}
 		if state == "rolled-back" {
 			if checkErr != nil {
@@ -764,7 +926,7 @@ func (d *device) deploy(root string, files release, full, restoring, keepIMS boo
 				if err := d.verifyRuntime(runtimeFiles); err != nil {
 					return err
 				}
-				return d.checkWeb(ctx, root, "8080", true, nil)
+				return d.checkWeb(ctx, root, "8080", true, nil, "")
 			})
 			marker := "confirmed"
 			if checkErr != nil {

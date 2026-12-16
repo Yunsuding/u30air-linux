@@ -11,6 +11,126 @@ import (
 	"time"
 )
 
+func TestCommConfigConcurrentRollback(t *testing.T) {
+	commSandbox(t)
+	commFixture(t, commConf, M{"enabled": true, "webhook_url": "https://old.invalid"})
+	started, release := make(chan struct{}), make(chan struct{})
+	first, second := make(chan error, 1), make(chan error, 1)
+	go func() {
+		first <- commCommitConfig(func(cfg M) error {
+			cfg["webhook_url"] = "https://committed.invalid"
+			close(started)
+			<-release
+			return nil
+		})
+	}()
+	<-started
+	marker, err := os.Stat(pathFor(commPushPending))
+	if err != nil {
+		close(release)
+		<-first
+		t.Fatal(err)
+	}
+	go func() {
+		second <- commCommitConfig(func(cfg M) error {
+			cfg["webhook_url"] = "https://rollback.invalid"
+			// Force the second snapshot to fail after its file edit.
+			return writeAtomic(voMessages, []byte("broken"), 0600)
+		})
+	}()
+	// An unguarded second writer replaces the marker before it waits
+	// for the first writer's file lock, taking a stale rollback snapshot.
+	replaced := false
+	for deadline := time.Now().Add(250 * time.Millisecond); time.Now().Before(deadline); {
+		if cur, err := os.Stat(pathFor(commPushPending)); err != nil || !os.SameFile(cur, marker) {
+			replaced = true
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	close(release)
+	a, b := <-first, <-second
+	if replaced || a != nil || b == nil || commConfig()["webhook_url"] != "https://committed.invalid" ||
+		commFile(commPushPending) || !smsIMSCurrent(time.Now().Add(time.Second).UnixMilli(), false) {
+		t.Fatalf("overlapping transactions: replaced=%v first=%v second=%v pending=%v", replaced, a, b, commFile(commPushPending))
+	}
+}
+
+func TestCommIMSScopedWatermarks(t *testing.T) {
+	commSandbox(t)
+	commFixture(t, commConf, M{"enabled": true, "webhook_url": "https://global.invalid", "card_routes": M{
+		euTestA: M{"enabled": true, "webhook_url": "https://old.invalid", "tg_chat_id": "1", "tg_bot_token": "fixture"},
+	}})
+	now := time.Now()
+	past := now.Add(-time.Minute)
+	if err := os.Chtimes(pathFor(commConf), past, past); err != nil {
+		t.Fatal(err)
+	}
+	var rows []M
+	for _, cid := range []string{euTestA, euTestB} {
+		for _, offset := range []time.Duration{-5 * time.Second, 30 * time.Second} {
+			rows = append(rows, M{"id": fmt.Sprint(len(rows)), "line_id": voLineID(cid), "slot": 2, "kind": "sms",
+				"direction": "inbound", "channel": "vowifi", "peer": "fixture", "text": "hello", "time": "fixture",
+				"push_at_ms": now.Add(offset).UnixMilli()})
+		}
+	}
+	commFixture(t, voMessages, rows)
+	if r := commCardRouteSave(M{"iccid": euTestA, "webhook_url": "https://new.invalid"}); !truth(r["ok"]) {
+		t.Fatal(r)
+	}
+	if r := commSave(M{"push_calls": false}); !truth(r["ok"]) {
+		t.Fatal(r)
+	}
+	smsRecoverSpool()
+	jobs := commListOf(readJSON(commQueue)["items"])
+	got := map[string]string{}
+	for _, job := range jobs {
+		got[str(obj(job["meta"])["voice_msg_id"])] = str(job["channel"])
+	}
+	if len(jobs) != 4 || got["0"] != "telegram" || got["1"] != "telegram" || got["2"] != "webhook" || got["3"] != "webhook" {
+		t.Errorf("unchanged recipients missing or new target received old SMS: %v", got)
+	}
+	if r := commCardRouteDelete(M{"iccid": euTestA}); !truth(r["ok"]) {
+		t.Fatal(r)
+	}
+	for i, row := range rows {
+		job := smsIMSJob(smsIMSMeta(row))
+		job.smsObservedMS = row["push_at_ms"].(int64)
+		if targets, _ := pushPlan(commConfig(), job); len(targets) != i/2 {
+			t.Errorf("fallback targets for row %d: %d", i, len(targets))
+		}
+	}
+}
+
+func TestCommIMSInheritedRecipients(t *testing.T) {
+	commSandbox(t)
+	commFixture(t, commConf, M{"enabled": true, "tg_bot_token": "old", "webhook_url": "https://global.invalid", "card_routes": M{
+		euTestA: M{"enabled": true, "tg_chat_id": "1", "webhook_url": "https://card.invalid"},
+		euTestB: M{"enabled": true, "tg_chat_id": "2", "tg_bot_token": "own"},
+	}})
+	past := time.Now().Add(-time.Minute)
+	if err := os.Chtimes(pathFor(commConf), past, past); err != nil {
+		t.Fatal(err)
+	}
+	if r := commSave(M{"tg_bot_token": "new", "webhook_url": "https://new.invalid"}); !truth(r["ok"]) {
+		t.Fatal(r)
+	}
+	for _, tc := range []struct{ cid, channel string }{{euTestA, "webhook"}, {euTestB, "telegram"}} {
+		job := smsIMSJob(M{"source": "vowifi", "line_id": voLineID(tc.cid)})
+		job.smsObservedMS = past.Add(time.Second).UnixMilli()
+		targets, _ := pushPlan(commConfig(), job)
+		if len(targets) != 1 || targets[0].channel != tc.channel {
+			t.Errorf("expected only unchanged %s target", tc.channel)
+		}
+	}
+	stamp := readJSON(commPushStamp)
+	stamp["scopes"] = "broken"
+	commFixture(t, commPushStamp, stamp)
+	if smsIMSCurrent(time.Now().Add(time.Second).UnixMilli(), false) {
+		t.Fatal("corrupt recipient watermarks did not block admission")
+	}
+}
+
 func TestCommIMSBootBeforeEventAdmission(t *testing.T) {
 	commSandbox(t)
 	now := time.Now()
@@ -21,7 +141,7 @@ func TestCommIMSBootBeforeEventAdmission(t *testing.T) {
 	}
 	var rows []M
 	for i, at := range []int64{0, now.Add(-10 * time.Minute).UnixMilli(), now.Add(-time.Second).UnixMilli(), now.Add(-2 * time.Hour).UnixMilli()} {
-		rows = append(rows, M{"slot": 2, "kind": "sms", "direction": "inbound", "channel": "vowifi", "id": fmt.Sprint(i), "peer": "sender", "text": "hello", "time": "fixture", "push_at_ms": at})
+		rows = append(rows, M{"line_id": voLineID(euTestA), "slot": 2, "kind": "sms", "direction": "inbound", "channel": "vowifi", "id": fmt.Sprint(i), "peer": "sender", "text": "hello", "time": "fixture", "push_at_ms": at})
 	}
 	rows[1]["otp_code"] = "123456"
 	commFixture(t, voMessages, rows)
@@ -269,8 +389,8 @@ func TestCommVoiceBackpressureNoReplay(t *testing.T) {
 	}
 	commFixture(t, commQueue, M{"items": full})
 	at := time.Now().Unix()
-	commFixture(t, voEvents, fmt.Sprintf(`{"category":"sms","title":"first","created_at":%d}
-{"category":"sms","title":"second","created_at":%d}`, at, at))
+	commFixture(t, voEvents, fmt.Sprintf(`{"category":"sms","title":"first","created_at":%d,"line_id":%q}
+{"category":"sms","title":"second","created_at":%d,"line_id":%q}`, at, voLineID(euTestA), at, voLineID(euTestA)))
 	commDrainVoice()
 	if pushStats()["pending"] != pushCapacity || !commFile(voEvents+".draining") {
 		t.Fatal("did not stop at the full queue")
@@ -313,9 +433,10 @@ func commIMSFixture(t *testing.T, created int64) (M, M) {
 	if err := os.Chtimes(pathFor(commConf), before, before); err != nil {
 		t.Fatal(err)
 	}
-	row := M{"id": "inbound-fixture-id", "direction": "inbound", "kind": "sms", "slot": 2, "channel": "vowifi", "iccid_masked": "masked-card",
+	commFixture(t, simSlotFile, M{"1": M{"iccid": euTestA}})
+	row := M{"id": "inbound-fixture-id", "direction": "inbound", "kind": "sms", "slot": 2, "channel": "vowifi", "iccid_masked": simMaskICCID(euTestA),
 		"peer": "fixtureSender", "time": "2025-06-01 00:00:00", "text": "OTP 918273", "otp_code": "918273", "unread": true}
-	ev := M{"voice_msg_id": row["id"], "category": "sms", "created_at": created, "slot": 2, "iccid_masked": "masked-card",
+	ev := M{"voice_msg_id": row["id"], "category": "sms", "created_at": created, "slot": 2, "iccid_masked": simMaskICCID(euTestA),
 		"sender": "fixtureSender", "otp_code": "918273", "title": "[SIM 2 VoWiFi 短信] 验证码 918273",
 		"body": "发件人: fixtureSender\n通道: VoWiFi IMS\n时间: 2025-06-01 00:00:00\n内容: OTP 918273"}
 	commFixture(t, voMessages, []M{row})
@@ -330,7 +451,7 @@ func commIMSFixture(t *testing.T, created int64) (M, M) {
 func TestCommIMSRecoveryAfterPartialDelivery(t *testing.T) {
 	commSandbox(t)
 	row, ev := commIMSFixture(t, time.Now().Unix()-90)
-	for _, raw := range []string{"fixtureSender", "918273", "masked-card", "inbound-fixture-id", "example.invalid"} {
+	for _, raw := range []string{"fixtureSender", "918273", simMaskICCID(euTestA), "inbound-fixture-id", "example.invalid"} {
 		if strings.Contains(readText(commSeen), raw) {
 			t.Fatal("plaintext in IMS outbox")
 		}
@@ -452,7 +573,7 @@ func TestCommIMSDelayedAdmission(t *testing.T) {
 			commSandbox(t)
 			commFixture(t, commConf, M{"enabled": true, "webhook_url": "https://example.invalid/old"})
 			commFixture(t, voConf, M{"push_sms": true})
-			row := M{"id": "delayed", "slot": 2, "peer": "sender", "channel": "vowifi", "time": "fixture", "text": "OTP 112233", "otp_code": "112233", "kind": "sms", "direction": "inbound", "push_at_ms": tc.stamp.UnixMilli()}
+			row := M{"id": "delayed", "line_id": voLineID(euTestA), "slot": 2, "peer": "sender", "channel": "vowifi", "time": "fixture", "text": "OTP 112233", "otp_code": "112233", "kind": "sms", "direction": "inbound", "push_at_ms": tc.stamp.UnixMilli()}
 			meta := smsIMSMeta(row)
 			meta["created_at"] = base.Add(time.Second).Unix()
 			commFixture(t, voMessages, []M{row})

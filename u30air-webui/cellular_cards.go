@@ -54,9 +54,27 @@ func simSlot(q M, def int) int {
 	return 0
 }
 func simCardDB() M {
-	db := readJSON(simCardsFile)
-	db["cards"] = obj(db["cards"])
+	db, err := simReadCardDB()
+	if err != nil {
+		return M{"cards": M{}, snapshotReadError: err}
+	}
 	return db
+}
+func simReadCardDB() (M, error) {
+	db, err := readJSONObjectOr(pathFor(simCardsFile), M{"cards": M{}})
+	if err != nil {
+		return nil, err
+	}
+	cards, ok := db["cards"].(M)
+	if !ok {
+		return nil, errors.New("卡片档案格式无效")
+	}
+	for _, card := range cards {
+		if _, ok := card.(M); !ok {
+			return nil, errors.New("卡片记录格式无效")
+		}
+	}
+	return db, nil
 }
 func simSlotCache() M {
 	db := readJSON(simSlotFile)
@@ -90,7 +108,10 @@ func simSyncNumber(msisdn, masked, iccid string) bool {
 	}
 	simDBLock.Lock()
 	defer simDBLock.Unlock()
-	db := simCardDB()
+	db, err := simReadCardDB()
+	if err != nil {
+		return false
+	}
 	cards := obj(db["cards"])
 	target := simCleanCID(iccid)
 	if masked != "" {
@@ -532,7 +553,11 @@ func simProbe(slot int, power, checkEU bool) M {
 	plmn := imsi[:min(5, len(imsi))]
 	carrier := simCarrier(cid, imsi)
 	simSlotLock.Lock()
-	cache := simSlotCache()
+	cache, err := readJSONObject(pathFor(simSlotFile))
+	if err != nil {
+		simSlotLock.Unlock()
+		return failure("SIM 槽状态读取失败，已保留原文件")
+	}
 	key := strconv.Itoa(slot - 1)
 	prev := obj(cache[key])
 	stored := cid

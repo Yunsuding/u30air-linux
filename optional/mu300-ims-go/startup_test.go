@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/damonto/ims-go/swu/tunnel"
 )
 
 func startupFile(t *testing.T, dir, name, data string) string {
@@ -81,6 +83,63 @@ func TestExternalCarrierPresets(t *testing.T) {
 	}
 	if tun := m.cfg.tunnelConfig(true); len(tun.DHGroups) > 0 || tun.LivenessTimeout != 0 {
 		t.Fatal("template defaults overrode ims.json")
+	}
+}
+
+func TestPresetPDNRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("MU300_VOWIFI_PROFILES_DIR", dir)
+	startupFile(t, dir, "pdn.json", `[{"id":"v6","mcc":"999","mnc":"12","pdn_type":"ipv6"},{"id":"both","pdn_type":" DUAL "}]`)
+	want := map[string]string{"auto": "auto", "v6": "ipv6", "both": "ipv4v6"}
+	for _, p := range describeEngine()["presets"].([]map[string]any) {
+		id := p["id"].(string)
+		if expected, ok := want[id]; ok {
+			delete(want, id)
+			if p["pdn_type"] != expected {
+				t.Errorf("%s exported pdn_type=%v, want %s", id, p["pdn_type"], expected)
+				continue
+			}
+			raw, _ := json.Marshal(map[string]any{"preset": id, "pdn_type": p["pdn_type"]})
+			m := startupManager(t, string(raw), RunOptions{})
+			if m.cfg.PDNType != expected {
+				t.Errorf("%s saved pdn_type=%q", id, m.cfg.PDNType)
+			}
+		}
+	}
+	if len(want) != 0 {
+		t.Fatal("missing presets", want)
+	}
+	for _, raw := range []string{`{"preset":"both"}`, `{"pdn_type":"dual"}`, `{"pdn_type":"ipv4v6"}`} {
+		m := startupManager(t, raw, RunOptions{})
+		if m.cfg.PDNType != "ipv4v6" || m.cfg.tunnelConfig(false).PDNType != tunnel.PDNTypeIPv4v6 {
+			t.Errorf("%s resolved to %q", raw, m.cfg.PDNType)
+		}
+	}
+	m := startupManager(t, `{"preset":"auto","pdn_type":"auto"}`, RunOptions{})
+	if err := m.applySessionIdentity(simIdentity{mcc: "999", mnc: "12"}); err != nil || m.cfg.tunnelConfig(false).PDNType != tunnel.PDNTypeIPv6 {
+		t.Errorf("auto template lost carrier PDN: %q, %v", m.cfg.PDNType, err)
+	}
+}
+
+func TestCardPolicyNormalizedKeys(t *testing.T) {
+	t.Setenv("MU300_VOWIFI_PROFILES_DIR", t.TempDir())
+	m := startupManager(t, `{"card_policies":{"89-0100ab00001234ff":{"smsc":"legacy"},"8901000000005678F":{"smsc":"padded"},"FFF":{"smsc":"empty"}}}`, RunOptions{})
+	for id, want := range map[string]string{"890100AB00001234": "legacy", "89 0100ab00001234f": "legacy", "8901000000005678": "padded", "FFF": "", "": ""} {
+		if err := m.applySessionIdentity(simIdentity{iccid: id}); err != nil || m.cfg.SMSC != want {
+			t.Errorf("want SMSC %q, got %q, err=%v", want, m.cfg.SMSC, err)
+		}
+	}
+}
+
+func TestCardPolicyKeyConflict(t *testing.T) {
+	t.Setenv("MU300_VOWIFI_PROFILES_DIR", t.TempDir())
+	m := startupManager(t, `{"card_policies":{"8901000000001234":{"smsc":"first"},"8901000000001234F":{"smsc":"second"},"89-01000000001234ff":{"smsc":"third"},"8901000000005678":{"smsc":"other"}}}`, RunOptions{})
+	err := m.applySessionIdentity(simIdentity{iccid: "8901000000001234"})
+	if err == nil || !strings.Contains(err.Error(), "冲突") || strings.Contains(err.Error(), "8901") {
+		t.Errorf("expected redacted conflict, got %v", err)
+	}
+	if err := m.applySessionIdentity(simIdentity{iccid: "8901000000005678"}); err != nil || m.cfg.SMSC != "other" {
+		t.Fatal("unrelated policy was blocked", err)
 	}
 }
 

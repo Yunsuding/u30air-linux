@@ -28,7 +28,7 @@ func TestVoiceMultiAdmission(t *testing.T) {
 	other.voiceHub, other.lineID = h, "other"
 	other.cfg.VoiceConfig = defaultVoiceConfig()
 	other.cfg.CallMode = "manual"
-	other.cfg.VoiceWhitelist = "100"
+	other.cfg.VoiceWhitelist = "10000"
 	rejected := func(caller string) {
 		t.Helper()
 		d := &testDialog{direction: voice.CallDirectionIncoming, state: voice.CallStateRinging}
@@ -43,36 +43,36 @@ func TestVoiceMultiAdmission(t *testing.T) {
 	if other.startCallLocked("outgoing", "test", nil) != nil {
 		t.Fatal("dial accepted during switch")
 	}
-	rejected("100")
+	rejected("10000")
 	h.endSwitch()
 	dial := first.startCallLocked("outgoing", "test", nil)
 	if dial == nil || !h.busy() || h.beginSwitch() || other.startCallLocked("outgoing", "test", nil) != nil {
 		t.Fatal("pending dial did not reserve foreground")
 	}
 	other.cfg.BusyCallMode = "record"
-	rejected("100") // no confirmed dialog yet
+	rejected("10000") // no confirmed dialog yet
 	first.finishDial(dial, nil, errors.New("test cancel"))
 	if h.busy() {
 		t.Fatal("failed dial still owns foreground")
 	}
 	d := &testDialog{direction: voice.CallDirectionIncoming, state: voice.CallStateRinging}
 	first.receiveCall(t.Context(), d, "test", time.Now(), first.inboundPlan("test"))
-	rejected("100") // ringing
+	rejected("10000") // ringing
 	if first.handlePublicCall("answer", "", "", first.call.CallID)["ok"] != 1 {
 		t.Fatal("answer rejected")
 	}
-	rejected("100") // waiting for ACK
+	rejected("10000") // waiting for ACK
 	d.set(voice.CallStateActive)
 	first.onCallSignal(d, time.Now())
 	rejected("sip:999@ims.mnc100.example") // domain must not satisfy whitelist
-	rejected("sip:10001@example")          // partial number
-	rejected("sip:alice100@example")       // same digits in an unrelated SIP user
-	if !matchCaller("999, +123 (45)-6", "tel:123456;phone-context=ims.example", true) || !callerAllowed("100", "10001") {
-		t.Fatal("busy number normalization or legacy matching regressed")
+	rejected("sip:100001@example")         // partial number
+	rejected("sip:alice10000@example")     // same digits in an unrelated SIP user
+	if !callerAllowed("99999, +123 (45)-6", "tel:123456;phone-context=ims.example") || callerAllowed("10000", "100001") {
+		t.Fatal("whole-number matching regressed")
 	}
 	for _, mode := range []string{"", "reject", "invalid"} {
 		other.cfg.BusyCallMode = mode
-		rejected("100")
+		rejected("10000")
 	}
 	first.hangupActiveCall(t.Context())
 	if h.busy() || !h.beginSwitch() {
@@ -194,7 +194,7 @@ func TestVoiceMultiLocalRecording(t *testing.T) {
 		m.opts = first.opts
 		m.group, m.voiceHub, m.lineID = g, h, []string{"A", "B", "C"}[i]
 		m.cfg.VoiceConfig = VoiceConfig{CallMode: "manual", BusyCallMode: "record", VoiceMaxDuration: 15,
-			Silence: 4, AutoDisarm: true, AutoDTMF: "12", VoiceWhitelist: "100", GeminiEnabled: true,
+			Silence: 4, AutoDisarm: true, AutoDTMF: "12", VoiceWhitelist: "10000", GeminiEnabled: true,
 			GeminiBase: server.URL, GeminiKey: "offline"}
 		if m == b {
 			m.voiceUntil = armed
@@ -213,7 +213,7 @@ func TestVoiceMultiLocalRecording(t *testing.T) {
 	defer first.hangupActiveCall(t.Context())
 	var recordings []*busyRecordingDialog
 	for i, m := range []*DaemonManager{b, c} {
-		p := m.inboundPlan("100")
+		p := m.inboundPlan("10000")
 		d := &busyRecordingDialog{
 			testDialog: testDialog{direction: voice.CallDirectionIncoming, state: voice.CallStateRinging},
 			frames:     make(chan []byte, 1), started: make(chan struct{}),
@@ -223,7 +223,7 @@ func TestVoiceMultiLocalRecording(t *testing.T) {
 			t.Fatal(err)
 		}
 		d.frames <- packet
-		m.receiveCall(t.Context(), d, "100", time.Now(), p)
+		m.receiveCall(t.Context(), d, "10000", time.Now(), p)
 		select {
 		case <-d.started:
 		case <-time.After(2 * time.Second):

@@ -27,42 +27,40 @@ var (
 	voConfGuardBroken   atomic.Bool
 )
 
-func commInspectStamp(stampPath, pendingPath string, confInfo os.FileInfo, confStatErr error, pushAtField string) (priorAt int64, priorBlocked []string, wasPending, stampBroken bool) {
-	if _, perr := os.Stat(pathFor(pendingPath)); perr == nil || !os.IsNotExist(perr) {
-		wasPending = true
-		stampBroken = true
+func commReadStamp(path, field string, mtime int64) (M, bool) {
+	stamp, err := readJSONObjectOr(pathFor(path), M{"conf_mtime_ms": mtime, field: mtime})
+	if err != nil || int64(num(stamp["conf_mtime_ms"], -1)) != mtime || num(stamp[field], 0) <= 0 {
+		return stamp, false
 	}
+	if raw, exists := stamp["scopes"]; exists {
+		scopes, ok := raw.(M)
+		if !ok {
+			return stamp, false
+		}
+		for _, scope := range scopes {
+			if num(obj(scope)["cutoff_ms"], 0) <= 0 {
+				return stamp, false
+			}
+		}
+	}
+	return stamp, true
+}
+
+func commInspectStamp(stampPath, pendingPath string, confInfo os.FileInfo, confStatErr error, field string) (prior M, wasPending, broken bool) {
+	_, err := os.Stat(pathFor(pendingPath))
+	wasPending = !os.IsNotExist(err)
 	if confStatErr != nil {
-		if !os.IsNotExist(confStatErr) {
-			stampBroken = true
-		}
-		return 0, nil, wasPending, stampBroken
+		return nil, wasPending, true
 	}
-	raw, rerr := os.ReadFile(pathFor(stampPath))
-	if rerr != nil {
-		if os.IsNotExist(rerr) {
-			return 0, nil, wasPending, stampBroken
-		}
-		return 0, nil, wasPending, true
-	}
-	var stamp M
-	if json.Unmarshal(raw, &stamp) != nil || stamp == nil {
-		return 0, nil, wasPending, true
-	}
-	priorBlocked = commStrings(stamp["blocked_ids"])
-	if int64(num(stamp["conf_mtime_ms"], -1)) != confInfo.ModTime().UnixMilli() {
-		return 0, priorBlocked, wasPending, true
-	}
-	if pushAtField != "" {
-		priorAt = int64(num(stamp[pushAtField], 0))
-		if priorAt <= 0 {
-			return 0, priorBlocked, wasPending, true
-		}
-	}
-	return priorAt, priorBlocked, wasPending, stampBroken
+	stamp, ok := commReadStamp(stampPath, field, confInfo.ModTime().UnixMilli())
+	return stamp, wasPending, wasPending || !ok
 }
 
 func commDrainVoice() {
+	// Never consume a spool line against a transient pending marker, nor
+	// rename the spool while a config transaction is snapshotting it.
+	commConfigMu.Lock()
+	defer commConfigMu.Unlock()
 	smsRestoreIMS()
 	name := pathFor(voEvents)
 	pending := name + ".draining"
@@ -123,21 +121,23 @@ func commDrainVoice() {
 		}
 		title, body := cmp.Or(str(meta["title"]), "VoWiFi 通知"), str(meta["body"])
 		slot := num(meta["slot"], 2)
-		id := str(meta["iccid_masked"])
 		durable := category == "sms" && str(meta["voice_msg_id"]) != ""
-		if !durable && id == "" && simRegistered(live) && slot == num(live["slot"], 2) {
-			id = str(live["iccid_masked"])
-		}
-		if !durable && str(meta["line_id"]) == "" && simRegistered(live) && slot == num(live["slot"], 2) {
-			if lid := str(live["line_id"]); voLinePattern.MatchString(lid) {
-				meta["line_id"] = lid
+		meta["source"] = "vowifi"
+		// Durable records must keep their original fields for smsIMSKey.
+		if !durable && str(meta["line_id"]) == "" && str(meta["card_id"]) == "" {
+			cid := commLegacyOwner(commConfig(), meta, live)
+			if cid == "" {
+				commEvent(category, "通知已停止转发", commIdentityWarning, false)
+				continue
+			}
+			if simRegistered(live) && slot == num(live["slot"], 2) && commRouteID(cid) == str(live["line_id"]) {
+				meta["line_id"] = live["line_id"]
 			}
 		}
-		meta["source"] = "vowifi"
-		meta["iccid_masked"] = id
-		id = cmp.Or(str(meta["line_id"]), id)
+		id := cmp.Or(str(meta["line_id"]), str(meta["iccid_masked"]))
 		meta["card_phone"] = cmp.Or(str(meta["card_phone"]), voPhone(phones, id))
 		meta["card_label"] = cmp.Or(str(meta["card_label"]), labels[id], labels[fmt.Sprintf("slot:%d", slot)])
+		commEvent(category, commHistoryTitle(category, str(meta["otp_code"]), meta), "收到 VoWiFi 通知", true)
 		var issue string
 		if durable {
 			if err := smsTrackIMS(meta, at); err != nil {
@@ -151,7 +151,6 @@ func commDrainVoice() {
 			keep = true
 			break
 		}
-		commEvent(category, title, strings.SplitN(body, "\n", 2)[0], true)
 	}
 	_ = file.Close()
 	if !keep && scan.Err() == nil {
@@ -202,9 +201,9 @@ func smsTrackIMS(meta M, at int64) error {
 		meta["created_at"] = at / 1000
 	}
 	event := commDigest(str(meta["voice_msg_id"]))[:24]
-	targets, _ := pushPlan(commConfig(), job)
+	targets, result := pushPlan(commConfig(), job)
 	created := min(num(meta["created_at"], 0), int(time.Now().Unix()))
-	if len(targets) == 0 || created <= 0 {
+	if created <= 0 || len(targets) == 0 && !truth(result["route_blocked"]) {
 		return nil
 	}
 	err := commEdit(commSeen, func(doc M) error {
@@ -212,16 +211,20 @@ func smsTrackIMS(meta M, at int64) error {
 		if pending[job.smsKey] != nil || slices.Contains(seen, event) {
 			return commNoChange
 		}
-		if len(pending) >= 400 {
-			return errPushFull
+		if len(targets) != 0 {
+			if len(pending) >= 400 {
+				return errPushFull
+			}
+			pending[job.smsKey] = smsReference(job, targets, created)
+			doc["sms_pending"] = pending
 		}
-		pending[job.smsKey] = smsReference(job, targets, created)
-		doc["sms_pending"] = pending
+		// Remember rejected event digests too. Reboot or a changed card
+		// catalog must not revive a previously ambiguous notification.
 		seen = append(seen, event)
 		doc["ims_seen"] = seen[max(0, len(seen)-500):]
 		return nil
 	})
-	if err != nil {
+	if err != nil || len(targets) == 0 {
 		return err
 	}
 	// Retries use the original inbox row even if /run is lost.
@@ -336,31 +339,73 @@ func commSnapshotFutureIMS(cutoffMS int64, priorBlocked []string) ([]string, err
 	return append(carry, mandatory...), nil
 }
 
-func commStampCutOff(stampPath string, confMTime int64, cutoffField string) (cutoff int64, blocked []string, ok bool) {
-	info, err := os.Stat(pathFor(stampPath))
-	if err != nil {
-		if os.IsNotExist(err) {
-			return confMTime, nil, true
+// Independent recipient fingerprints already include the line ID. A line
+// returning to shared recipients needs its own additional lower bound.
+func commDestinations(cfg M) (targets, independent map[string]bool) {
+	targets, independent = map[string]bool{}, map[string]bool{}
+	add := func(route pushRoute) {
+		for _, t := range route.targets(pushJob{}) {
+			targets[t.id] = true
 		}
-		return 0, nil, false
 	}
-	_ = info
-	raw, err := os.ReadFile(pathFor(stampPath))
-	if err != nil {
-		return 0, nil, false
+	add(pushRoute{cfg: cfg})
+	for cid, raw := range obj(cfg["card_routes"]) {
+		id := commRouteID(commRouteCID(cid))
+		if id != "" && truth(obj(raw)["enabled"]) {
+			independent[id] = true
+			add(commCardConfig(cfg, obj(raw), id, false))
+		}
 	}
-	var stamp M
-	if json.Unmarshal(raw, &stamp) != nil || stamp == nil {
-		return 0, nil, false
+	return targets, independent
+}
+
+func commNextStamp(before, after, prior M, mtime int64, reset bool) (M, error) {
+	old, oldCards := commDestinations(before)
+	current, cards := commDestinations(after)
+	scopes := obj(prior["scopes"])
+	var changed []string
+	shared := false
+	for id := range current {
+		if old[id] {
+			shared = true
+		} else {
+			changed = append(changed, id)
+		}
 	}
-	if int64(num(stamp["conf_mtime_ms"], -1)) != confMTime {
-		return 0, nil, false
+	for id := range oldCards {
+		if !cards[id] {
+			changed = append(changed, "fallback:"+id)
+		}
 	}
-	c := int64(num(stamp[cutoffField], 0))
-	if c <= 0 {
-		return 0, nil, false
+	maps.DeleteFunc(scopes, func(key string, raw any) bool {
+		if id, ok := strings.CutPrefix(key, "fallback:"); ok {
+			return cards[id] || mtime-int64(num(obj(raw)["cutoff_ms"], 0)) >= 86400000
+		}
+		return !current[key]
+	})
+	reset = reset || !shared || truth(before["enabled"]) != truth(after["enabled"]) ||
+		truth(before["push_sms"]) != truth(after["push_sms"]) || str(before["keyword_blocklist"]) != str(after["keyword_blocklist"])
+	if reset || len(changed) > 0 {
+		blocked, err := commSnapshotFutureIMS(mtime, commStrings(prior["blocked_ids"]))
+		if err != nil {
+			return nil, err
+		}
+		fresh := M{"cutoff_ms": mtime, "blocked_ids": blocked}
+		if reset {
+			fresh["conf_mtime_ms"] = mtime
+			return fresh, nil
+		}
+		for _, key := range changed {
+			scopes[key] = fresh
+		}
 	}
-	return c, commStrings(stamp["blocked_ids"]), true
+	prior["conf_mtime_ms"], prior["scopes"] = mtime, scopes
+	return prior, nil
+}
+
+func commAfterStamp(stamp M, field, digest string, at int64) bool {
+	cutoff := int64(num(stamp[field], 0))
+	return cutoff > 0 && at > cutoff && (digest == "" || !slices.Contains(commStrings(stamp["blocked_ids"]), digest))
 }
 
 func smsIMSCurrent(at int64, otp bool) bool {
@@ -368,18 +413,24 @@ func smsIMSCurrent(at int64, otp bool) bool {
 }
 
 func smsIMSCurrentEvent(eventDigest string, at int64, otp bool) bool {
+	_, ok := smsIMSScopes(eventDigest, at, otp)
+	return ok
+}
+
+func smsIMSScopes(eventDigest string, at int64, otp bool) (M, bool) {
 	if commConfGuardBroken.Load() || voConfGuardBroken.Load() {
-		return false
+		return nil, false
 	}
 	for _, p := range []string{commPushPending, voPushPending} {
 		if _, err := os.Stat(pathFor(p)); err == nil || !os.IsNotExist(err) {
-			return false
+			return nil, false
 		}
 	}
 	now := time.Now().UnixMilli()
 	if at <= 0 || at > now+120*1000 || now-at >= 86400000 || otp && now-at >= 300000 {
-		return false
+		return nil, false
 	}
+	var scopes M
 	for _, item := range []struct {
 		conf, stamp, field string
 		opt                bool
@@ -392,22 +443,24 @@ func smsIMSCurrentEvent(eventDigest string, at int64, otp bool) bool {
 			continue
 		}
 		if err != nil {
-			return false
+			return nil, false
 		}
-		cutoff, blocked, ok := commStampCutOff(item.stamp, info.ModTime().UnixMilli(), item.field)
-		if !ok || at <= cutoff {
-			return false
+		stamp, ok := commReadStamp(item.stamp, item.field, info.ModTime().UnixMilli())
+		if !ok || !commAfterStamp(stamp, item.field, eventDigest, at) {
+			return nil, false
 		}
-		if eventDigest != "" && slices.Contains(blocked, eventDigest) {
-			return false
+		if item.stamp == commPushStamp {
+			scopes = obj(stamp["scopes"])
 		}
 	}
-	return true
+	return scopes, true
 }
 
 // On boot the RAM spool may have disappeared between the IMS inbox write
 // and admission to the panel outbox. Only new-format inbound rows qualify.
 func smsRecoverSpool() {
+	commConfigMu.Lock()
+	defer commConfigMu.Unlock()
 	if !truth(commConfig()["enabled"]) {
 		return
 	}
@@ -540,7 +593,7 @@ func (w *commWatcher) ring(slot int, caller string, cfg M) {
 			meta["card_phone"] = ph
 		}
 	}
-	commEvent("call", title, action, true)
+	commEvent("call", commHistoryTitle("call", "", meta), action, true)
 	commPush(title, fmt.Sprintf("来电号码: %s\n处理状态: %s\n时间: %s", caller, action, commNow()), "call", "", meta, true)
 }
 func (w *commWatcher) scan(slot int, path string, cfg M) bool {
@@ -617,9 +670,11 @@ func commSMSJob(slot int, card string, msg M, category, key string) pushJob {
 	}
 	body := fmt.Sprintf("发件人: %s\n时间: %s\n内容: %s", sender, str(msg["time"]), str(msg["text"]))
 	meta := M{"slot": slot, "sender": sender}
+	// Preserve the raw commSMSCard dedup key, but route by normalized ICCID.
+	rawCID := strings.ToUpper(str(obj(simSlotCache()[fmt.Sprint(slot-1)])["iccid"]))
 	if id := str(msg["line_id"]); slot == 2 && voLinePattern.MatchString(id) {
 		meta["line_id"], meta["card_id"], meta["iccid_masked"] = id, id, str(msg["iccid_masked"])
-	} else if cid := commRouteCID(str(obj(simSlotCache()[fmt.Sprint(slot-1)])["iccid"])); cid != "" && (commDigest(cid)[:24] == card || commRouteID(cid) == card) {
+	} else if cid := commRouteCID(rawCID); cid != "" && (commDigest(rawCID)[:24] == card || commDigest(cid)[:24] == card || commRouteID(cid) == card) {
 		meta["card_id"] = commRouteID(cid)
 		meta["iccid_masked"] = simMaskICCID(cid)
 		if lid := voLineID(cid); lid != "" {

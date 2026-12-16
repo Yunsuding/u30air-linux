@@ -750,12 +750,12 @@ func (m *DaemonManager) handleInboundSMS(s ims.SMS) {
 	tsStr := ts.Local().Format("2006-01-02 15:04:05")
 
 	m.mu.Lock()
-	iccidM := m.iccidMasked
+	iccidM, lineID := m.iccidMasked, m.lineID
 	slot := m.cfg.Slot
 	m.mu.Unlock()
 
 	rec := MessageRecord{
-		LineID:         m.lineID,
+		LineID:         lineID,
 		ID:             newMessageID("inbound"),
 		QueuedAtMS:     time.Now().UnixMilli(),
 		Direction:      "inbound",
@@ -786,7 +786,7 @@ func (m *DaemonManager) handleInboundSMS(s ims.SMS) {
 		title = fmt.Sprintf("[SIM %d VoWiFi 短信] 验证码 %s", slot, otp)
 	}
 	if err := appendEventJSONL(m.opts.EventsPath, PushEventRecord{
-		LineID:      m.lineID,
+		LineID:      lineID,
 		VoiceID:     rec.ID,
 		Category:    "sms",
 		Title:       title,
@@ -900,7 +900,7 @@ func (m *DaemonManager) handleSendSMS(to, text string) map[string]any {
 	client := m.client
 	registered := m.registered
 	slot := m.cfg.Slot
-	iccidM := m.iccidMasked
+	iccidM, lineID := m.iccidMasked, m.lineID
 	m.mu.Unlock()
 
 	if client == nil || !registered {
@@ -914,7 +914,7 @@ func (m *DaemonManager) handleSendSMS(to, text string) map[string]any {
 	waitCtx, cancelWait := context.WithTimeout(ctx, 8*time.Second)
 	defer cancelWait()
 	return m.finishSendSMS(waitCtx, MessageRecord{
-		LineID:      m.lineID,
+		LineID:      lineID,
 		Direction:   "outbound",
 		Kind:        "sms",
 		Slot:        slot,

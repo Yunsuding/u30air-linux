@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -16,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -310,6 +312,55 @@ func TestVPNAutoRetryOnceUnderConcurrentCheck(t *testing.T) {
 		t.Fatal(hits.Load(), n.refreshState())
 	}
 }
+func TestVPNStrictJSONUpdates(t *testing.T) {
+	n := vpnFixtureNetwork(t)
+	vpnSeed(t, n, "one", "A")
+	vpnPut(t, n, vpnBase+"/active", "mihomo")
+	vpnPut(t, n, "/etc/mu300/vpn.conf", "ENABLE=0")
+	if result := n.mergeLocked(false); !truth(result["ok"]) {
+		t.Fatal(result)
+	}
+	const selection = vpnMerged + "/panel-selection.json"
+	for _, op := range []string{"refresh", "merge", "select"} {
+		path := selection
+		if op == "refresh" {
+			path = vpnRefreshFile
+		}
+		vpnPut(t, n, path, "{")
+		var result M
+		switch op {
+		case "refresh":
+			result = n.api("vpn.sub_refresh", nil)
+		case "merge":
+			result = n.mergeLocked(false)
+		case "select":
+			result = n.selectNode("mihomo", "A", "reserve")
+		}
+		if truth(result["ok"]) || n.read(path) != "{" {
+			t.Error("invalid JSON replaced", op)
+		}
+	}
+}
+
+func TestVPNRemoveActiveSource(t *testing.T) {
+	n := vpnFixtureNetwork(t)
+	vpnSeed(t, n, "one", "A")
+	vpnSeed(t, n, "two", "B")
+	vpnPut(t, n, vpnBase+"/active", "one\n")
+	vpnPut(t, n, "/etc/mu300/vpn.conf", "ENABLE=1\n")
+	url, config := vpnSubscriptions+"/one/url", vpnProfiles+"/one/config.yaml"
+	beforeURL, beforeConfig := n.read(url), n.read(config)
+	remove := func() M { return n.api("vpn.sub_remove", M{"id": "one"}) }
+	if r := remove(); truth(r["ok"]) || !strings.Contains(str(r["error"]), "切换") ||
+		n.activeProfile() != "one" || n.read(url) != beforeURL || n.read(config) != beforeConfig {
+		t.Fatal("active subscription not protected", r)
+	}
+	vpnPut(t, n, "/etc/mu300/vpn.conf", "ENABLE=0\n")
+	if r := remove(); !truth(r["ok"]) || n.activeProfile() != "mihomo" || vpnExists(n.path(url)) {
+		t.Fatal("offline removal failed", r)
+	}
+}
+
 func TestVPNMergeRestoreRetriesAndNeverRecyclesGeneratedProfile(t *testing.T) {
 	n := vpnFixtureNetwork(t)
 	vpnSeed(t, n, "one", "A")
@@ -710,6 +761,91 @@ func TestVPNUpdateDirectFallback(t *testing.T) {
 	}
 }
 
+func TestVPNRejectsIncompleteCandidates(t *testing.T) {
+	for _, node := range []string{
+		"name: broken",
+		"name: broken, type: http, port: 443",
+		"name: broken, server: example.org, port: 443",
+		"name: broken, type: http, server: example.org",
+		"name: broken, type: http, server: null, port: 443",
+		"name: broken, type: http, server: example.org, port: 0",
+		"name: broken, type: http, server: example.org, port: 65536",
+		"name: broken, type: http, server: example.org, port: abc",
+	} {
+		t.Run(node, func(t *testing.T) {
+			n := vpnFixtureNetwork(t)
+			vpnSeed(t, n, "one", "A")
+			vpnPut(t, n, vpnBase+"/active", "wireguard")
+			vpnPut(t, n, vpnMerged+"/config.yaml", "old")
+			const raw = vpnProfiles + "/one/config.yaml"
+			old := n.read(raw)
+			bad := "proxies:\n  - {" + node + "}\n"
+			n.download = func(string, bool) (string, error) { return bad, nil }
+			if r := n.api("vpn.sub_refresh", nil); truth(r["ok"]) || !strings.Contains(str(r["error"]), "节点") || n.read(raw) != old || n.read(vpnMerged+"/config.yaml") != "old" {
+				t.Error("invalid subscription replaced working files")
+			}
+			vpnPut(t, n, raw, bad+"  - {name: ok, type: http, server: example.org, port: 80}\n")
+			if r := n.mergeLocked(false); truth(r["ok"]) || n.read(vpnMerged+"/config.yaml") != "old" {
+				t.Error("invalid cached node survived manual merge")
+			}
+		})
+	}
+}
+
+func TestVPNPreflightBeforePublish(t *testing.T) {
+	n := vpnFixtureNetwork(t)
+	vpnSeed(t, n, "one", "A")
+	const bin = "/opt/mu300/bin/mihomo"
+	const raw = vpnProfiles + "/one/config.yaml"
+	mock := bin
+	if runtime.GOOS == "windows" {
+		mock += ".exe"
+	}
+	vpnPut(t, n, mock, "mock")
+	if err := os.Chmod(n.path(mock), 0755); err != nil {
+		t.Fatal(err)
+	}
+	vpnPut(t, n, vpnBase+"/active", "wireguard")
+	vpnPut(t, n, vpnMerged+"/config.yaml", "old")
+	old := n.read(raw)
+	merged := n.read(vpnMerged + "/config.yaml")
+	n.download = func(string, bool) (string, error) { return strings.ReplaceAll(old, "reserve", "candidate"), nil }
+	var tmp string
+	reject := true
+	n.cmd = func(_ int, a ...string) (string, error) {
+		if len(a) != 6 || a[0] != n.path(bin) || a[1] != "-t" || a[2] != "-d" || a[3] != n.path(vpnCache) || a[4] != "-f" {
+			t.Fatalf("unexpected command %v", a)
+		}
+		tmp = a[5]
+		doc := vpnParseYAML(vpnRead(tmp))
+		if len(doc.groups) != 1 || !slices.Contains(doc.groups[0].nodes, "candidate") || !slices.Contains(doc.rules, "MATCH,A") {
+			t.Fatal("preflight did not inspect complete merged YAML")
+		}
+		if n.read(raw) != old || n.read(vpnMerged+"/config.yaml") != merged || n.activeProfile() != "wireguard" {
+			t.Fatal("published before preflight")
+		}
+		if reject {
+			return "", errors.New("private diagnostic")
+		}
+		return "", nil
+	}
+	r := n.api("vpn.sub_refresh", nil)
+	if truth(r["ok"]) || !strings.Contains(str(r["error"]), "预检") || strings.Contains(vpnJSON(r), "private diagnostic") || tmp == "" || vpnExists(tmp) ||
+		n.read(raw) != old || n.read(vpnMerged+"/config.yaml") != "old" || n.activeProfile() != "wireguard" {
+		t.Fatal("failed preflight did not protect configuration", r["ok"], r["error"])
+	}
+	reject, tmp = false, ""
+	if r = n.api("vpn.sub_refresh", nil); !truth(r["ok"]) || tmp == "" || vpnExists(tmp) || !strings.Contains(n.read(vpnMerged+"/config.yaml"), "candidate") {
+		t.Fatal("valid candidate not published", r)
+	}
+	old, merged = n.read(raw), n.read(vpnMerged+"/config.yaml")
+	reject, tmp = true, ""
+	if r = n.api("vpn.merge", nil); truth(r["ok"]) || r["stage"] != "preflight" || tmp == "" || vpnExists(tmp) ||
+		n.activeProfile() != "wireguard" || n.read(vpnMerged+"/config.yaml") != merged {
+		t.Fatal("live switch bypassed preflight", r)
+	}
+}
+
 func TestVPNMihomoKeepAliveAndTypedConnections(t *testing.T) {
 	sockDir, err := os.MkdirTemp("", "u30sock")
 	if err != nil {
@@ -722,14 +858,18 @@ func TestVPNMihomoKeepAliveAndTypedConnections(t *testing.T) {
 	}
 	t.Cleanup(func() { os.RemoveAll(sockDir2) })
 
-	startUnix := func(root, sourceIP string) *atomic.Int32 {
+	startController := func(root, sourceIP string) (*vpnNetwork, *atomic.Int32) {
 		sockPath := filepath.Join(root, "run", "mu300-vpn", "mihomo-control.sock")
-		if err := os.MkdirAll(filepath.Dir(sockPath), 0700); err != nil {
+		network, address := "unix", sockPath
+		if runtime.GOOS == "windows" {
+			// Windows may accept AF_UNIX listen but reject connect with WSAEINVAL.
+			network, address = "tcp", "127.0.0.1:0"
+		} else if err := os.MkdirAll(filepath.Dir(sockPath), 0700); err != nil {
 			t.Fatal(err)
 		}
-		ln, err := net.Listen("unix", sockPath)
+		ln, err := net.Listen(network, address)
 		if err != nil {
-			t.Skipf("unix socket unsupported: %v", err)
+			t.Fatal(err)
 		}
 		t.Cleanup(func() { ln.Close() })
 		var accepts atomic.Int32
@@ -749,14 +889,18 @@ func TestVPNMihomoKeepAliveAndTypedConnections(t *testing.T) {
 		}
 		go srv.Serve(ln)
 		t.Cleanup(func() { srv.Close() })
-		return &accepts
+		n := vpnNew(func(p string) string { return filepath.Join(root, p) }, "/opt/u30air-webui")
+		if runtime.GOOS == "windows" {
+			n.mihomoTransport(sockPath).DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, network, ln.Addr().String())
+			}
+		}
+		t.Cleanup(n.closeMihomoIdle)
+		return n, &accepts
 	}
 
-	accepts1 := startUnix(sockDir, "192.168.78.10")
-	accepts2 := startUnix(sockDir2, "192.168.78.20")
-
-	n1 := vpnNew(func(p string) string { return filepath.Join(sockDir, p) }, "/opt/u30air-webui")
-	n2 := vpnNew(func(p string) string { return filepath.Join(sockDir2, p) }, "/opt/u30air-webui")
+	n1, accepts1 := startController(sockDir, "192.168.78.10")
+	n2, accepts2 := startController(sockDir2, "192.168.78.20")
 	for range 3 {
 		code, data := n1.mihomoRequest("GET", "/connections", nil, 2*time.Second)
 		conns, ok := data["connections"].([]mihomoConn)
@@ -765,7 +909,7 @@ func TestVPNMihomoKeepAliveAndTypedConnections(t *testing.T) {
 		}
 	}
 	if accepts1.Load() != 1 {
-		t.Fatalf("expected 1 reused unix socket connection, got %d", accepts1.Load())
+		t.Fatalf("expected 1 reused controller connection, got %d", accepts1.Load())
 	}
 	code, data2 := n2.mihomoRequest("GET", "/connections", nil, 2*time.Second)
 	conns2, _ := data2["connections"].([]mihomoConn)

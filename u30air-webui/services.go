@@ -21,8 +21,11 @@ var logMu sync.Mutex
 var cleanStats sync.Map
 
 func logPolicy() M {
+	return logDefaults(readJSON(logFile))
+}
+func logDefaults(saved M) M {
 	p := M{"auto_clean": true, "max_journal_mb": 8, "retention_days": 3, "max_logcat_kb": 512, "min_free_disk_mb": 500, "mihomo_log_level": "warning", "last_clean_time": "--", "last_freed_kb": 0}
-	maps.Copy(p, readJSON(logFile))
+	maps.Copy(p, saved)
 	cleanStats.Range(func(k, v any) bool { p[str(k)] = v; return true })
 	p["max_journal_mb"] = max(2, min(64, num(p["max_journal_mb"], 8)))
 	p["max_logcat_kb"] = max(128, min(4096, num(p["max_logcat_kb"], 512)))
@@ -161,7 +164,11 @@ func cleanLogs(target string, force bool) M {
 func updateLogs(q M) M {
 	logMu.Lock()
 	defer logMu.Unlock()
-	p := logPolicy()
+	saved, e := readJSONObject(pathFor(logFile))
+	if e != nil {
+		return M{"ok": 0, "saved": false, "error": "日志策略读取失败，已保留原文件"}
+	}
+	p := logDefaults(saved)
 	for _, k := range []string{"max_journal_mb", "retention_days", "max_logcat_kb"} {
 		if val, ok := q[k]; ok {
 			p[k] = num(val, num(p[k], 0))

@@ -124,15 +124,51 @@ func readText(path string) string {
 	b, _ := os.ReadFile(pathFor(path))
 	return strings.TrimSpace(string(b))
 }
+
+// The eUICC callers also update display snapshots in place. Carry a failed
+// read through those map-only APIs so a transient error cannot turn into a
+// successful save. A decoded JSON value can never implement error.
+const snapshotReadError = "_read_error"
+
 func readJSON(path string) M {
-	var m M
-	b, err := os.ReadFile(pathFor(path))
-	if err != nil || json.Unmarshal(b, &m) != nil || m == nil {
+	m, err := readJSONObject(pathFor(path))
+	if err != nil {
+		if path == simSlotFile || path == euMetaFile {
+			return M{snapshotReadError: err}
+		}
 		return M{}
 	}
 	return m
 }
+
+// The caller resolves the path (panel or VPN root). Only a missing file
+// can start an empty read-modify-write transaction.
+func readJSONObject(path string) (M, error) {
+	return readJSONObjectOr(path, M{})
+}
+
+func readJSONObjectOr(path string, missing M) (M, error) {
+	b, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		if _, statErr := os.Lstat(path); os.IsNotExist(statErr) {
+			return missing, nil
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	var m M
+	if json.Unmarshal(b, &m) != nil || m == nil {
+		return nil, errors.New("JSON 文件格式无效")
+	}
+	return m, nil
+}
 func saveJSON(path string, v any) error {
+	if doc, ok := v.(M); ok {
+		if err, failed := doc[snapshotReadError].(error); failed {
+			return err
+		}
+	}
 	b, e := json.Marshal(v)
 	if e != nil {
 		return e

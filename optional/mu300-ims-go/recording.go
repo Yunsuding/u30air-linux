@@ -40,7 +40,7 @@ func (m *DaemonManager) waitForAudio(ctx context.Context, id string) audioDialog
 }
 
 func (m *DaemonManager) answerRecording(ctx context.Context, id, caller string, p voicePlan) {
-	rec := MessageRecord{ID: fmt.Sprintf("voice-%d-%s", time.Now().UnixMilli(), randomHex(8)), LineID: m.lineID,
+	rec := MessageRecord{ID: fmt.Sprintf("voice-%d-%s", time.Now().UnixMilli(), randomHex(8)), LineID: p.lineID,
 		Direction: "inbound", Kind: "call", Slot: p.slot, ICCIDMasked: p.iccid, Channel: "vowifi", Unread: true,
 		Peer: caller, Time: time.Now().Format("2006-01-02 15:04:05"), DeliveryStatus: "delivered",
 		VoiceStatus: "no_audio", EndReason: "unsupported_codec"}

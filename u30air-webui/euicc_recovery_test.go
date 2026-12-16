@@ -1,9 +1,37 @@
 package main
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
+
+func TestEUAcceptedMatchesJournalWindow(t *testing.T) {
+	simSandbox(t)
+	for i := 1; i <= 66; i++ {
+		id := fmt.Sprintf("%032x", i)
+		s := euMock(t, euChip(), failure("fixture"))
+		euStartDownload(2, M{"operation_id": id, "smdp": "test.invalid"}, false)
+		if s.closed != 1 {
+			t.Fatalf("job %d not accepted", i)
+		}
+	}
+	j, err := euReadJournal()
+	if err != nil || len(j.Previous) != 63 || len(euState.accepted) != 64 || !euState.accepted[j.ID] || j.Previous[0] != fmt.Sprintf("%032x", 3) {
+		t.Fatalf("history mismatch: memory=%d, previous=%d, err=%v", len(euState.accepted), len(j.Previous), err)
+	}
+	for _, id := range j.Previous {
+		if !euState.accepted[id] {
+			t.Fatal("missing retained ID", id)
+		}
+	}
+	euState.accepted = nil
+	euState.job = nil
+	euRecoverDownload()
+	if len(euState.accepted) != 64 || !euState.accepted[j.ID] || !euState.accepted[j.Previous[0]] {
+		t.Fatal("recovery lost the durable ID window")
+	}
+}
 
 func TestEUInterruptedRecovery(t *testing.T) {
 	simSandbox(t)

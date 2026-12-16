@@ -26,7 +26,7 @@ func defaultRuntimeConfig() RuntimeConfig {
 	return RuntimeConfig{
 		VoiceConfig: defaultVoiceConfig(),
 		Engine:      "ims-go", Slot: 2, Preset: "vodafone_nl", RouteMode: "auto",
-		APN: "ims", EPDGPort: 500, ForceNATT: true, IPFamily: "ipv4", DHGroup: 14,
+		APN: "ims", EPDGPort: 500, ForceNATT: true, IPFamily: "ipv4", PDNType: "auto", DHGroup: 14,
 		IPSec3GPP: "auto", SIPTransport: "udp", DPDInterval: 120,
 		NATKeepalive: 25, RegExpires: 3600, SubscribeReg: true,
 		RejectCalls: true, RejectCode: 486, PushSMS: true, PushCalls: true, SOCKS5Port: 1080,
@@ -64,8 +64,22 @@ func readStartupSettings(path string) (*startupSettings, error) {
 			return nil, errors.New("VoWiFi 配置不是有效的 JSON 对象")
 		}
 		if data := s.fields["card_policies"]; data != nil {
-			if err = json.Unmarshal(data, &s.policies); err != nil {
+			var policies map[string]json.RawMessage
+			if err = json.Unmarshal(data, &policies); err != nil {
 				return nil, errors.New("VoWiFi 卡策略格式无效")
+			}
+			s.policies = make(map[string]json.RawMessage, len(policies))
+			for key, policy := range policies {
+				id := normalizeCacheICCID(key)
+				if id == "" {
+					continue
+				}
+				if _, exists := s.policies[id]; exists {
+					// Keep conflicts quarantined regardless of map iteration order.
+					imsLogger().Warn("VoWiFi 卡策略键规范化后冲突，已拒绝使用该卡策略")
+					policy = nil
+				}
+				s.policies[id] = policy
 			}
 			delete(s.fields, "card_policies")
 		}
@@ -91,19 +105,22 @@ func readStartupSettings(path string) (*startupSettings, error) {
 }
 
 func (s *startupSettings) selectedFields(iccid string) (map[string]json.RawMessage, error) {
-	clean := strings.ToUpper(reNonHex.ReplaceAllString(iccid, ""))
-	raw := s.policies[clean]
-	if raw == nil {
-		raw = s.policies[strings.TrimRight(clean, "F")]
-	}
-	if clean == "" || raw == nil {
+	raw, found := s.policies[normalizeCacheICCID(iccid)]
+	if !found {
 		return s.fields, nil
+	}
+	if raw == nil {
+		return nil, errors.New("当前 SIM 的 VoWiFi 卡策略键冲突，请检查配置")
 	}
 	var policy map[string]json.RawMessage
 	if json.Unmarshal(raw, &policy) != nil {
 		return nil, errors.New("当前 SIM 的 VoWiFi 策略格式无效")
 	}
 	fields := maps.Clone(s.fields)
+	if policy["preset"] != nil && policy["pdn_type"] == nil {
+		// A legacy per-card preset inherits its own PDN, not the global template.
+		delete(fields, "pdn_type")
+	}
 	// CARD_POLICY_KEYS from mu300-vowifi. Never pick the slot, passwords or
 	// call/recording permissions from a card profile. The sole engine is Go.
 	for _, k := range []string{
@@ -167,6 +184,7 @@ func (s *startupSettings) resolve(sim simIdentity, opts RunOptions) (RuntimeConf
 	}
 	cfg.Engine = "ims-go"
 	cfg.Preset = profile.id
+	cfg.PDNType = normalizePDNType(cfg.PDNType)
 	if cfg.Slot != 1 && cfg.Slot != 2 {
 		cfg.Slot = 2
 	}
@@ -262,12 +280,12 @@ func (cfg RuntimeConfig) tunnelConfig(hasIMS bool) tunnel.Config {
 		InitialPort:          port,
 		NATKeepaliveInterval: time.Duration(max(5, cfg.NATKeepalive)) * time.Second,
 	}
-	switch strings.ToLower(strings.TrimSpace(cfg.PDNType)) {
+	switch normalizePDNType(cfg.PDNType) {
 	case "ipv4":
 		t.PDNType = tunnel.PDNTypeIPv4
 	case "ipv6":
 		t.PDNType = tunnel.PDNTypeIPv6
-	case "ipv4v6", "dual":
+	case "ipv4v6":
 		t.PDNType = tunnel.PDNTypeIPv4v6
 	}
 	// Leave template defaults unset when ims.json provides the operator policy.
@@ -318,7 +336,14 @@ func (m *DaemonManager) applySessionIdentity(sim simIdentity) error {
 	m.setRegisteredLocked(false)
 	m.entitlement = nil
 	m.innerIP4, m.innerIP6, m.pcscfIP, m.epdgIP = "", "", "", ""
-	m.cfg, m.carrier, m.iccidMasked = cfg, carrier, maskICCID(sim.iccid)
+	cid := normalizeCacheICCID(sim.iccid)
+	m.cfg, m.carrier, m.iccidMasked = cfg, carrier, maskICCID(cid)
+	if m.group == nil {
+		m.lineID = ""
+		if len(cid) >= 15 && len(cid) <= 22 {
+			m.lineID = profileID(cid)
+		}
+	}
 	m.routeMode, m.underlay = underlay.routeMode, underlay
 	m.epdgHost, m.epdgPort = cfg.EPDGHost, cfg.EPDGPort
 	m.mu.Unlock()
@@ -343,6 +368,9 @@ func blankSIM(iccid, imsi string) bool {
 }
 
 func (m *DaemonManager) prepareSessionConfig(ctx context.Context, reader simcard.Reader) error {
+	// Bound the whole SIM discovery sequence independently of client.Connect.
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
 	inv, _ := reader.(simCacheInvalidator)
 	card, err := usim.New(ctx, reader, imsLogger())
 	if err != nil {
@@ -352,6 +380,12 @@ func (m *DaemonManager) prepareSessionConfig(ctx context.Context, reader simcard
 		return errors.New("读取 SIM 卡资料失败，等待重试")
 	}
 	defer card.Close()
+	if err := ctx.Err(); err != nil {
+		if inv != nil {
+			inv.invalidateSIMCache(true)
+		}
+		return err
+	}
 	id := cardIdentity(card)
 	if blankSIM(id.iccid, card.IMSI()) {
 		if inv != nil {

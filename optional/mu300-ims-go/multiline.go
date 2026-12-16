@@ -180,7 +180,12 @@ func (m *DaemonManager) submitSMS(req ctlRequest, query bool, send func(string, 
 	if m.group != nil && req.OperationID == "" {
 		return ctlFailure("多号码短信需要操作编号")
 	}
-	return m.owner().smsOnceForLine(m.lineID, req.OperationID, req.To, req.Text, query, send)
+	// Single-line control requests do not carry a line ID.
+	line := ""
+	if m.group != nil {
+		line = m.lineID
+	}
+	return m.owner().smsOnceForLine(line, req.OperationID, req.To, req.Text, query, send)
 }
 
 func ctlFailure(reason string) map[string]any { return map[string]any{"ok": 0, "error": reason} }

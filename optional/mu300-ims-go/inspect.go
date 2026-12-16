@@ -53,7 +53,7 @@ func describeEngine() map[string]any {
 		items = append(items, map[string]any{
 			"id": p.id, "name": p.name, "mcc": p.mcc, "mnc": p.mnc, "mnc_len": len(p.mnc), "external": p.external,
 			"epdg_host": cfg.EPDGHost, "ims_domain": cfg.IMSDomain, "apn": cfg.APN, "epdg_port": cfg.EPDGPort, "force_natt": cfg.ForceNATT,
-			"ip_family": cfg.IPFamily, "dh_group": cfg.DHGroup, "ipsec_3gpp": cfg.IPSec3GPP, "sip_transport": cfg.SIPTransport,
+			"ip_family": cfg.IPFamily, "pdn_type": cfg.PDNType, "dh_group": cfg.DHGroup, "ipsec_3gpp": cfg.IPSec3GPP, "sip_transport": cfg.SIPTransport,
 			"dpd_interval": cfg.DPDInterval, "nat_keepalive": cfg.NATKeepalive, "reg_expires": cfg.RegExpires,
 		})
 	}

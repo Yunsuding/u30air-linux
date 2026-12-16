@@ -277,6 +277,7 @@ func TestEUDeployBusyRejectsBeforeReservation(t *testing.T) {
 
 func TestEUDownloadOperationIdentity(t *testing.T) {
 	simSandbox(t)
+	simTestWrite(t, "/run/mu300/sim-slot", "1") // SIM 2 carries data while writing SIM 1.
 	id, other := strings.Repeat("a", 32), strings.Repeat("b", 32)
 	q := M{"operation_id": id, "slot": 1, "activation_code": "LPA:1$test.invalid$private", "confirmation_code": "fixture-secret", "auto_notify": false}
 	status := func(query M) M { return simAPI("euicc.download_status", query) }

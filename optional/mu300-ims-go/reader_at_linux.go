@@ -25,7 +25,6 @@ import (
 var (
 	reCCHO     = regexp.MustCompile(`\+CCHO:\s*(\d+)`)
 	reCCHOLine = regexp.MustCompile(`(?m)^([1-9]\d*)\s*$`)
-	reCGLA     = regexp.MustCompile(`\+CGLA:\s*\d+\s*,\s*"?([0-9A-Fa-f]+)"?`)
 	reCRSM     = regexp.MustCompile(`\+CRSM:\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*"?([0-9A-Fa-f]*)"?)?`)
 	reCGSN     = regexp.MustCompile(`(?:^|[^0-9])([0-9]{14,16})(?:[^0-9]|$)`)
 )
@@ -199,7 +198,7 @@ func (r *atFifoReader) withATLocks(ctx context.Context, imeiOnly bool, fn func()
 		if !r.profileSlotReady() {
 			return errProfileGuard
 		}
-	} else if err := checkATSlot(r.slot, activeSimSlotNum(), imeiOnly); err != nil {
+	} else if err := checkATSlot(r.slot, readActiveSlot(ctx, r.root), imeiOnly); err != nil {
 		return err
 	}
 	return fn()
@@ -226,22 +225,14 @@ func (r *atFifoReader) sendATLocked(ctx context.Context, cmd string, timeoutSec 
 	}()
 
 	reqLine := fmt.Sprintf("%d %s %s\n", timeoutSec, ansPath, cmd)
-	if r.selector != nil {
-		if !r.ownsProfileLease() || !r.profileSlotReady() {
-			return "", errProfileGuard
+	if r.selector != nil && (!r.ownsProfileLease() || !r.profileSlotReady()) {
+		return "", errProfileGuard
+	}
+	if err := writeProfileFIFO(ctx, r.cmdFIFO, reqLine); err != nil {
+		if r.selector == nil && errors.Is(err, errProfileGuard) {
+			return "", errors.New("AT FIFO 写入失败")
 		}
-		if err := writeProfileFIFO(ctx, r.cmdFIFO, reqLine); err != nil {
-			return "", err
-		}
-	} else {
-		fd, err := os.OpenFile(r.cmdFIFO, os.O_RDWR, 0)
-		if err != nil {
-			return "", fmt.Errorf("opening AT FIFO %s: %w", r.cmdFIFO, err)
-		}
-		defer fd.Close()
-		if _, err := fd.WriteString(reqLine); err != nil {
-			return "", fmt.Errorf("writing AT FIFO: %w", err)
-		}
+		return "", err
 	}
 
 	deadline := time.Now().Add(time.Duration(timeoutSec+31) * time.Second)
@@ -264,10 +255,14 @@ func (r *atFifoReader) sendATLocked(ctx context.Context, cmd string, timeoutSec 
 }
 
 func activeSimSlotNum() int {
-	return activeSimSlotNumAt("/", func() int {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	return readActiveSlot(context.Background(), "/")
+}
+
+func readActiveSlot(ctx context.Context, root string) int {
+	return activeSimSlotNumAt(root, func() int {
+		ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		defer cancel()
-		return parseActiveSIMSlot(exec.CommandContext(ctx, "/opt/mu300/bin/mu300-sim", "active").Output())
+		return parseActiveSIMSlot(exec.CommandContext(ctx, filepath.Join(root, "/opt/mu300/bin/mu300-sim"), "active").Output())
 	})
 }
 
@@ -279,11 +274,20 @@ func (r *atFifoReader) ensureSimReadyLocked(ctx context.Context) error {
 	if r.selector != nil {
 		return errProfileGuard
 	}
-	if err := checkATSlot(r.slot, activeSimSlotNum(), false); err != nil {
+	if err != nil {
 		return err
 	}
-	_, _ = r.sendATLocked(ctx, "AT+SFUN=2", 10)
-	time.Sleep(1100 * time.Millisecond)
+	if err := checkATSlot(r.slot, readActiveSlot(ctx, r.root), false); err != nil {
+		return err
+	}
+	if _, err := r.sendATLocked(ctx, "AT+SFUN=2", 10); err != nil {
+		return err
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(1100 * time.Millisecond):
+	}
 	out, err = r.sendATLocked(ctx, "AT+CPIN?", 4)
 	if err == nil && strings.Contains(out, "+CPIN: READY") {
 		return nil
@@ -373,69 +377,8 @@ func (r *atFifoReader) closeChannelLocked(ctx context.Context, ch int) {
 	}
 }
 
-func formatCLAForChannel(ch int, baseCLA byte) byte {
-	if ch <= 3 {
-		return (baseCLA & 0xFC) | byte(ch)
-	}
-	return 0x40 | (baseCLA & 0x10) | byte((ch-4)&0x0F)
-}
-
 func (r *atFifoReader) txAPDULocked(ctx context.Context, ch int, baseCLA, ins, p1, p2 byte, data []byte, le int) ([]byte, uint16, error) {
-	cla := formatCLAForChannel(ch, baseCLA)
-	var apdu []byte
-	if len(data) > 0 {
-		apdu = make([]byte, 0, 5+len(data)+1)
-		apdu = append(apdu, cla, ins, p1, p2, byte(len(data)))
-		apdu = append(apdu, data...)
-		if le >= 0 {
-			apdu = append(apdu, byte(le))
-		}
-	} else if le >= 0 {
-		apdu = []byte{cla, ins, p1, p2, byte(le)}
-	} else {
-		apdu = []byte{cla, ins, p1, p2}
-	}
-
-	txHex := strings.ToUpper(hex.EncodeToString(apdu))
-	out, err := r.sendATLocked(ctx, fmt.Sprintf(`AT+CGLA=%d,%d,"%s"`, ch, len(txHex), txHex), 25)
-	if err != nil {
-		return nil, 0, err
-	}
-	m := reCGLA.FindStringSubmatch(out)
-	if len(m) < 2 {
-		return nil, 0, fmt.Errorf("CGLA error (%02X %02X)", ins, p1)
-	}
-	raw, err := hex.DecodeString(m[1])
-	if err != nil || len(raw) < 2 {
-		return nil, 0, errors.New("invalid CGLA hex response")
-	}
-	sw := uint16(raw[len(raw)-2])<<8 | uint16(raw[len(raw)-1])
-	body := raw[:len(raw)-2]
-
-	// Handle chained T=0 0x61xx GET RESPONSE and 0x6Cxx wrong-Le automatically
-	if sw>>8 == 0x6C && len(body) == 0 && len(data) == 0 {
-		return r.txAPDULocked(ctx, ch, baseCLA, ins, p1, p2, nil, int(sw&0xFF))
-	}
-	for sw>>8 == 0x61 {
-		rem := int(sw & 0xFF)
-		getResp := []byte{cla, 0xC0, 0x00, 0x00, byte(rem)}
-		grHex := strings.ToUpper(hex.EncodeToString(getResp))
-		grOut, err := r.sendATLocked(ctx, fmt.Sprintf(`AT+CGLA=%d,%d,"%s"`, ch, len(grHex), grHex), 10)
-		if err != nil {
-			return body, sw, err
-		}
-		gm := reCGLA.FindStringSubmatch(grOut)
-		if len(gm) < 2 {
-			return body, sw, errors.New("GET RESPONSE failed")
-		}
-		gRaw, err := hex.DecodeString(gm[1])
-		if err != nil || len(gRaw) < 2 {
-			return body, sw, errors.New("invalid GET RESPONSE hex")
-		}
-		body = append(body, gRaw[:len(gRaw)-2]...)
-		sw = uint16(gRaw[len(gRaw)-2])<<8 | uint16(gRaw[len(gRaw)-1])
-	}
-	return body, sw, nil
+	return txAPDU(ctx, ch, baseCLA, ins, p1, p2, data, le, r.sendATLocked)
 }
 
 func (r *atFifoReader) selectPathLocked(ctx context.Context, ch int, path []byte) ([]byte, uint16, error) {
@@ -445,32 +388,26 @@ func (r *atFifoReader) selectPathLocked(ctx context.Context, ch int, path []byte
 	var body []byte
 	var sw uint16
 	var err error
-	if len(path) == 2 {
-		body, sw, err = r.txAPDULocked(ctx, ch, 0x00, 0xA4, 0x00, 0x04, path, 0x00)
-		if err == nil && sw == 0x9000 {
-			return body, sw, nil
-		}
-	}
 	// Stepwise selection by 2-byte DF/EF FIDs from current ADF
 	for i := 0; i+2 <= len(path); i += 2 {
 		seg := path[i : i+2]
 		body, sw, err = r.txAPDULocked(ctx, ch, 0x00, 0xA4, 0x00, 0x04, seg, 0x00)
-		if err != nil || sw != 0x9000 {
+		if err != nil {
+			return nil, sw, err
+		}
+		if sw != 0x9000 {
 			break
 		}
 	}
-	if err == nil && sw == 0x9000 {
+	if sw == 0x9000 {
 		return body, sw, nil
 	}
 	// Fallback: SELECT by path from current ADF (P1=0x09) then MF (P1=0x08)
 	for _, p1 := range []byte{0x09, 0x08} {
 		body, sw, err = r.txAPDULocked(ctx, ch, 0x00, 0xA4, p1, 0x04, path, 0x00)
-		if err == nil && sw == 0x9000 {
-			return body, sw, nil
+		if err != nil || sw == 0x9000 {
+			return body, sw, err
 		}
-	}
-	if err != nil {
-		return nil, sw, err
 	}
 	return body, sw, fmt.Errorf("SELECT %X failed (SW=0x%04X)", path, sw)
 }
