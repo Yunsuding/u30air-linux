@@ -1,8 +1,8 @@
 // U30 Air WebUI — Core Shell, Global Event Delegation & Lazy ES Module Loader
 // Strict CSP compatible (script-src 'self', zero inline event attributes, zero personal strings)
 
-const MODULE_VERSIONS = {"cellular_sim.js": "439035a2", "esim_vowifi.js": "29371a63", "lan_wifi.js": "5770e949", "power_system.js": "6f0257c9", "sms_comm.js": "d2fa7d74", "voice_pcm.js": "340a7634", "vpn.js": "8013880c"};
-const PANEL_VERSIONS = {"at.html": "d3d34509", "backup.html": "04963466", "esim.html": "5ccc2777", "network.html": "ac371221", "power.html": "73e4662a", "sms.html": "aa48cf3d", "system.html": "26d347b4", "traffic.html": "649b7532", "vpn.html": "222f16e7", "wifi.html": "88000484"};
+const MODULE_VERSIONS = {"cellular_sim.js": "a25db456", "esim_vowifi.js": "29371a63", "lan_wifi.js": "8f6dd6be", "power_system.js": "6f0257c9", "sms_comm.js": "d2fa7d74", "voice_pcm.js": "340a7634", "vpn.js": "864e197f"};
+const PANEL_VERSIONS = {"at.html": "8ed3249f", "backup.html": "13a88706", "esim.html": "5ccc2777", "network.html": "6fa8a502", "power.html": "2401213b", "sms.html": "49e474ac", "system.html": "3bad0943", "traffic.html": "5d5bbe77", "vpn.html": "e9567ebf", "wifi.html": "5dab182c"};
 
 // Network, eSIM and IMS are loaded independently. A save invalidates reads
 // that started before it, so changing tabs cannot undo the standby lock.
@@ -564,6 +564,21 @@ function initDelegatedEvents() {
     const args = _parseActionArgs(el);
     Promise.resolve(invokeAction(action, ...args)).finally(() => {
       if (_lastActionElement === el) _lastActionElement = null;
+    });
+  });
+
+  document.addEventListener('submit', e => {
+    const form = e.target && e.target.closest ? e.target.closest('form[data-submit-action]') : null;
+    if (!form) return;
+    e.preventDefault();
+    const action = form.dataset.submitAction;
+    if (!action) return;
+    _lastActionElement = form.querySelector('button[type="submit"]') || form;
+    const args = _parseActionArgs(form);
+    Promise.resolve(invokeAction(action, ...args)).finally(() => {
+      if (_lastActionElement && (_lastActionElement === form || form.contains(_lastActionElement))) {
+        _lastActionElement = null;
+      }
     });
   });
 
@@ -1294,6 +1309,9 @@ async function switchTab(tabId, opts = {}) {
   if (activeBtn) {
     activeBtn.classList.add('nav-tab-active');
     activeBtn.classList.remove('text-slate-400');
+    if (typeof activeBtn.scrollIntoView === 'function') {
+      try { activeBtn.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' }); } catch (_e) {}
+    }
   }
 
   if (!options.skipHashSync) {
@@ -1692,17 +1710,17 @@ async function fetchOverview(manual = false) {
       if (tBadge) {
         if (!hasSocTemp || thm.level === 'unknown') {
           tBadge.innerText = '未知';
-          tBadge.className = 'text-[10px] text-slate-400 font-semibold px-2 py-0.5 bg-slate-800 border border-slate-700 rounded-full';
+          tBadge.className = 'text-[10px] text-slate-400 font-semibold px-2 py-0.5 bg-slate-800 border border-slate-700 rounded-full whitespace-nowrap shrink-0';
         } else {
           tBadge.innerText = thm.level_text || '正常';
           if (thm.level === 'cool' || thm.level === 'normal') {
-            tBadge.className = 'text-[10px] text-emerald-400 font-semibold px-2 py-0.5 bg-emerald-500/15 border border-emerald-500/30 rounded-full';
+            tBadge.className = 'text-[10px] text-emerald-400 font-semibold px-2 py-0.5 bg-emerald-500/15 border border-emerald-500/30 rounded-full whitespace-nowrap shrink-0';
           } else if (thm.level === 'warm') {
-            tBadge.className = 'text-[10px] text-amber-400 font-semibold px-2 py-0.5 bg-amber-500/15 border border-amber-500/30 rounded-full';
+            tBadge.className = 'text-[10px] text-amber-400 font-semibold px-2 py-0.5 bg-amber-500/15 border border-amber-500/30 rounded-full whitespace-nowrap shrink-0';
           } else if (thm.level) {
-            tBadge.className = 'text-[10px] text-rose-400 font-semibold px-2 py-0.5 bg-rose-500/15 border border-rose-500/30 rounded-full animate-pulse';
+            tBadge.className = 'text-[10px] text-rose-400 font-semibold px-2 py-0.5 bg-rose-500/15 border border-rose-500/30 rounded-full whitespace-nowrap shrink-0 animate-pulse';
           } else {
-            tBadge.className = 'text-[10px] text-slate-300 font-semibold px-2 py-0.5 bg-slate-800 border border-slate-700 rounded-full';
+            tBadge.className = 'text-[10px] text-slate-300 font-semibold px-2 py-0.5 bg-slate-800 border border-slate-700 rounded-full whitespace-nowrap shrink-0';
           }
         }
       }

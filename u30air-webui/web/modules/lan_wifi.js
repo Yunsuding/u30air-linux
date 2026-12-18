@@ -502,10 +502,10 @@ async function loadWifiTab() {
       if (res.enabled) {
         const chDisp = res.channel_live || res.channel || 'auto';
         chBadge.innerText = `CH ${chDisp} · ${res.band || '5'}GHz (${res.country || 'CN'})`;
-        chBadge.className = 'px-2 py-0.5 rounded text-[10px] font-mono bg-emerald-500/15 text-emerald-300 border border-emerald-500/30';
+        chBadge.className = 'px-2 py-0.5 rounded text-[10px] font-mono bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 whitespace-nowrap shrink-0';
       } else {
         chBadge.innerText = '已休眠关闭 (5G蜂窝仍在线)';
-        chBadge.className = 'px-2 py-0.5 rounded text-[10px] font-mono bg-slate-800 text-slate-400 border border-slate-700';
+        chBadge.className = 'px-2 py-0.5 rounded text-[10px] font-mono bg-slate-800 text-slate-400 border border-slate-700 whitespace-nowrap shrink-0';
       }
     }
     const btn = document.getElementById('btn-wifi-toggle');
@@ -513,8 +513,8 @@ async function loadWifiTab() {
       btn.dataset.enabled = res.enabled ? '1' : '0';
       btn.innerText = res.enabled ? '🟢 Wi-Fi 已开启 (点此关热点省电)' : '⚪ Wi-Fi 已关闭 (点此开启热点)';
       btn.className = res.enabled
-        ? 'px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-black font-semibold text-xs transition shrink-0'
-        : 'px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 font-semibold text-xs border border-slate-700 transition shrink-0';
+        ? 'px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-black font-semibold text-xs transition shrink-0 whitespace-nowrap'
+        : 'px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 font-semibold text-xs border border-slate-700 transition shrink-0 whitespace-nowrap';
     }
   }
   return res;

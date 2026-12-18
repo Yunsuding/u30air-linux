@@ -1,16 +1,16 @@
       <!-- 实时电池与充放电状态卡片 -->
-      <div class="glass-card rounded-2xl p-5 space-y-3">
-        <div class="flex items-center justify-between pb-3 border-b border-slate-800">
-          <div class="flex items-center gap-2.5">
-            <div class="w-8 h-8 rounded-lg bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400" id="pwr-bat-icon">
+      <div class="glass-card rounded-2xl p-4 sm:p-5 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2.5 pb-3 border-b border-slate-800">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <div class="w-8 h-8 shrink-0 rounded-lg bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400" id="pwr-bat-icon">
               <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"></path></svg>
             </div>
-            <div>
+            <div class="min-w-0">
               <h3 class="font-semibold text-white">内置锂电池与实时充放电状态</h3>
               <p class="text-xs text-slate-400 mt-0.5">U30 Air 电源管理芯片检测 (Unisoc SC2730 / TI BQ2560X)</p>
             </div>
           </div>
-          <span class="px-3 py-1 rounded-full text-xs font-semibold flex items-center gap-1.5 bg-emerald-500/15 text-emerald-400 border border-emerald-500/30" id="pwr-bat-badge">
+          <span class="px-3 py-1 rounded-full text-xs font-semibold flex items-center gap-1.5 bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 whitespace-nowrap shrink-0" id="pwr-bat-badge">
             <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
             <span id="pwr-bat-status">充电中</span>
           </span>
@@ -48,16 +48,16 @@
       </div>
 
       <!-- 全机 8 路硬件热敏传感器实时温控矩阵 -->
-      <div class="glass-card rounded-2xl p-5 space-y-3.5">
-        <div class="flex items-center justify-between pb-3 border-b border-slate-800">
+      <div class="glass-card rounded-2xl p-4 sm:p-5 space-y-3.5">
+        <div class="flex flex-wrap items-center justify-between gap-2.5 pb-3 border-b border-slate-800">
           <div>
             <h3 class="font-semibold text-white flex items-center gap-2">
-              <svg class="w-4 h-4 text-amber-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"></path></svg>
+              <svg class="w-4 h-4 text-amber-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"></path></svg>
               全机多路硬件温控矩阵 (Unisoc T760 Thermal Zones)
             </h3>
             <p class="text-xs text-slate-400 mt-0.5">实时读取 SoC 核心、A76/A55 大小核集群、5G 射频功放、基带、充电芯片与锂电池温度</p>
           </div>
-          <button type="button" data-action="loadPowerTab" class="px-3 py-1 bg-slate-800 hover:bg-slate-700 text-cyan-400 rounded-xl text-xs transition">刷新温度</button>
+          <button type="button" data-action="loadPowerTab" class="px-3 py-1.5 sm:py-1 bg-slate-800 hover:bg-slate-700 text-cyan-400 rounded-xl text-xs transition whitespace-nowrap shrink-0">刷新温度</button>
         </div>
         <div id="pwr-thermal-grid" class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
           <div class="p-3 rounded-xl bg-slate-900/60 border border-slate-800 text-center text-slate-500 col-span-full">正在读取全机硬件温度传感器...</div>
@@ -65,7 +65,7 @@
       </div>
 
       <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        <div class="glass-card rounded-2xl p-5 space-y-4">
+        <div class="glass-card rounded-2xl p-4 sm:p-5 space-y-4">
           <div class="flex items-center justify-between pb-3 border-b border-slate-800">
             <div>
               <h3 class="font-semibold text-white">电池防鼓包养护与零循环旁路</h3>
@@ -73,7 +73,7 @@
             </div>
           </div>
           <div class="space-y-3.5 text-xs">
-            <div class="grid grid-cols-2 gap-2.5">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <button type="button" data-action="applyPowerPreset" data-arg="preset_server_60" id="btn-preset-60" class="p-2.5 rounded-xl bg-slate-900/80 hover:bg-emerald-500/15 border border-slate-800 hover:border-emerald-500/40 text-left transition">
                 <div class="font-semibold text-emerald-400">长期插电养护 (推荐)</div>
                 <div class="text-[10px] text-slate-400 mt-0.5 font-mono">60% 停充 · &lt;50% 补电 (≈3.90V)</div>
@@ -104,17 +104,17 @@
               </div>
               <input type="range" id="range-saver-cap" min="5" max="40" value="20" data-input="syncPercentLabel" data-target="txt-saver-cap" class="w-full h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-amber-500">
             </div>
-            <div class="p-3 rounded-xl bg-slate-900/75 border border-slate-800 flex items-center justify-between gap-3">
+            <div class="p-3 rounded-xl bg-slate-900/75 border border-slate-800 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3">
               <div>
                 <div class="font-semibold text-cyan-300">⚡ 插电超限免拔线自动放电回落 (BQ2560x HIZ)</div>
                 <div class="text-[11px] text-slate-400 font-mono mt-0.5" id="hiz-drain-hint">电量高出上限 ≥3% 时自动内部断电消耗至设定上限，达标恢复 0mA 直供</div>
               </div>
-              <div class="flex items-center gap-2 shrink-0">
-                <button type="button" data-action="triggerHizDrainAction" id="btn-hiz-now" class="px-2.5 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/40 text-[11px] font-semibold transition">立即回落</button>
+              <div class="flex items-center gap-2 shrink-0 ml-auto sm:ml-0">
+                <button type="button" data-action="triggerHizDrainAction" id="btn-hiz-now" class="px-2.5 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/40 text-[11px] font-semibold transition whitespace-nowrap">立即回落</button>
                 <input type="checkbox" id="chk-auto-drain" checked data-change="toggleAutoHizDrain" data-pass="checked" class="rounded border-slate-700 text-cyan-500 focus:ring-0 w-4 h-4 cursor-pointer">
               </div>
             </div>
-            <div class="grid grid-cols-2 gap-2.5 pt-0.5">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-0.5">
               <button type="button" data-action="toggleFullOnceCharge" id="btn-full-once" class="py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-medium transition">出门前单次充满 100%</button>
               <button type="button" data-action="toggleManualChargePause" id="btn-pause-charge" class="py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-medium transition">手动停充直供</button>
             </div>
@@ -122,7 +122,7 @@
           </div>
         </div>
 
-        <div class="glass-card rounded-2xl p-5 space-y-4">
+        <div class="glass-card rounded-2xl p-4 sm:p-5 space-y-4">
           <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-800">
             <div>
               <h3 class="font-semibold text-white">CPU 温控档位、多核加速与 ZRAM 优化</h3>
@@ -130,7 +130,7 @@
             </div>
           </div>
           <div class="space-y-3.5 text-xs">
-            <div class="grid grid-cols-2 gap-2.5">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <button type="button" data-action="toggleCpuEcoMode" data-args="[false]" id="btn-cpu-full" class="p-2.5 rounded-xl bg-cyan-500/15 border border-cyan-500/50 text-left transition">
                 <div class="font-semibold text-cyan-300">🚀 8 核满血智能调度</div>
                 <div class="text-[10px] text-slate-400 mt-0.5 font-mono">CPU7 在线 · A76 最高 2.3GHz</div>
@@ -142,8 +142,8 @@
             </div>
 
             <!-- 多核网卡软中断 RPS/RFS 加速开关 -->
-            <div class="p-3 rounded-xl bg-slate-900/75 border border-slate-800 flex items-center justify-between gap-3">
-              <div>
+            <div class="p-3 rounded-xl bg-slate-900/75 border border-slate-800 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3">
+              <div class="min-w-0 flex-1">
                 <div class="font-semibold text-slate-200">⚡ 多核网络软中断加速 (RPS CPU 1-3 流水线)</div>
                 <div class="text-[11px] text-slate-400 font-mono mt-0.5" id="rps-live-hint">CPU0 基带硬中断 → CPU1-3 协议栈转发 → CPU4-7 代理加解密</div>
               </div>
@@ -175,7 +175,7 @@
       </div>
 
       <!-- 无人值守供电、Wi-Fi 空闲省电休眠与夜间全熄灯控制中心 -->
-      <div class="glass-card rounded-2xl p-5 space-y-4">
+      <div class="glass-card rounded-2xl p-4 sm:p-5 space-y-4">
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-800">
           <div>
             <h3 class="font-semibold text-white">🛡️ 无人值守供电、Wi-Fi 空闲省电休眠与夜间熄灯控制</h3>

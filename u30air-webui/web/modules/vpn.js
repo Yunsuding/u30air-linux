@@ -80,16 +80,16 @@ async function loadFullVpnData() {
     if (activeBadge) {
       activeBadge.innerText = running ? '已连接 · 运行中' : (enabled ? '正在连接...' : '服务已停止');
       activeBadge.className = running
-        ? 'px-2 py-0.5 rounded text-[11px] font-bold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
-        : 'px-2 py-0.5 rounded text-[11px] font-bold bg-slate-800 text-slate-400 border border-slate-700';
+        ? 'px-2 py-0.5 rounded text-[11px] font-bold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 whitespace-nowrap shrink-0'
+        : 'px-2 py-0.5 rounded text-[11px] font-bold bg-slate-800 text-slate-400 border border-slate-700 whitespace-nowrap shrink-0';
     }
 
     const toggleBtn = document.getElementById('btn-vpn-main-toggle');
     if (toggleBtn) {
       toggleBtn.innerText = enabled ? '停止 VPN' : '启动 VPN';
       toggleBtn.className = enabled
-        ? 'px-3.5 py-1.5 bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/20 rounded-xl text-xs font-semibold transition'
-        : 'px-3.5 py-1.5 bg-emerald-500 hover:bg-emerald-400 text-black rounded-xl text-xs font-bold transition';
+        ? 'px-3.5 py-1.5 bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/20 rounded-xl text-xs font-semibold transition whitespace-nowrap'
+        : 'px-3.5 py-1.5 bg-emerald-500 hover:bg-emerald-400 text-black rounded-xl text-xs font-bold transition whitespace-nowrap';
     }
 
     const ks = s.kill_switch || {};

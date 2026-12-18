@@ -324,7 +324,7 @@ function renderSimSlotCards(ov) {
                 : '<span class="font-mono text-slate-500">未读取 (点击下方检测卡槽触点)</span>'}
             </div>
             <div class="space-y-1">
-              <div class="flex items-center justify-between text-[11px]">
+              <div class="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px]">
                 <span class="text-slate-400">本卡独立账期已用 (今日 ${formatBytes(tr.today_bytes || 0)})</span>
                 <span class="font-mono font-semibold text-white">${formatBytes(usedBytes)} / ${capBytes > 0 ? formatBytes(capBytes) : '不限额'} ${overTag}</span>
               </div>
@@ -768,8 +768,8 @@ async function loadNetworkTab() {
     if (btnData) {
       btnData.innerText = res.state === 'up' ? '数据已开启' : '数据已关闭';
       btnData.className = res.state === 'up'
-        ? 'px-3 py-1 rounded-lg bg-emerald-500 text-black font-semibold text-xs transition'
-        : 'px-3 py-1 rounded-lg bg-slate-800 text-slate-400 font-semibold text-xs border border-slate-700 transition';
+        ? 'px-3 py-1.5 sm:py-1 rounded-lg bg-emerald-500 text-black font-semibold text-xs transition whitespace-nowrap'
+        : 'px-3 py-1.5 sm:py-1 rounded-lg bg-slate-800 text-slate-400 font-semibold text-xs border border-slate-700 transition whitespace-nowrap';
     }
 
     if (apnFormSeq === formSeqBefore && document.getElementById('apn-name')) {
@@ -802,10 +802,10 @@ async function loadNetworkTab() {
     if (lockBadge) {
       if (nrLocked) {
         lockBadge.innerText = `已锁 NR: n${nrLocked.replace(/,/g, '/n')}`;
-        lockBadge.className = 'px-2 py-0.5 rounded text-[10px] font-mono bg-amber-500/15 text-amber-300 border border-amber-500/30';
+        lockBadge.className = 'px-2 py-0.5 rounded text-[10px] font-mono bg-amber-500/15 text-amber-300 border border-amber-500/30 whitespace-nowrap shrink-0';
       } else {
         lockBadge.innerText = 'NR 全频段自动';
-        lockBadge.className = 'px-2 py-0.5 rounded text-[10px] font-mono bg-cyan-500/15 text-cyan-300 border border-cyan-500/30';
+        lockBadge.className = 'px-2 py-0.5 rounded text-[10px] font-mono bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 whitespace-nowrap shrink-0';
       }
     }
 
@@ -1123,8 +1123,8 @@ function renderNfcStatus(st) {
     toggleBtn.dataset.enabled = rfOn ? 'true' : 'false';
     toggleBtn.innerText = rfOn ? 'NFC 射频已开启' : 'NFC 射频已关闭';
     toggleBtn.className = rfOn
-      ? 'px-3 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-black font-semibold text-xs transition'
-      : 'px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-400 font-semibold text-xs border border-slate-700 transition';
+      ? 'px-3 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-black font-semibold text-xs transition whitespace-nowrap shrink-0'
+      : 'px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-400 font-semibold text-xs border border-slate-700 transition whitespace-nowrap shrink-0';
   }
   if (hintEl) {
     hintEl.innerText = rfOn
@@ -1134,20 +1134,20 @@ function renderNfcStatus(st) {
   if (syncBadge) {
     if (st.mode === 'wifi' && st.in_sync) {
       syncBadge.innerText = '已同步当前热点';
-      syncBadge.className = 'px-2 py-0.5 rounded text-[11px] font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20';
+      syncBadge.className = 'px-2 py-0.5 rounded text-[11px] font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 whitespace-nowrap';
     } else if (st.mode === 'wifi') {
       syncBadge.innerText = st.ssid_matches ? '名称一致，密码未确认' : '未同步当前热点';
-      syncBadge.className = 'px-2 py-0.5 rounded text-[11px] font-medium bg-cyan-500/10 text-cyan-400 border border-cyan-500/20';
+      syncBadge.className = 'px-2 py-0.5 rounded text-[11px] font-medium bg-cyan-500/10 text-cyan-400 border border-cyan-500/20 whitespace-nowrap';
     } else if (st.mode === 'url' || st.mode === 'text') {
       syncBadge.innerText = st.mode === 'url' ? '自定义网址模式' : '纯文本模式';
-      syncBadge.className = 'px-2 py-0.5 rounded text-[11px] font-medium bg-amber-500/10 text-amber-300 border border-amber-500/20';
+      syncBadge.className = 'px-2 py-0.5 rounded text-[11px] font-medium bg-amber-500/10 text-amber-300 border border-amber-500/20 whitespace-nowrap';
       const modeSel = document.getElementById('nfc-custom-mode');
       const valInput = document.getElementById('nfc-custom-val');
       if (modeSel) modeSel.value = st.mode;
       if (valInput && st.value && !valInput.value) valInput.value = st.value;
     } else {
       syncBadge.innerText = '空白标签';
-      syncBadge.className = 'px-2 py-0.5 rounded text-[11px] font-medium bg-slate-800 text-slate-400 border border-slate-700';
+      syncBadge.className = 'px-2 py-0.5 rounded text-[11px] font-medium bg-slate-800 text-slate-400 border border-slate-700 whitespace-nowrap';
     }
   }
 }

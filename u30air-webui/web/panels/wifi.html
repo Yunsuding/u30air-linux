@@ -1,13 +1,13 @@
       <!-- 顶部：在线连接终端管理 (随身 Wi-Fi 核心看板) -->
-      <div class="glass-card rounded-2xl p-5 space-y-4">
+      <div class="glass-card rounded-2xl p-4 sm:p-5 space-y-4">
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-800/80">
           <div>
-            <div class="flex items-center gap-2">
+            <div class="flex flex-wrap items-center gap-2">
               <h3 class="text-base font-semibold text-white flex items-center gap-2">
-                <svg class="w-5 h-5 text-cyan-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z"></path></svg>
+                <svg class="w-5 h-5 text-cyan-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z"></path></svg>
                 在线连接终端管理
               </h3>
-              <span id="wifi-clients-badge" class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-slate-800 text-slate-400 border border-slate-700">
+              <span id="wifi-clients-badge" class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-slate-800 text-slate-400 border border-slate-700 whitespace-nowrap shrink-0">
                 0 台设备在线
               </span>
             </div>
@@ -34,7 +34,7 @@
 
         <!-- 黑名单管理抽屉 (默认折叠) -->
         <div id="blocklist-panel" class="hidden p-4 rounded-xl bg-slate-950/80 border border-rose-950/60 space-y-3">
-          <div class="flex items-center justify-between border-b border-rose-900/30 pb-2">
+          <div class="flex flex-wrap items-center justify-between gap-1 border-b border-rose-900/30 pb-2">
             <h4 class="text-xs font-bold text-rose-400 flex items-center gap-1.5">
               <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"></path></svg>
               已被封禁/拉黑的设备 (阻止接入与通信)
@@ -48,12 +48,12 @@
       </div>
 
       <!-- 固定 IP 分配与 VPN 策略组分流管理 (自适应单/多策略组) -->
-      <div id="lan-policy-card" class="glass-card rounded-2xl p-5 space-y-4">
+      <div id="lan-policy-card" class="glass-card rounded-2xl p-4 sm:p-5 space-y-4">
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-800/80">
           <div>
-            <div class="flex items-center gap-2">
+            <div class="flex flex-wrap items-center gap-2">
               <h3 class="text-base font-semibold text-white flex items-center gap-2">
-                <svg class="w-5 h-5 text-indigo-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"></path></svg>
+                <svg class="w-5 h-5 text-indigo-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"></path></svg>
                 <span id="lan-policy-title-text">固定 IP 绑定与按设备 VPN 策略组分流</span>
               </h3>
               <span id="policy-rules-badge" class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
@@ -101,9 +101,9 @@
               <input type="checkbox" id="bind-dev-reconnect" class="rounded border-slate-700 text-cyan-500">
               <span>强制断开该终端 Wi-Fi 使其立即重获新 IP（不勾选亦可通过双 IP 映射立即分流，免断网）</span>
             </label>
-            <div class="flex items-center gap-2">
-              <button type="button" data-action="clearBindForm" class="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl transition">清空表单</button>
-              <button type="button" data-action="submitClientBind" class="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold rounded-xl transition">保存固定 IP 与分流规则</button>
+            <div class="flex flex-wrap items-center justify-end gap-2 shrink-0">
+              <button type="button" data-action="clearBindForm" class="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl transition whitespace-nowrap">清空表单</button>
+              <button type="button" data-action="submitClientBind" class="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold rounded-xl transition whitespace-nowrap">保存固定 IP 与分流规则</button>
             </div>
           </div>
         </div>
@@ -115,12 +115,12 @@
       </div>
 
       <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        <div class="glass-card rounded-2xl p-5 space-y-4">
+        <div class="glass-card rounded-2xl p-4 sm:p-5 space-y-4">
           <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-800">
             <div>
-              <div class="flex items-center gap-2">
+              <div class="flex flex-wrap items-center gap-2">
                 <h3 class="font-semibold text-white">Wi-Fi 热点 (SoftAP)</h3>
-                <span id="wifi-live-ch-badge" class="px-2 py-0.5 rounded text-[10px] font-mono bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">读取信道...</span>
+                <span id="wifi-live-ch-badge" class="px-2 py-0.5 rounded text-[10px] font-mono bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 whitespace-nowrap shrink-0">读取信道...</span>
               </div>
               <p class="text-[11px] text-slate-400 mt-0.5">纯远程当服务器/短信盒子用时可关闭 Wi-Fi 省电降温（5G 蜂窝与远程组网保持在线）</p>
             </div>
@@ -175,10 +175,10 @@
           </div>
         </div>
 
-        <div class="glass-card rounded-2xl p-5 space-y-4">
-          <div class="flex items-center justify-between pb-3 border-b border-slate-800">
+        <div class="glass-card rounded-2xl p-4 sm:p-5 space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-800">
             <h3 class="font-semibold text-white">无线中继模式 (Wi-Fi Client)</h3>
-            <button type="button" data-action="scanWifiNetworks" class="text-xs text-cyan-400 hover:text-cyan-300">扫描周围 Wi-Fi</button>
+            <button type="button" data-action="scanWifiNetworks" class="text-xs text-cyan-400 hover:text-cyan-300 whitespace-nowrap shrink-0">扫描周围 Wi-Fi</button>
           </div>
           <p class="text-xs text-slate-400">让 U30 Air 连接到外接路由器，节省 5G 手机卡流量：</p>
           <div id="wifi-scan-results" class="space-y-2 max-h-56 overflow-y-auto scrollbar-thin text-xs">
@@ -188,15 +188,15 @@
       </div>
 
       <!-- NFC 一碰连与双界面标签管理卡片 (FM11NT08) -->
-      <div id="nfc-manage-card" class="glass-card rounded-2xl p-5 space-y-4">
+      <div id="nfc-manage-card" class="glass-card rounded-2xl p-4 sm:p-5 space-y-4">
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-800">
           <div class="flex flex-wrap items-center gap-2">
             <h3 class="font-semibold text-white">📳 NFC 一碰连与标签管理 <span class="text-xs font-normal text-slate-400">(FM11NT08)</span></h3>
-            <span id="nfc-sync-badge" class="px-2 py-0.5 rounded text-[11px] font-medium bg-cyan-500/10 text-cyan-400 border border-cyan-500/20">读取中...</span>
+            <span id="nfc-sync-badge" class="px-2 py-0.5 rounded text-[11px] font-medium bg-cyan-500/10 text-cyan-400 border border-cyan-500/20 whitespace-nowrap">读取中...</span>
           </div>
-          <div class="flex items-center gap-2">
-            <button type="button" data-action="loadNfcStatus" data-args="[true]" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-xs transition">刷新读取</button>
-            <button type="button" data-action="toggleNfcPower" id="btn-nfc-toggle" data-enabled="true" class="px-3 py-1 rounded-lg bg-emerald-500 text-black font-semibold text-xs transition">NFC 已开启</button>
+          <div class="flex flex-wrap items-center gap-2">
+            <button type="button" data-action="loadNfcStatus" data-args="[true]" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-xs transition whitespace-nowrap">刷新读取</button>
+            <button type="button" data-action="toggleNfcPower" id="btn-nfc-toggle" data-enabled="true" class="px-3 py-1 rounded-lg bg-emerald-500 text-black font-semibold text-xs transition whitespace-nowrap shrink-0">NFC 已开启</button>
           </div>
         </div>
 
