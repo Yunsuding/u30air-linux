@@ -89,7 +89,9 @@ func (p *panel) static(w http.ResponseWriter, r *http.Request) {
 	h.Set("Vary", "Accept-Encoding")
 	h.Set("ETag", f.tag)
 	h.Set("Content-Type", map[string]string{".js": "application/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".html": "text/html; charset=utf-8"}[filepath.Ext(path)])
-	if path != "/index.html" {
+	if path == "/index.html" {
+		h.Set("Cache-Control", "no-cache, must-revalidate")
+	} else {
 		h.Set("Cache-Control", "public, max-age=0, must-revalidate")
 		if r.URL.Query().Get("v") != "" {
 			h.Set("Cache-Control", "public, max-age=31536000, immutable")

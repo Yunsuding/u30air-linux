@@ -46,7 +46,7 @@
       </div>
 
       <!-- VPN 功能子导航 (Sub-Tabs) -->
-      <div class="flex items-center gap-2 border-b border-slate-800 pb-2 text-xs overflow-x-auto no-scrollbar">
+      <div class="flex flex-wrap sm:flex-nowrap items-center gap-1.5 sm:gap-2 border-b border-slate-800 pb-2 text-xs sm:overflow-x-auto no-scrollbar">
         <button type="button" data-action="switchVpnSubTab" data-arg="nodes" class="vpn-subtab subtab-active px-3 py-1.5 rounded-xl font-medium transition whitespace-nowrap shrink-0" data-sub="nodes">节点与策略组</button>
         <button type="button" data-action="switchVpnSubTab" data-arg="subs" class="vpn-subtab px-3 py-1.5 rounded-xl bg-slate-900 text-slate-400 hover:text-white transition whitespace-nowrap shrink-0" data-sub="subs">订阅管理</button>
         <button type="button" data-action="switchVpnSubTab" data-arg="profiles" class="vpn-subtab px-3 py-1.5 rounded-xl bg-slate-900 text-slate-400 hover:text-white transition whitespace-nowrap shrink-0" data-sub="profiles">配置与链接导入</button>
@@ -65,16 +65,16 @@
 
         <div class="glass-card rounded-2xl p-4 sm:p-5 space-y-4">
           <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-800">
-            <div class="flex flex-wrap items-center gap-2.5 sm:gap-3">
-              <div class="flex items-center gap-2 text-xs">
+            <div class="flex flex-wrap items-center gap-2.5 sm:gap-3 min-w-0 w-full sm:w-auto">
+              <div class="flex items-center gap-2 text-xs w-full sm:w-auto min-w-0">
                 <span class="text-slate-400 shrink-0">当前查看策略组:</span>
-                <select id="vpn-select-group" data-change="renderNodesForCurrentGroup" class="bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-white font-semibold text-xs focus:outline-none">
+                <select id="vpn-select-group" data-change="renderNodesForCurrentGroup" class="min-w-0 flex-1 sm:flex-initial max-w-full bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-white font-semibold text-xs focus:outline-none">
                   <option value="PROXY">🚀 默认策略组</option>
                 </select>
               </div>
-              <div class="flex items-center gap-2 text-xs">
+              <div class="flex items-center gap-2 text-xs w-full sm:w-auto min-w-0">
                 <span class="text-slate-500 shrink-0">底层配置:</span>
-                <select id="vpn-select-profile" data-change="changeVpnProfile" data-pass="value" class="bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-1 text-slate-300 font-mono text-xs focus:outline-none">
+                <select id="vpn-select-profile" data-change="changeVpnProfile" data-pass="value" class="min-w-0 flex-1 sm:flex-initial max-w-full bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-1 text-slate-300 font-mono text-xs focus:outline-none">
                   <option value="mihomo">Mihomo 自适应配置</option>
                 </select>
               </div>
