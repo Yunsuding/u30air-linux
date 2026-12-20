@@ -15,11 +15,11 @@
             <p class="text-xs text-slate-400">先上传至本设备校验，确认后再恢复。跳过登录密码和 SSH 公钥。</p>
             <button type="button" id="btn-backup-import" data-action="importBackupFile" class="px-4 py-2 bg-cyan-600 hover:bg-cyan-500 text-black font-semibold text-xs rounded-xl transition">校验并预览</button>
             <p id="backup-import-status" role="status" class="text-xs text-slate-300"></p>
-            <dialog id="backup-preview" aria-labelledby="backup-preview-title" class="m-auto w-11/12 max-w-xl space-y-4 rounded-2xl border border-slate-700 bg-slate-900 p-5 text-slate-200">
-              <h4 id="backup-preview-title" class="font-semibold text-white">确认恢复以下设置</h4>
-              <pre id="backup-plan" class="max-h-64 overflow-y-auto whitespace-pre-wrap break-all rounded-xl bg-slate-950 p-3 text-xs"></pre>
-              <p class="text-xs text-amber-300">恢复可能覆盖现有配置并中断连接。请核对变更，确保已保存当前配置。</p>
-              <form method="dialog" class="flex flex-wrap justify-end gap-2">
+            <dialog id="backup-preview" aria-labelledby="backup-preview-title" class="m-auto w-11/12 max-w-xl space-y-4 rounded-2xl border border-slate-700 bg-slate-900 p-4 sm:p-5 text-slate-200">
+              <h4 id="backup-preview-title" class="font-semibold text-white shrink-0">确认恢复以下设置</h4>
+              <pre id="backup-plan" class="min-h-0 flex-1 max-h-64 overflow-y-auto whitespace-pre-wrap break-all rounded-xl bg-slate-950 p-3 text-xs"></pre>
+              <p class="text-xs text-amber-300 shrink-0">恢复可能覆盖现有配置并中断连接。请核对变更，确保已保存当前配置。</p>
+              <form method="dialog" class="flex flex-wrap justify-end gap-2 shrink-0">
                 <button value="cancel" autofocus class="rounded-xl bg-slate-800 px-4 py-2 text-xs">取消</button>
                 <button value="restore" class="rounded-xl bg-cyan-500 px-4 py-2 text-xs font-semibold text-slate-950">确认恢复</button>
               </form>

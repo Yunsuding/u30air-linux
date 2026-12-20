@@ -186,15 +186,15 @@ function updateDualGroupSummary(res) {
       || (isDefault ? '未单独绑定的局域网终端默认走此策略组' : '可在设备管理中将指定终端 IP 分流至此策略组');
 
     return `
-      <div data-action="quickSwitchVpnGroup" ${dataArgs(g.name)} class="p-3.5 rounded-2xl border cursor-pointer transition ${theme.card}">
-        <div class="flex items-center justify-between gap-2">
-          <span class="font-bold truncate">${escapeHtml(icon)} ${escapeHtml(g.name)} ${isDefault ? '<span class="text-[10px] opacity-80">(默认出口)</span>' : ''}</span>
+      <button type="button" data-action="quickSwitchVpnGroup" ${dataArgs(g.name)} class="w-full text-left block p-3.5 rounded-2xl border cursor-pointer transition ${theme.card}">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <span class="font-bold min-w-0 break-words">${escapeHtml(icon)} ${escapeHtml(g.name)} ${isDefault ? '<span class="text-[10px] opacity-80">(默认出口)</span>' : ''}</span>
           <span class="text-[10px] px-2 py-0.5 rounded font-mono shrink-0 ${theme.badge}">${nodeCnt} 节点</span>
         </div>
         <div class="mt-1.5 font-mono text-white font-semibold truncate">当前: ${escapeHtml(g.selected || '--')}</div>
         <div class="mt-1 text-[11px] font-mono ${theme.exit} truncate" id="vpn-grp-exit-${idx}" data-exit-group="${escapeAttr(g.name)}">出口校验: 点击右上角「出口探测」</div>
         <div class="mt-0.5 text-[11px] text-slate-400 truncate" title="${escapeAttr(descLine)}">${escapeHtml(descLine)}</div>
-      </div>
+      </button>
     `;
   });
 
@@ -283,7 +283,7 @@ function renderNodesForCurrentGroup() {
 
     return `
       <tr class="${rowBg} hover:bg-slate-800/40 transition">
-        <td class="py-3 pl-2 font-medium ${isSel ? 'text-cyan-300 font-bold' : 'text-white'}">
+        <td class="py-3 pl-2 font-medium break-words ${isSel ? 'text-cyan-300 font-bold' : 'text-white'}">
           ${isSel ? '<span class="inline-block w-2 h-2 rounded-full bg-cyan-400 mr-1.5 animate-pulse"></span>' : ''}
           ${escapeHtml(n.name)}
         </td>
@@ -518,15 +518,15 @@ async function loadVpnSubs() {
   if (!box) return;
   if (res && Array.isArray(res.subscriptions) && res.subscriptions.length) {
     box.innerHTML = res.subscriptions.map(s => `
-      <div class="p-3 bg-slate-900/60 border border-slate-800 rounded-xl flex items-center justify-between gap-3">
-        <div class="min-w-0">
+      <div class="p-3 bg-slate-900/60 border border-slate-800 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3">
+        <div class="min-w-0 flex-1">
           <div class="flex flex-wrap items-center gap-2">
-            <span class="font-bold text-white text-xs">${escapeHtml(s.name || s.id)}</span>
-            <span class="px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 text-[10px] font-mono">策略组: ${escapeHtml(s.group || s.name || s.id)}</span>
+            <span class="font-bold text-white text-xs min-w-0 max-w-full break-anywhere">${escapeHtml(s.name || s.id)}</span>
+            <span class="px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 text-[10px] font-mono min-w-0 max-w-full break-anywhere">策略组: ${escapeHtml(s.group || s.name || s.id)}</span>
           </div>
-          <div class="text-[11px] text-slate-400 font-mono mt-0.5 truncate max-w-xs sm:max-w-md">${escapeHtml(s.host || '')} · 包含 ${Number(s.count) || 0} 个节点 · ${Number(s.interval) > 0 ? Number(s.interval) + ' 小时' : '手动'}</div>
+          <div class="text-[11px] text-slate-400 font-mono mt-0.5 break-all sm:truncate max-w-full sm:max-w-md">${escapeHtml(s.host || '')} · 包含 ${Number(s.count) || 0} 个节点 · ${Number(s.interval) > 0 ? Number(s.interval) + ' 小时' : '手动'}</div>
         </div>
-        <div class="flex items-center gap-2 shrink-0">
+        <div class="flex flex-wrap items-center justify-end gap-2 shrink-0">
           <button type="button" data-action="editSubscription" ${dataArgs(s.id, s.name, s.group, s.interval)} class="px-2.5 py-1 bg-slate-800 text-cyan-300 rounded-lg text-xs">编辑</button>
           <button type="button" data-action="refreshSingleSub" ${dataArgs(s.id)} class="px-2.5 py-1 bg-cyan-600 hover:bg-cyan-500 text-black font-bold text-xs rounded-lg transition">更新</button>
           <button type="button" data-action="deleteSingleSub" ${dataArgs(s.id)} class="px-2.5 py-1 bg-slate-800 hover:bg-rose-950 text-rose-400 rounded-lg text-xs transition">删除</button>
@@ -534,7 +534,7 @@ async function loadVpnSubs() {
       </div>
     `).join('');
   } else {
-    box.innerHTML = '<div class="text-slate-500 text-center py-6">暂无订阅，请在右侧添加 Clash / Mihomo 订阅链接</div>';
+    box.innerHTML = '<div class="text-slate-500 text-center py-6">暂无订阅，请在「添加 / 更新订阅」中填写 Clash / Mihomo 订阅链接</div>';
   }
 }
 
@@ -648,12 +648,12 @@ async function loadVpnProfiles() {
   const res = await apiCall('vpn.profiles');
   if (res && Array.isArray(res.profiles) && res.profiles.length) {
     box.innerHTML = res.profiles.map(p => `
-      <div class="p-3 bg-slate-900/60 border border-slate-800 rounded-xl flex items-center justify-between">
-        <div>
-          <div class="font-bold text-white text-xs">${escapeHtml(p.name || p.id)} ${p.active ? '<span class="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-400 text-[10px] ml-1">当前在用</span>' : ''}</div>
-          <div class="text-[11px] text-slate-400 font-mono mt-0.5">类型: ${escapeHtml(p.type)} · 核心: ${escapeHtml(p.engine)}</div>
+      <div class="p-3 bg-slate-900/60 border border-slate-800 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <div class="min-w-0 flex-1">
+          <div class="font-bold text-white text-xs break-words">${escapeHtml(p.name || p.id)} ${p.active ? '<span class="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-400 text-[10px] ml-1">当前在用</span>' : ''}</div>
+          <div class="text-[11px] text-slate-400 font-mono mt-0.5 break-all">类型: ${escapeHtml(p.type)} · 核心: ${escapeHtml(p.engine)}</div>
         </div>
-        <div class="flex items-center gap-2">
+        <div class="flex flex-wrap items-center justify-end gap-2 shrink-0">
           ${!p.active ? `<button type="button" data-action="changeVpnProfile" ${dataArgs(p.id)} class="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-xs">启用</button>` : ''}
           <button type="button" data-action="removeVpnProfile" ${dataArgs(p.id)} class="px-2 py-1 text-rose-400 hover:underline text-xs">删除</button>
         </div>

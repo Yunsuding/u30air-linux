@@ -301,15 +301,15 @@ function renderSimSlotCards(ov) {
             <span class="px-2 py-0.5 rounded border text-[10px] font-mono ${cpinCls}">${escapeHtml(cpinLabel)}</span>
           </div>
 
-          <div class="flex items-start justify-between gap-2">
-            <div>
-              <div class="text-sm font-bold text-white">${escapeHtml(titleName)}</div>
+          <div class="flex flex-wrap items-start justify-between gap-2">
+            <div class="min-w-0 flex-1">
+              <div class="text-sm font-bold text-white break-words">${escapeHtml(titleName)}</div>
               <div class="text-[11px] text-slate-400 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
                 <span class="text-cyan-300 font-medium">${escapeHtml(carrierStr)}</span>
                 <span class="font-mono text-slate-500">接口: ${escapeHtml(s.iface)}</span>
                 ${prof.phone ? `<button data-action="copyText" ${dataArgs(prof.phone)} class="px-1.5 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/35 font-mono transition" title="点击复制号码">📞 ${escapeHtml(prof.phone)} 📋</button>` : ''}
               </div>
-              ${prof.notes ? `<div class="text-[11px] text-slate-400 mt-1">📝 ${escapeHtml(prof.notes)}</div>` : ''}
+              ${prof.notes ? `<div class="text-[11px] text-slate-400 mt-1 break-words">📝 ${escapeHtml(prof.notes)}</div>` : ''}
             </div>
             <button data-action="openSimProfileModal" ${dataArgs(s.slot)} class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-[11px] shrink-0 transition">
               ✏️ 档案/限额
@@ -317,7 +317,7 @@ function renderSimSlotCards(ov) {
           </div>
 
           <div class="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800/80 space-y-2">
-            <div class="flex items-center justify-between text-[11px]">
+            <div class="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
               <span class="text-slate-400">卡片 ICCID</span>
               ${s.iccid
                 ? `<button data-action="copyText" ${dataArgs(s.iccid)} class="font-mono text-slate-200 hover:text-cyan-300 underline decoration-dotted" title="点击复制完整 20 位 ICCID">${escapeHtml(s.iccid_masked)} 📋</button>`

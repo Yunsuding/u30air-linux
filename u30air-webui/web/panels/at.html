@@ -1,16 +1,16 @@
-      <div class="glass-card rounded-2xl p-4 sm:p-5 space-y-3">
+      <div class="at-card glass-card rounded-2xl p-4 sm:p-5 space-y-3">
         <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-800">
           <div class="flex items-center gap-2 min-w-0">
             <span class="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse shrink-0"></span>
             <span class="font-semibold text-white text-sm font-sans">展锐 T760 双路 AT Broker 交互终端 (/run/mu300-at · /run/mu300-at4)</span>
           </div>
-          <div class="flex items-center gap-2 font-sans">
-            <select id="at-slot-select" class="bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1 text-xs text-cyan-300 font-mono">
+          <div class="flex flex-wrap items-center gap-2 font-sans w-full sm:w-auto min-w-0">
+            <select id="at-slot-select" class="min-w-0 flex-1 sm:flex-initial bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1 text-xs text-cyan-300 font-mono">
               <option value="">当前主卡通道</option>
-              <option value="1">SIM 1 通道 (stty_nr1)</option>
-              <option value="2">SIM 2 通道 (stty_nr4)</option>
+              <option value="1">SIM 1 · stty_nr1</option>
+              <option value="2">SIM 2 · stty_nr4</option>
             </select>
-            <button type="button" data-action="clearAtTerminal" class="text-xs text-slate-400 hover:text-white px-2 py-1">清屏</button>
+            <button type="button" data-action="clearAtTerminal" class="text-xs text-slate-400 hover:text-white px-2.5 py-1.5 sm:py-1 shrink-0 whitespace-nowrap">清屏</button>
           </div>
         </div>
 
@@ -23,8 +23,8 @@
           <button type="button" data-action="execAtCmd" data-arg="AT+CAVIMS?" class="px-2.5 py-1 bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded-lg text-cyan-400">AT+CAVIMS? (IMS状态)</button>
         </div>
 
-        <div id="at-console-out" class="w-full h-72 bg-black/90 border border-slate-800/80 rounded-xl p-3 text-xs text-emerald-400 overflow-y-auto scrollbar-thin space-y-1">
-          <div class="text-slate-500">// U30 Air Dual-Broker AT Terminal Ready. 可在右上角切换 SIM 1 / SIM 2 独立通道调试。</div>
+        <div id="at-console-out" class="w-full h-48 sm:h-72 bg-black/90 border border-slate-800/80 rounded-xl p-3 text-xs text-emerald-400 overflow-y-auto scrollbar-thin space-y-1 break-all">
+          <div class="text-slate-500">// U30 Air Dual-Broker AT Terminal Ready. 可使用通道选择器切换 SIM 1 / SIM 2 独立通道调试。</div>
         </div>
 
         <div class="flex gap-2 pt-1 font-sans">

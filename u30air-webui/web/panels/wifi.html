@@ -76,13 +76,13 @@
               <input type="text" id="bind-dev-mac" placeholder="02:1a:2b:3c:4d:5e" class="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 text-white font-mono focus:border-cyan-500 focus:outline-none">
             </div>
             <div>
-              <div class="flex items-center justify-between mb-1">
+              <div class="flex flex-wrap items-center justify-between gap-1 mb-1">
                 <label class="text-slate-400">固定局域网 IP</label>
-                <div class="space-x-1 text-[10px] font-mono">
-                  <button type="button" data-action="fillQuickStaticIp" data-arg="10" class="text-cyan-400 hover:underline">.10</button>
-                  <button type="button" data-action="fillQuickStaticIp" data-arg="20" class="text-cyan-400 hover:underline">.20</button>
-                  <button type="button" data-action="fillQuickStaticIp" data-arg="50" class="text-cyan-400 hover:underline">.50</button>
-                  <button type="button" data-action="fillQuickStaticIp" data-arg="88" class="text-cyan-400 hover:underline">.88</button>
+                <div class="flex items-center gap-1 text-[11px] font-mono">
+                  <button type="button" data-action="fillQuickStaticIp" data-arg="10" class="px-2 py-0.5 rounded bg-slate-800/80 border border-slate-700/70 text-cyan-400 hover:bg-slate-700 transition">.10</button>
+                  <button type="button" data-action="fillQuickStaticIp" data-arg="20" class="px-2 py-0.5 rounded bg-slate-800/80 border border-slate-700/70 text-cyan-400 hover:bg-slate-700 transition">.20</button>
+                  <button type="button" data-action="fillQuickStaticIp" data-arg="50" class="px-2 py-0.5 rounded bg-slate-800/80 border border-slate-700/70 text-cyan-400 hover:bg-slate-700 transition">.50</button>
+                  <button type="button" data-action="fillQuickStaticIp" data-arg="88" class="px-2 py-0.5 rounded bg-slate-800/80 border border-slate-700/70 text-cyan-400 hover:bg-slate-700 transition">.88</button>
                 </div>
               </div>
               <input type="text" id="bind-dev-ip" placeholder="192.168.78.10" class="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 text-emerald-300 font-mono focus:border-cyan-500 focus:outline-none">
@@ -148,19 +148,19 @@
               <div>
                 <label class="text-slate-400">无线国家/地区码 (决定合法功率与信道)</label>
                 <select id="wifi-country" data-change="onWifiBandOrCountryChange" class="w-full mt-1 bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-white font-mono">
-                  <option value="CN">CN 中国大陆 (解锁 149-165 高频穿墙)</option>
-                  <option value="US">US 美国 (36-48 / 149-165 全频段)</option>
+                  <option value="CN">CN 中国大陆 (149-165)</option>
+                  <option value="US">US 美国 (全频段)</option>
                   <option value="SG">SG 新加坡 (全频段)</option>
                   <option value="JP">JP 日本 (室内 36-48)</option>
                   <option value="DE">DE 欧洲/德国</option>
-                  <option value="TR">TR 默认兼容 (仅 36-48)</option>
+                  <option value="TR">TR 默认兼容 (36-48)</option>
                 </select>
               </div>
               <div>
                 <label class="text-slate-400">无线信道 (5G 推荐 149 穿墙更强)</label>
                 <select id="wifi-channel" class="w-full mt-1 bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-white font-mono">
                   <option value="auto">auto (自动选择信道)</option>
-                  <option value="149">149 (5745 MHz · 高功率穿墙推荐)</option>
+                  <option value="149">149 · 5745 MHz</option>
                   <option value="153">153 (5765 MHz)</option>
                   <option value="157">157 (5785 MHz)</option>
                   <option value="161">161 (5805 MHz)</option>
@@ -182,7 +182,7 @@
           </div>
           <p class="text-xs text-slate-400">让 U30 Air 连接到外接路由器，节省 5G 手机卡流量：</p>
           <div id="wifi-scan-results" class="space-y-2 max-h-56 overflow-y-auto scrollbar-thin text-xs">
-            <div class="text-slate-500 text-center py-4">点击右上角“扫描周围 Wi-Fi”开始发现网络</div>
+            <div class="text-slate-500 text-center py-4">点击「扫描周围 Wi-Fi」查找网络</div>
           </div>
         </div>
       </div>
@@ -205,14 +205,14 @@
             <div class="p-3.5 rounded-xl bg-slate-900/90 border border-slate-800 space-y-1.5">
               <div class="text-[11px] text-slate-400">当前主板 NFC 芯片存储内容</div>
               <div id="nfc-summary-text" class="text-sm font-semibold text-cyan-300 break-all">正在读取芯片...</div>
-              <div id="nfc-rf-hint" class="text-[11px] text-slate-400">修改上方热点名称或密码后将自动同步至芯片（公共场合可关闭右上角 NFC 射频防蹭网）</div>
+              <div id="nfc-rf-hint" class="text-[11px] text-slate-400">修改上方热点名称或密码后将自动同步至芯片（公共场合可关闭 NFC 射频开关防蹭网）</div>
             </div>
             <div class="flex flex-wrap gap-2">
               <button type="button" data-action="writeNfcTag" data-arg="wifi" class="flex-1 min-w-0 sm:min-w-[160px] py-2 px-3 bg-cyan-600 hover:bg-cyan-500 text-black font-bold rounded-xl transition">📡 写入当前 Wi-Fi 一碰连</button>
               <button type="button" data-action="writeNfcTag" data-arg="clear" class="py-2 px-3.5 bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 rounded-xl transition">清空标签</button>
             </div>
             <div class="text-[11px] text-slate-500 leading-relaxed">
-              注：安卓 / 鸿蒙手机解锁贴近机身可直接弹窗免密连 Wi-Fi；苹果 iPhone 因 iOS 限制不响应 WSC Wi-Fi 标签，但支持右侧「网址链接」一碰弹窗打开网页。
+              注：安卓 / 鸿蒙手机解锁贴近机身可直接弹窗免密连 Wi-Fi；苹果 iPhone 因 iOS 限制不响应 WSC Wi-Fi 标签，但支持在「自定义写入网址 / 文本记录」中选择「网址链接」一碰弹窗打开网页。
             </div>
           </div>
 

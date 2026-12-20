@@ -23,24 +23,24 @@
         </div>
 
         <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-3 text-xs">
-          <div class="bg-slate-900/40 p-2.5 rounded-xl border border-slate-800/50">
+          <div class="bg-slate-900/40 p-2.5 rounded-xl border border-slate-800/50 min-w-0">
             <span class="text-slate-400 text-[11px]">当前配置</span>
-            <div class="font-bold text-white font-mono mt-0.5" id="vpn-cur-profile">Mihomo 自适应配置</div>
+            <div class="font-bold text-white font-mono mt-0.5 break-anywhere" id="vpn-cur-profile">Mihomo 自适应配置</div>
           </div>
-          <div class="bg-slate-900/40 p-2.5 rounded-xl border border-slate-800/50">
+          <div class="bg-slate-900/40 p-2.5 rounded-xl border border-slate-800/50 min-w-0">
             <span class="text-slate-400 text-[11px]">隧道虚拟网卡</span>
-            <div class="font-bold text-cyan-400 font-mono mt-0.5" id="vpn-tunnel-status">Meta-TUN (UP)</div>
+            <div class="font-bold text-cyan-400 font-mono mt-0.5 break-anywhere" id="vpn-tunnel-status">Meta-TUN (UP)</div>
           </div>
-          <div class="bg-slate-900/40 p-2.5 rounded-xl border border-slate-800/50">
+          <div class="bg-slate-900/40 p-2.5 rounded-xl border border-slate-800/50 min-w-0">
             <span class="text-slate-400 text-[11px]">核心代理引擎</span>
-            <div class="font-bold text-white font-mono mt-0.5" id="vpn-engine-name">mihomo (Clash Meta)</div>
+            <div class="font-bold text-white font-mono mt-0.5 break-anywhere" id="vpn-engine-name">mihomo (Clash Meta)</div>
           </div>
-          <div class="bg-slate-900/40 p-2.5 rounded-xl border border-slate-800/50 flex flex-col justify-between">
+          <div class="bg-slate-900/40 p-2.5 rounded-xl border border-slate-800/50 flex flex-col justify-between min-w-0">
             <div class="flex flex-wrap justify-between items-center gap-1.5">
               <span class="text-slate-400 text-[11px]">策略组出口 IP 校验</span>
               <button type="button" data-action="fetchExitIp" id="btn-probe-ip" class="text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 hover:bg-cyan-500/25 transition whitespace-nowrap shrink-0">出口探测</button>
             </div>
-            <div class="font-bold text-emerald-400 font-mono text-[11px] truncate mt-0.5" id="vpn-exit-ip">点击「出口探测」校验</div>
+            <div class="font-bold text-emerald-400 font-mono text-[11px] break-all sm:truncate mt-0.5" id="vpn-exit-ip">点击「出口探测」校验</div>
           </div>
         </div>
       </div>
@@ -132,6 +132,7 @@
           </div>
 
           <div class="glass-card rounded-2xl p-4 sm:p-5 space-y-3">
+            <h4 class="font-semibold text-white pb-2 border-b border-slate-800 text-sm">添加 / 更新订阅</h4>
             <div>
               <label class="text-xs text-slate-400">订阅名称</label>
               <input type="text" id="sub-add-name" placeholder="例如: 主力机场 / 住宅专线" class="w-full mt-1 bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-xs text-white">
@@ -225,18 +226,18 @@
           <div id="mihomo-release-notes" class="hidden p-3 rounded-xl bg-slate-950/70 border border-slate-800/80 text-[11px] text-slate-300 font-mono space-y-1"></div>
 
           <div id="mihomo-upd-progress-wrap" class="hidden p-3.5 rounded-xl bg-black/80 border border-cyan-500/30 space-y-2 text-xs">
-            <div class="flex items-center justify-between gap-2">
-              <span id="mihomo-upd-msg" class="font-semibold text-cyan-300">正在准备升级任务...</span>
-              <span id="mihomo-upd-phase" class="text-[10px] font-mono px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-300">RUNNING</span>
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span id="mihomo-upd-msg" class="font-semibold text-cyan-300 min-w-0 break-words">正在准备升级任务...</span>
+              <span id="mihomo-upd-phase" class="text-[10px] font-mono px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-300 shrink-0">RUNNING</span>
             </div>
-            <pre id="mihomo-upd-logs" class="max-h-40 overflow-y-auto scrollbar-thin text-[11px] font-mono text-emerald-300/95 whitespace-pre-wrap"></pre>
+            <pre id="mihomo-upd-logs" class="max-h-40 overflow-y-auto scrollbar-thin text-[11px] font-mono text-emerald-300/95 whitespace-pre-wrap break-anywhere"></pre>
           </div>
         </div>
 
         <div class="glass-card rounded-2xl p-4 sm:p-5 space-y-4">
           <h4 class="font-semibold text-white pb-3 border-b border-slate-800">代理核心引擎列表</h4>
           <div class="overflow-x-auto scrollbar-thin">
-            <table class="w-full min-w-[440px] whitespace-nowrap text-left text-xs">
+            <table class="w-full text-left text-xs mobile-engine-table">
               <thead class="text-slate-400 border-b border-slate-800">
                 <tr><th class="pb-2.5">引擎</th><th class="pb-2.5">安装状态</th><th class="pb-2.5">版本号</th><th class="pb-2.5">大小</th><th class="pb-2.5 text-right">操作</th></tr>
               </thead>
@@ -255,7 +256,7 @@
             <h4 class="font-semibold text-white">VPN 实时运行日志 (最新 200 行)</h4>
             <button type="button" data-action="fetchVpnLogs" class="text-xs text-cyan-400 whitespace-nowrap shrink-0">刷新日志</button>
           </div>
-          <div id="vpn-log-content" class="h-80 bg-black/90 rounded-xl p-3 text-xs font-mono text-emerald-400 overflow-y-auto scrollbar-thin whitespace-pre-wrap">
+          <div id="vpn-log-content" class="h-60 sm:h-80 bg-black/90 rounded-xl p-3 text-xs font-mono text-emerald-400 overflow-y-auto scrollbar-thin whitespace-pre-wrap break-all">
             点击“刷新日志”拉取最新代理内核运行日志...
           </div>
         </div>

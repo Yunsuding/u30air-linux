@@ -21,6 +21,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -35,7 +36,7 @@ const policy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-
 
 type asset struct {
 	raw, compressed []byte
-	tag             string
+	tag, ver        string
 }
 type panel struct {
 	auth        *authStore
@@ -58,7 +59,9 @@ func newPanel(shadow bool) *panel {
 		gz, _ := gzip.NewWriterLevel(&b, gzip.BestSpeed)
 		gz.Write(data)
 		gz.Close()
-		p.files[strings.TrimPrefix(name, "web")] = asset{data, b.Bytes(), fmt.Sprintf(`W/"%x"`, sha256.Sum256(data))}
+		sum := sha256.Sum256(data)
+		verSum := sha256.Sum256(bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n")))
+		p.files[strings.TrimPrefix(name, "web")] = asset{data, b.Bytes(), fmt.Sprintf(`W/"%x"`, sum), fmt.Sprintf("%x", verSum)[:8]}
 		return nil
 	})
 	if err != nil {
@@ -70,6 +73,123 @@ func response(w http.ResponseWriter, status int, v M) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	json.NewEncoder(w).Encode(v)
+}
+func parseHTTPQValue(s string) (float64, bool) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0, false
+	}
+	if strings.HasPrefix(s, "0") {
+		if len(s) > 1 {
+			if s[1] != '.' || len(s) > 5 {
+				return 0, false
+			}
+			for i := 2; i < len(s); i++ {
+				if s[i] < '0' || s[i] > '9' {
+					return 0, false
+				}
+			}
+		}
+	} else if strings.HasPrefix(s, "1") {
+		if len(s) > 1 {
+			if s[1] != '.' || len(s) > 5 {
+				return 0, false
+			}
+			for i := 2; i < len(s); i++ {
+				if s[i] != '0' {
+					return 0, false
+				}
+			}
+		}
+	} else {
+		return 0, false
+	}
+	q, err := strconv.ParseFloat(s, 64)
+	if err != nil {
+		return 0, false
+	}
+	return q, true
+}
+func negotiateEncoding(values []string) string {
+	joined := strings.TrimSpace(strings.Join(values, ","))
+	if joined == "" {
+		return "identity"
+	}
+	hasGzip, gzipQ := false, 0.0
+	hasIdentity, identityQ := false, 0.0
+	hasStar, starQ := false, 0.0
+	for _, entry := range strings.Split(joined, ",") {
+		parts := strings.Split(entry, ";")
+		coding := strings.TrimSpace(parts[0])
+		if coding == "" {
+			continue
+		}
+		isGzip := strings.EqualFold(coding, "gzip")
+		isIdentity := strings.EqualFold(coding, "identity")
+		isStar := coding == "*"
+		if !isGzip && !isIdentity && !isStar {
+			continue
+		}
+		q := 1.0
+		validQ := true
+		seenQ := false
+		for _, p := range parts[1:] {
+			param := strings.TrimSpace(p)
+			if param == "" {
+				continue
+			}
+			k, v, ok := strings.Cut(param, "=")
+			if !strings.EqualFold(strings.TrimSpace(k), "q") {
+				continue
+			}
+			if !ok || seenQ {
+				validQ = false
+				break
+			}
+			seenQ = true
+			parsed, ok := parseHTTPQValue(v)
+			if !ok {
+				validQ = false
+				break
+			}
+			q = parsed
+		}
+		if !validQ {
+			continue
+		}
+		if isGzip {
+			if !hasGzip || q > gzipQ {
+				hasGzip, gzipQ = true, q
+			}
+		} else if isIdentity {
+			if !hasIdentity || q > identityQ {
+				hasIdentity, identityQ = true, q
+			}
+		} else if isStar {
+			if !hasStar || q > starQ {
+				hasStar, starQ = true, q
+			}
+		}
+	}
+	effGzipQ := 0.0
+	if hasGzip {
+		effGzipQ = gzipQ
+	} else if hasStar {
+		effGzipQ = starQ
+	}
+	effIdentityQ := 1.0
+	if hasIdentity {
+		effIdentityQ = identityQ
+	} else if hasStar {
+		effIdentityQ = starQ
+	}
+	if effGzipQ == 0 && effIdentityQ == 0 {
+		return ""
+	}
+	if effGzipQ > 0 && (!hasIdentity || effGzipQ >= effIdentityQ) {
+		return "gzip"
+	}
+	return "identity"
 }
 func (p *panel) static(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
@@ -87,23 +207,25 @@ func (p *panel) static(w http.ResponseWriter, r *http.Request) {
 	}
 	h := w.Header()
 	h.Set("Vary", "Accept-Encoding")
+	enc := negotiateEncoding(r.Header.Values("Accept-Encoding"))
+	if enc == "" {
+		http.Error(w, "Not Acceptable", http.StatusNotAcceptable)
+		return
+	}
 	h.Set("ETag", f.tag)
 	h.Set("Content-Type", map[string]string{".js": "application/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".html": "text/html; charset=utf-8"}[filepath.Ext(path)])
 	if path == "/index.html" {
 		h.Set("Cache-Control", "no-cache, must-revalidate")
 	} else {
 		h.Set("Cache-Control", "public, max-age=0, must-revalidate")
-		if r.URL.Query().Get("v") != "" {
+		if v := r.URL.Query().Get("v"); v != "" && v == f.ver {
 			h.Set("Cache-Control", "public, max-age=31536000, immutable")
 		}
 	}
 	data := f.raw
-	for _, entry := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
-		if s, _, _ := strings.Cut(strings.TrimSpace(entry), ";"); s == "gzip" && !strings.Contains(entry, "q=0") {
-			data = f.compressed
-			h.Set("Content-Encoding", "gzip")
-			break
-		}
+	if enc == "gzip" {
+		data = f.compressed
+		h.Set("Content-Encoding", "gzip")
 	}
 	http.ServeContent(w, r, path, time.Time{}, bytes.NewReader(data))
 }

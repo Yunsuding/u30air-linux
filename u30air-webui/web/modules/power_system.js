@@ -86,9 +86,9 @@ async function loadPowerTab() {
             const pct = Math.min(100, Math.max(15, Math.round((t / 85) * 100)));
             return `
               <div class="p-3 rounded-xl bg-slate-900/70 border border-slate-800/80 space-y-1.5">
-                <div class="flex items-center justify-between">
-                  <span class="font-semibold text-white text-xs">${escapeHtml(s.name)}</span>
-                  <span class="font-mono font-bold text-sm ${color}">${t.toFixed(1)}°C</span>
+                <div class="flex items-center justify-between gap-2">
+                  <span class="font-semibold text-white text-xs min-w-0 break-words">${escapeHtml(s.name)}</span>
+                  <span class="font-mono font-bold text-sm shrink-0 ${color}">${t.toFixed(1)}°C</span>
                 </div>
                 <div class="w-full bg-slate-800 rounded-full h-1 overflow-hidden">
                   <div class="${barColor} h-1 rounded-full transition-all" style="width: ${pct}%"></div>

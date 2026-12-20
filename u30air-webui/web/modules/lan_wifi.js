@@ -139,7 +139,7 @@ async function fetchWifiClients(manual = false) {
               ? '<span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-amber-500/15 text-amber-300 border border-amber-500/30">📌 固定IP</span>'
               : '<span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-slate-800 text-slate-400 border border-slate-700">动态DHCP</span>';
             const connBadge = c.active_conns > 0
-              ? `<span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-emerald-500/15 text-emerald-300 border border-emerald-500/30" title="Mihomo 实时活跃连接与命中策略">⚡ ${Number(c.active_conns) || 0} 连接 · 命中:${escapeHtml(c.active_group || pGroup)}${c.active_node ? ' (' + escapeHtml(c.active_node) + ')' : ''}</span>`
+              ? `<span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 max-w-full break-anywhere" title="Mihomo 实时活跃连接与命中策略">⚡ ${Number(c.active_conns) || 0} 连接 · 命中:${escapeHtml(c.active_group || pGroup)}${c.active_node ? ' (' + escapeHtml(c.active_node) + ')' : ''}</span>`
               : '';
             const pendingIpNote = c.pending_rebind
               ? `<span class="text-amber-300 text-[11px]" title="已通过双 IP 映射立即按新策略分流；重连 Wi-Fi 后将切换至新固定 IP">(当前在线 IP: ${escapeHtml(c.live_ip)} 已同步分流)</span>`
@@ -148,13 +148,13 @@ async function fetchWifiClients(manual = false) {
 
             return `
             <div class="p-3 sm:p-4 rounded-xl bg-slate-900/60 border border-slate-800/80 hover:border-slate-700 transition flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-              <div class="flex items-center gap-3">
+              <div class="flex items-center gap-3 min-w-0 flex-1">
                 <div class="w-10 h-10 rounded-xl ${isCustom ? 'bg-indigo-500/15 border-indigo-500/30 text-indigo-300' : 'bg-cyan-500/10 border-cyan-500/20 text-cyan-400'} border flex items-center justify-center flex-shrink-0">
                   <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z"></path></svg>
                 </div>
-                <div>
+                <div class="min-w-0 flex-1">
                   <div class="flex flex-wrap items-center gap-1.5">
-                    <span class="text-sm font-bold text-white tracking-tight">${escapeHtml(c.name || '无线终端')}</span>
+                    <span class="text-sm font-bold text-white tracking-tight break-all">${escapeHtml(c.name || '无线终端')}</span>
                     <span class="px-1.5 py-0.5 rounded text-[10px] font-medium bg-slate-800 text-cyan-300 border border-slate-700 font-mono">${escapeHtml(c.vendor || '')}</span>
                     ${groupBadge}
                     ${staticBadge}
@@ -224,7 +224,7 @@ function renderLanPolicies(policies) {
   }
 
   if (!list.length) {
-    box.innerHTML = `<div class="text-slate-500 text-center py-3 bg-slate-900/30 rounded-xl border border-slate-800/50">暂无自定义固定 IP 分流规则，所有连接默认走【${escapeHtml(defIcon)} ${escapeHtml(defGrp)}】</div>`;
+    box.innerHTML = `<div class="text-slate-500 text-center py-3 px-3 bg-slate-900/30 rounded-xl border border-slate-800/50 break-anywhere">暂无自定义固定 IP 分流规则，所有连接默认走【${escapeHtml(defIcon)} ${escapeHtml(defGrp)}】</div>`;
     return;
   }
 
@@ -234,9 +234,9 @@ function renderLanPolicies(policies) {
     const policySwitchBtns = renderClientGroupQuickButtons(item.mac || '', item.ip || '', item.name || '', grp, defGrp, true);
     return `
       <div class="p-3 rounded-xl bg-slate-900/80 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-        <div class="flex flex-wrap items-center gap-2">
+        <div class="flex flex-wrap items-center gap-2 min-w-0">
           ${grpBadge}
-          <span class="font-bold text-white">${escapeHtml(item.name || '绑定终端')}</span>
+          <span class="font-bold text-white min-w-0 break-anywhere">${escapeHtml(item.name || '绑定终端')}</span>
           <span class="font-mono text-emerald-400 font-semibold">${escapeHtml(item.ip || '未指定IP')}</span>
           ${item.mac ? `<span class="font-mono text-slate-400 text-[11px]">MAC: ${escapeHtml(item.mac)}</span>` : '<span class="text-slate-500 text-[11px]">(纯IP分流)</span>'}
         </div>
@@ -374,12 +374,12 @@ function renderBlocklist(list) {
     return;
   }
   box.innerHTML = list.map(b => `
-    <div class="p-2.5 rounded-lg bg-slate-900 border border-slate-800 flex items-center justify-between text-xs">
-      <div>
-        <div class="font-bold text-slate-200">${escapeHtml(b.name || '已封禁设备')}</div>
-        <div class="text-[11px] text-slate-500 font-mono">${escapeHtml(b.mac || '')} · 拦截于 ${escapeHtml(b.time || '--')}</div>
+    <div class="p-2.5 rounded-lg bg-slate-900 border border-slate-800 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 text-xs">
+      <div class="min-w-0 flex-1">
+        <div class="font-bold text-slate-200 break-words">${escapeHtml(b.name || '已封禁设备')}</div>
+        <div class="text-[11px] text-slate-500 font-mono break-all">${escapeHtml(b.mac || '')} · 拦截于 ${escapeHtml(b.time || '--')}</div>
       </div>
-      <button type="button" data-action="unblockClient" ${dataArgs(b.mac || '')} class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-cyan-400 border border-slate-700 text-xs transition">
+      <button type="button" data-action="unblockClient" ${dataArgs(b.mac || '')} class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-cyan-400 border border-slate-700 text-xs transition shrink-0 whitespace-nowrap">
         解除拉黑
       </button>
     </div>
@@ -466,12 +466,12 @@ function onWifiBandOrCountryChange(preferredCh) {
   } else {
     opts = [
       ['auto', 'auto (自动选择信道)'],
-      ['149', '149 (5745 MHz · 高功率穿墙推荐)'],
-      ['153', '153 (5765 MHz · 80MHz 高频)'],
-      ['157', '157 (5785 MHz · 80MHz 高频)'],
-      ['161', '161 (5805 MHz · 80MHz 高频)'],
-      ['165', '165 (5825 MHz · 20MHz 独立)'],
-      ['36', '36 (5180 MHz · 室内低频)'],
+      ['149', '149 · 5745 MHz'],
+      ['153', '153 · 5765 MHz'],
+      ['157', '157 · 5785 MHz'],
+      ['161', '161 · 5805 MHz'],
+      ['165', '165 · 5825 MHz (20MHz)'],
+      ['36', '36 · 5180 MHz (室内)'],
       ['40', '40 (5200 MHz)'],
       ['44', '44 (5220 MHz)'],
       ['48', '48 (5240 MHz)']
@@ -586,12 +586,12 @@ async function scanWifiNetworks() {
   }
   if (networks.length) {
     box.innerHTML = networks.map(n => `
-      <div class="p-2.5 bg-slate-900 border border-slate-800 rounded-xl flex items-center justify-between text-xs">
-        <div>
-          <div class="font-bold text-white">${escapeHtml(n.ssid)}</div>
-          <div class="text-[11px] text-slate-400 font-mono">${escapeHtml(n.bssid || '')} · 信号: ${escapeHtml(n.signal || '--')} dBm</div>
+      <div class="p-2.5 bg-slate-900 border border-slate-800 rounded-xl flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 text-xs">
+        <div class="min-w-0 flex-1">
+          <div class="font-bold text-white break-words">${escapeHtml(n.ssid)}</div>
+          <div class="text-[11px] text-slate-400 font-mono break-all">${escapeHtml(n.bssid || '')} · 信号: ${escapeHtml(n.signal || '--')} dBm</div>
         </div>
-        <button type="button" data-action="promptJoinWifi" ${dataArgs(n.ssid)} class="px-2.5 py-1 bg-cyan-600 hover:bg-cyan-500 text-black font-bold rounded-lg text-xs">连接</button>
+        <button type="button" data-action="promptJoinWifi" ${dataArgs(n.ssid)} class="px-2.5 py-1 bg-cyan-600 hover:bg-cyan-500 text-black font-bold rounded-lg text-xs shrink-0 whitespace-nowrap">连接</button>
       </div>
     `).join('');
   } else {

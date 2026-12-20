@@ -33,11 +33,11 @@
       <p id="esim-standby-hint" class="hidden text-xs leading-relaxed text-amber-300" role="status"></p>
       <div id="esim-dl-banner" class="hidden p-4 rounded-2xl bg-purple-950/40 border border-purple-500/40 space-y-2.5 text-xs">
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div class="flex items-center gap-2.5">
+          <div class="flex items-center gap-2.5 min-w-0 flex-1">
             <span id="esim-dl-dot" class="w-2.5 h-2.5 rounded-full bg-purple-400 animate-ping shrink-0"></span>
-            <div>
-              <div id="esim-dl-title" class="font-bold text-purple-200">正在下载并向白卡写入 eSIM 配置...</div>
-              <div id="esim-dl-msg" class="text-[11px] text-cyan-300 font-mono mt-0.5">准备连接 SM-DP+ 服务器...</div>
+            <div class="min-w-0 flex-1">
+              <div id="esim-dl-title" class="font-bold text-purple-200 break-anywhere">正在下载并向白卡写入 eSIM 配置...</div>
+              <div id="esim-dl-msg" class="text-[11px] text-cyan-300 font-mono mt-0.5 break-anywhere">准备连接 SM-DP+ 服务器...</div>
             </div>
           </div>
           <div class="flex items-center gap-2 font-mono text-[11px] shrink-0">
@@ -45,7 +45,7 @@
             <span id="esim-dl-elapsed" class="px-2 py-0.5 rounded bg-slate-900 text-amber-300 border border-slate-700">0.0s</span>
           </div>
         </div>
-        <div id="esim-dl-logs" class="max-h-28 overflow-y-auto scrollbar-thin bg-black/70 border border-slate-800 rounded-xl p-2.5 font-mono text-[11px] text-slate-300 space-y-0.5"></div>
+        <div id="esim-dl-logs" class="max-h-28 overflow-y-auto scrollbar-thin bg-black/70 border border-slate-800 rounded-xl p-2.5 font-mono text-[11px] text-slate-300 space-y-0.5 break-all"></div>
       </div>
       <div id="esim-subpanel-euicc" class="space-y-4">
         <div class="eu-pane">
@@ -127,16 +127,16 @@
           <!-- 主工作区：左侧会话列表 + 右侧消息气泡/时间轴及底部发送栏 -->
           <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
             <div id="vowifi-inbox-pane" class="lg:col-span-4">
-              <div id="vowifi-threads-list" class="space-y-2 h-[460px] overflow-y-auto scrollbar-thin pr-1">
-                <div class="text-slate-500 text-center py-10">暂无会话记录</div>
+              <div id="vowifi-threads-list" class="space-y-2 lg:h-[460px] lg:overflow-y-auto scrollbar-thin lg:pr-1">
+                <div class="text-slate-500 text-center py-6 lg:py-10">暂无会话记录</div>
               </div>
             </div>
-            <div id="vowifi-inbox-main-col" class="lg:col-span-8 bg-slate-950/70 border border-slate-800 rounded-2xl flex flex-col h-[460px] overflow-hidden">
-              <div id="vowifi-thread-detail" class="flex-1 overflow-y-auto scrollbar-thin p-4 space-y-2.5">
-                <div class="text-slate-500 text-center py-16">点击左侧号码查看完整对话与一键复制验证码</div>
+            <div id="vowifi-inbox-main-col" class="lg:col-span-8 bg-slate-950/70 border border-slate-800 rounded-2xl flex flex-col min-h-[220px] lg:h-[460px] overflow-hidden">
+              <div id="vowifi-thread-detail" class="flex-1 lg:overflow-y-auto scrollbar-thin p-4 space-y-2.5">
+                <div class="text-slate-500 text-center py-8 lg:py-16">选择会话查看完整对话与一键复制验证码</div>
               </div>
-              <div id="vowifi-messages-list" class="hidden flex-1 overflow-y-auto scrollbar-thin p-4 space-y-2.5">
-                <div class="text-slate-500 text-center py-16">暂无 VoWiFi 短信或来电记录</div>
+              <div id="vowifi-messages-list" class="hidden flex-1 lg:overflow-y-auto scrollbar-thin p-4 space-y-2.5">
+                <div class="text-slate-500 text-center py-8 lg:py-16">暂无 VoWiFi 短信或来电记录</div>
               </div>
               <!-- 底部停靠发送框 -->
               <div class="border-t border-slate-800 bg-slate-900/75 p-3 space-y-1.5">
@@ -156,7 +156,7 @@
                   </button>
                 </div>
                 <div id="vowifi-inbox-send-hint" class="text-[10px] text-slate-400 font-mono">
-                  提示：点击左侧会话可自动带入发件号码；支持一键复制短信内识别到的 OTP 验证码。
+                  提示：选择会话可自动带入发件号码；支持一键复制短信内识别到的 OTP 验证码。
                 </div>
               </div>
             </div>
@@ -203,8 +203,8 @@
               <button disabled type="button" data-action="controlVowifiCall" data-arg="hangup" class="px-2.5 py-1.5 rounded-lg bg-rose-600/25 hover:bg-rose-600/35 text-rose-200 border border-rose-500/40 transition">拒接 / 挂断</button>
               <button type="button" id="vowifi-audio-toggle" data-action="toggleVowifiAudio" disabled class="px-3 py-1.5 rounded-lg bg-cyan-600/25 border border-cyan-500/40 text-cyan-200 disabled:opacity-50">连接麦克风和扬声器</button>
             </div>
-            <div class="eu-dtmf hidden"><input id="vowifi-call-dtmf" aria-label="通话按键" type="text" placeholder="DTMF 按键（例：123#）" class="w-40 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
-              <button disabled type="button" data-action="controlVowifiCall" data-arg="dtmf" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-200 border border-slate-700 transition">发送 DTMF</button></div>
+            <div class="eu-dtmf hidden"><input id="vowifi-call-dtmf" aria-label="通话按键" type="text" placeholder="DTMF 按键（例：123#）" class="min-w-0 flex-1 sm:flex-initial sm:w-40 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
+              <button disabled type="button" data-action="controlVowifiCall" data-arg="dtmf" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-200 border border-slate-700 transition shrink-0 whitespace-nowrap">发送 DTMF</button></div>
             <span id="vowifi-audio-status" class="text-[11px] text-slate-400">接通后可启用网页语音</span>
             <p id="vowifi-imsgo-hint" class="eu-note">注册后可使用通话和短信。网页语音需要受信任的 HTTPS 或本机访问。</p>
           </div>
@@ -283,11 +283,12 @@
               <div>
                 <label for="vowifi-route-mode" class="block text-slate-300 font-medium mb-1">ePDG 出站路由模式 (UDP 500/4500)</label>
                 <select id="vowifi-route-mode" data-change="onVowifiRouteModeChange" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono focus:outline-none focus:border-cyan-500">
-                  <option value="auto">auto — 启动时自动探活择优 (default → direct → socks5)</option>
-                  <option value="default">default — 走设备默认网络路由 / 代理 TUN</option>
-                  <option value="direct">direct — 打标 SO_MARK=0x2d0 直连蜂窝 5G 出口</option>
-                  <option value="socks5">socks5 — 经 SOCKS5 UDP ASSOCIATE 代理转发</option>
+                  <option value="auto">auto — 自动探活择优</option>
+                  <option value="default">default — 默认路由 / 代理 TUN</option>
+                  <option value="direct">direct — 直连蜂窝 5G (0x2d0)</option>
+                  <option value="socks5">socks5 — 经 SOCKS5 UDP 代理</option>
                 </select>
+                <p class="text-[11px] text-slate-400 mt-1 leading-relaxed">auto 按 default → direct → socks5 自动探活择优；direct 打标 SO_MARK=0x2d0 直连，SOCKS5 需服务端开启 UDP ASSOCIATE。</p>
               </div>
               <!-- 此卡 SOCKS5 节点参数 -->
               <div id="vowifi-socks5-box" class="hidden p-3 rounded-xl bg-slate-900/80 border border-cyan-500/25 space-y-2.5">
@@ -351,14 +352,14 @@
                       <label for="vowifi-epdg-port" class="block text-slate-400 text-[11px] mb-1">ePDG 端口</label>
                       <input id="vowifi-epdg-port" type="number" min="1" max="65535" value="500" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
                     </div>
-                    <div>
+                    <div class="col-span-2 sm:col-span-1">
                       <label for="vowifi-ip-family" class="block text-slate-400 text-[11px] mb-1">隧道族</label>
                       <select id="vowifi-ip-family" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
                         <option value="ipv4">IPv4</option>
                         <option value="ipv6">IPv6</option>
                       </select>
                     </div>
-                    <div>
+                    <div class="col-span-2 sm:col-span-1">
                       <label for="vowifi-pdn-type" class="block text-slate-400 text-[11px] mb-1">内网 PDN</label>
                       <select id="vowifi-pdn-type" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
                         <option value="auto">自动 (跟随隧道)</option>
@@ -386,7 +387,7 @@
                     <label for="vowifi-smsc" class="block text-slate-400 text-[11px] mb-1">短信中心 SMSC (可选覆盖)</label>
                     <input id="vowifi-smsc" type="text" placeholder="留空自动读取卡内 EF_SMSP" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
                   </div>
-                  <div class="grid grid-cols-2 gap-2">
+                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     <div>
                       <label for="vowifi-ipsec-3gpp" class="block text-slate-400 text-[11px] mb-1">Gm IPsec（自动协商）</label>
                       <select id="vowifi-ipsec-3gpp" disabled title="当前通信服务自动协商，保留旧配置" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono">
@@ -395,7 +396,7 @@
                         <option value="off">off</option>
                       </select>
                     </div>
-                    <label class="flex items-center gap-1.5 pt-4 text-[11px] text-slate-300">
+                    <label class="flex items-center gap-1.5 pt-1 sm:pt-4 text-[11px] text-slate-300">
                       <input id="vowifi-force-natt" disabled title="当前通信服务自动协商，保留旧配置" type="checkbox" checked class="rounded border-slate-600 bg-slate-800">
                       <span>NAT-T（自动）</span>
                     </label>
@@ -603,7 +604,7 @@
                 <button type="button" data-action="checkVowifiEntitlement" class="px-3 py-1.5 rounded-lg bg-purple-600/25 hover:bg-purple-600/35 text-purple-200 border border-purple-500/40 font-semibold transition">检查 TS.43 WFC 资格</button>
                 <span class="text-[11px] text-slate-400">可按 ims-go 格式在 <code class="font-mono text-slate-300">/etc/mu300/ims-go/wfc.json</code> 补充运营商规则</span>
               </div>
-              <div id="vowifi-ts43-output" class="hidden p-2.5 rounded-lg bg-slate-950 border border-slate-800 text-[11px] font-mono text-slate-200 space-y-1"></div>
+              <div id="vowifi-ts43-output" class="hidden p-2.5 rounded-lg bg-slate-950 border border-slate-800 text-[11px] font-mono text-slate-200 space-y-1 break-anywhere"></div>
             </div>
           </div>
         </details>
@@ -611,19 +612,19 @@
           <summary><span>网络诊断与日志</span></summary>
           <div class="eu-body space-y-3">
             <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
-              <div class="p-3.5 rounded-xl bg-slate-900/80 border border-slate-800 space-y-1">
+              <div class="p-3.5 rounded-xl bg-slate-900/80 border border-slate-800 space-y-1 min-w-0">
                 <div class="text-[11px] text-slate-400">隧道内网地址 (vwifi0)</div>
-                <div id="vowifi-inner-ip" class="font-mono font-bold text-white truncate">--</div>
+                <div id="vowifi-inner-ip" class="font-mono font-bold text-white break-anywhere">--</div>
                 <div id="vowifi-route-label" class="text-[10px] text-slate-500 font-mono">路由模式: auto</div>
               </div>
-              <div class="p-3.5 rounded-xl bg-slate-900/80 border border-slate-800 space-y-1">
+              <div class="p-3.5 rounded-xl bg-slate-900/80 border border-slate-800 space-y-1 min-w-0">
                 <div class="text-[11px] text-slate-400">ePDG 网关节点</div>
-                <div id="vowifi-epdg-endpoint" class="font-mono font-bold text-cyan-300 truncate">--</div>
-                <div id="vowifi-epdg-host-sub" class="text-[10px] text-slate-500 font-mono truncate">--</div>
+                <div id="vowifi-epdg-endpoint" class="font-mono font-bold text-cyan-300 break-anywhere">--</div>
+                <div id="vowifi-epdg-host-sub" class="text-[10px] text-slate-500 font-mono break-anywhere">--</div>
               </div>
-              <div class="p-3.5 rounded-xl bg-slate-900/80 border border-slate-800 space-y-1">
+              <div class="p-3.5 rounded-xl bg-slate-900/80 border border-slate-800 space-y-1 min-w-0">
                 <div class="text-[11px] text-slate-400">IMS P-CSCF 注册服务器</div>
-                <div id="vowifi-pcscf-ip" class="font-mono font-bold text-purple-300 truncate">--</div>
+                <div id="vowifi-pcscf-ip" class="font-mono font-bold text-purple-300 break-anywhere">--</div>
                 <div id="vowifi-reg-sub" class="text-[10px] text-slate-500 font-mono">未注册</div>
               </div></div>
             <div class="glass-card rounded-2xl p-3.5 sm:p-5 space-y-3.5">
@@ -645,8 +646,8 @@
                   查看短信
                 </button>
               </div>
-              <div id="vowifi-simcheck-box" class="hidden p-3 rounded-xl bg-slate-900/80 border border-slate-800 space-y-1.5 font-mono text-[11px]"></div>
-              <div id="vowifi-probe-box" class="hidden space-y-2"></div>
+              <div id="vowifi-simcheck-box" class="hidden p-3 rounded-xl bg-slate-900/80 border border-slate-800 space-y-1.5 font-mono text-[11px] break-anywhere"></div>
+              <div id="vowifi-probe-box" class="hidden space-y-2 break-anywhere"></div>
             </div>
             <div class="glass-card rounded-2xl p-3.5 sm:p-5 space-y-3">
               <div class="flex items-center justify-between pb-2 border-b border-slate-800">
@@ -952,9 +953,9 @@
                   <option value="" disabled>请选择下载代理</option>
                   <option id="esim-system-network" value="default" selected>系统默认</option>
                   <optgroup id="esim-https-nodes" label="HTTPS 节点" hidden></optgroup>
-                  <option value="vowifi">已保存的 VoWiFi SOCKS5（需支持 TCP CONNECT）</option>
+                  <option value="vowifi">已保存的 VoWiFi SOCKS5</option>
                 </select>
-                <p id="esim-proxy-hint" class="eu-note hidden">代理仅用于本次下载和自动安装回执，失败不会回退到直连。使用代理不能保证激活。</p>
+                <p id="esim-proxy-hint" class="eu-note hidden">代理仅用于本次下载和自动安装回执，失败不会回退到直连；选用 VoWiFi SOCKS5 时需代理支持 TCP CONNECT。使用代理不能保证激活。</p>
               </div>
               <div class="space-y-2 pt-1">
                 <label class="flex items-center gap-2 cursor-pointer text-slate-300">

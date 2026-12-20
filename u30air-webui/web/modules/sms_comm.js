@@ -669,8 +669,8 @@ function applyCommPushPayload(res) {
     } else {
       evBox.innerHTML = evs.slice(0, 15).map(e => `
         <div class="p-2 rounded-lg bg-slate-900/70 border border-slate-800/80 flex flex-col gap-0.5">
-          <div class="flex justify-between gap-2">
-            <span class="${e.ok ? 'text-emerald-300' : 'text-rose-400'} font-semibold">${escapeHtml(e.title || '')}</span>
+          <div class="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+            <span class="${e.ok ? 'text-emerald-300' : 'text-rose-400'} font-semibold min-w-0 break-words">${escapeHtml(e.title || '')}</span>
             <span class="text-slate-500 text-[10px] shrink-0">${escapeHtml((e.time || '').slice(5))}</span>
           </div>
           <div class="text-slate-400 text-[10px] break-all">${escapeHtml(e.detail || '')}</div>
@@ -969,7 +969,7 @@ function appendAtLog(cmd, out, slotTag = '') {
   if (!box) return;
   const item = document.createElement('div');
   item.className = 'border-b border-slate-900 pb-1 mb-1';
-  item.innerHTML = `<span class="text-cyan-400">&gt; ${slotTag ? '[' + escapeHtml(slotTag) + '] ' : ''}${escapeHtml(cmd)}</span><br><span class="text-emerald-300 whitespace-pre-wrap">${escapeHtml(out)}</span>`;
+  item.innerHTML = `<span class="text-cyan-400 break-all">&gt; ${slotTag ? '[' + escapeHtml(slotTag) + '] ' : ''}${escapeHtml(cmd)}</span><br><span class="text-emerald-300 whitespace-pre-wrap break-all">${escapeHtml(out)}</span>`;
   box.appendChild(item);
   while (box.children.length > 200) {
     box.removeChild(box.firstChild);

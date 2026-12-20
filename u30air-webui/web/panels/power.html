@@ -84,29 +84,29 @@
               </button>
             </div>
             <div>
-              <div class="flex justify-between mb-1">
+              <div class="flex justify-between gap-2 mb-1">
                 <span class="text-slate-400">充电上限保护 (CHARGE_TO)</span>
-                <span class="text-cyan-400 font-mono font-bold" id="txt-charge-cap">80%</span>
+                <span class="text-cyan-400 font-mono font-bold shrink-0" id="txt-charge-cap">80%</span>
               </div>
               <input type="range" id="range-charge-cap" min="50" max="100" value="80" data-input="onChargeCapInput" data-pass="value" class="w-full h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-cyan-500">
             </div>
             <div>
-              <div class="flex justify-between mb-1">
+              <div class="flex justify-between gap-2 mb-1">
                 <span class="text-slate-400">恢复充电阈值 (RESUME_AT 宽幅滞回防微循环)</span>
-                <span class="text-emerald-400 font-mono font-bold" id="txt-resume-cap">70%</span>
+                <span class="text-emerald-400 font-mono font-bold shrink-0" id="txt-resume-cap">70%</span>
               </div>
               <input type="range" id="range-resume-cap" min="40" max="95" value="70" data-input="syncPercentLabel" data-target="txt-resume-cap" class="w-full h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-emerald-500">
             </div>
             <div>
-              <div class="flex justify-between mb-1">
+              <div class="flex justify-between gap-2 mb-1">
                 <span class="text-slate-400">纯电池低电量省电阈值 (SAVER_BELOW)</span>
-                <span class="text-amber-400 font-mono font-bold" id="txt-saver-cap">20%</span>
+                <span class="text-amber-400 font-mono font-bold shrink-0" id="txt-saver-cap">20%</span>
               </div>
               <input type="range" id="range-saver-cap" min="5" max="40" value="20" data-input="syncPercentLabel" data-target="txt-saver-cap" class="w-full h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-amber-500">
             </div>
             <div class="p-3 rounded-xl bg-slate-900/75 border border-slate-800 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3">
               <div>
-                <div class="font-semibold text-cyan-300">⚡ 插电超限免拔线自动放电回落 (BQ2560x HIZ)</div>
+                <label for="chk-auto-drain" class="font-semibold text-cyan-300 cursor-pointer block">⚡ 插电超限免拔线自动放电回落 (BQ2560x HIZ)</label>
                 <div class="text-[11px] text-slate-400 font-mono mt-0.5" id="hiz-drain-hint">电量高出上限 ≥3% 时自动内部断电消耗至设定上限，达标恢复 0mA 直供</div>
               </div>
               <div class="flex items-center gap-2 shrink-0 ml-auto sm:ml-0">
@@ -144,12 +144,10 @@
             <!-- 多核网卡软中断 RPS/RFS 加速开关 -->
             <div class="p-3 rounded-xl bg-slate-900/75 border border-slate-800 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3">
               <div class="min-w-0 flex-1">
-                <div class="font-semibold text-slate-200">⚡ 多核网络软中断加速 (RPS CPU 1-3 流水线)</div>
+                <label for="chk-rps-enable" class="font-semibold text-slate-200 cursor-pointer block">⚡ 多核网络软中断加速 (RPS CPU 1-3 流水线)</label>
                 <div class="text-[11px] text-slate-400 font-mono mt-0.5" id="rps-live-hint">CPU0 基带硬中断 → CPU1-3 协议栈转发 → CPU4-7 代理加解密</div>
               </div>
-              <label class="inline-flex items-center cursor-pointer shrink-0">
-                <input type="checkbox" id="chk-rps-enable" checked data-change="toggleRpsAccel" data-pass="checked" class="rounded border-slate-700 text-emerald-500 focus:ring-0 w-4 h-4">
-              </label>
+              <input type="checkbox" id="chk-rps-enable" checked data-change="toggleRpsAccel" data-pass="checked" class="rounded border-slate-700 text-emerald-500 focus:ring-0 w-4 h-4 cursor-pointer shrink-0">
             </div>
 
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">

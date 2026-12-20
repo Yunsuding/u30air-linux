@@ -194,18 +194,18 @@
           </div>
 
           <!-- 底部三栏网卡属性摘要 -->
-          <div class="grid grid-cols-3 gap-2 pt-3 border-t border-slate-800/80 text-center text-xs">
-            <div class="p-2 rounded-xl bg-slate-900/60 border border-slate-800/70">
+          <div class="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-3 border-t border-slate-800/80 text-center text-xs">
+            <div class="p-2 rounded-xl bg-slate-900/60 border border-slate-800/70 min-w-0">
               <div class="text-[10px] text-slate-400">拨号接口</div>
-              <div class="font-mono font-bold text-cyan-400 mt-0.5" id="net-iface">sipa_eth0</div>
+              <div class="font-mono font-bold text-cyan-400 mt-0.5 break-all" id="net-iface">sipa_eth0</div>
             </div>
-            <div class="p-2 rounded-xl bg-slate-900/60 border border-slate-800/70">
-              <div class="text-[10px] text-slate-400">运营商 PLMN</div>
-              <div class="font-mono font-bold text-white mt-0.5 truncate" id="net-op">46000</div>
-            </div>
-            <div class="p-2 rounded-xl bg-slate-900/60 border border-slate-800/70">
+            <div class="p-2 rounded-xl bg-slate-900/60 border border-slate-800/70 min-w-0">
               <div class="text-[10px] text-slate-400">数据漫游</div>
               <div class="font-bold text-emerald-400 mt-0.5" id="net-roaming">已允许</div>
+            </div>
+            <div class="col-span-2 sm:col-span-1 p-2 rounded-xl bg-slate-900/60 border border-slate-800/70 min-w-0">
+              <div class="text-[10px] text-slate-400">运营商 PLMN</div>
+              <div class="font-mono font-bold text-white mt-0.5 break-words" id="net-op">46000</div>
             </div>
           </div>
         </div>
@@ -223,14 +223,14 @@
                   </div>
                   <p class="text-xs text-slate-400 mt-0.5">锁定指定主力频段，防止展锐 T760 基带向弱信号频段漂移</p>
                 </div>
-                <div class="flex flex-wrap items-center gap-2 w-full sm:w-auto min-w-0">
-                  <select id="net-lock-mode" data-change="applyNetMode" data-pass="value" class="min-w-0 flex-1 sm:flex-initial max-w-full bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1 text-white font-mono text-xs focus:outline-none focus:border-cyan-500">
+                <div class="flex flex-col sm:flex-row sm:items-center gap-2 w-full sm:w-auto min-w-0">
+                  <select id="net-lock-mode" data-change="applyNetMode" data-pass="value" class="w-full sm:w-auto min-w-0 bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1 text-white font-mono text-xs focus:outline-none focus:border-cyan-500">
                     <option value="auto">制式: 5G/4G 自动</option>
                     <option value="sa">制式: 仅 5G SA</option>
                     <option value="nsa">制式: 5G NSA</option>
                     <option value="4g">制式: 仅 4G LTE</option>
                   </select>
-                  <button type="button" data-action="loadNetworkTab" class="px-2.5 py-1.5 sm:py-1 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs text-cyan-400 transition whitespace-nowrap shrink-0">刷新</button>
+                  <button type="button" data-action="loadNetworkTab" class="px-2.5 py-1.5 sm:py-1 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs text-cyan-400 transition whitespace-nowrap shrink-0 self-start sm:self-auto">刷新</button>
                 </div>
               </div>
 
@@ -335,12 +335,12 @@
                 <h3 class="font-semibold text-white text-sm">分卡槽独立 APN 接入点与漫游配置</h3>
                 <p class="text-[11px] text-slate-400">切卡前可预设各卡的 APN 与漫游开关。双待保护期间，SIM 2 设置只读。</p>
               </div>
-              <div class="flex flex-wrap items-center gap-2 w-full sm:w-auto min-w-0">
-                <select id="apn-target-slot" data-change="loadSlotApnForm" data-pass="value" class="min-w-0 flex-1 sm:flex-initial max-w-full bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1 text-cyan-300 font-mono text-xs focus:outline-none focus:border-cyan-500">
+              <div class="flex flex-col sm:flex-row sm:items-center gap-2 w-full sm:w-auto min-w-0">
+                <select id="apn-target-slot" data-change="loadSlotApnForm" data-pass="value" class="w-full sm:w-auto min-w-0 bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1 text-cyan-300 font-mono text-xs focus:outline-none focus:border-cyan-500">
                   <option value="1">目标: SIM 1 (外置卡槽)</option>
                   <option value="2">目标: SIM 2 (内置/改装槽)</option>
                 </select>
-                <button type="button" id="btn-save-apn" data-action="saveApnConfig" class="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs rounded-xl transition shrink-0">保存 APN</button>
+                <button type="button" id="btn-save-apn" data-action="saveApnConfig" class="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs rounded-xl transition shrink-0 self-start sm:self-auto">保存 APN</button>
               </div>
             </div>
             <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">

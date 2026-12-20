@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -210,5 +211,127 @@ func TestMaintenanceGuards(t *testing.T) {
 	}
 	if !simCallsBusy(1) {
 		t.Fatal("unconfirmed call status should block SIM change")
+	}
+}
+
+func TestPanelStaticCacheAndGzip(t *testing.T) {
+	p := panelFixture(t, false)
+	cssAsset, ok := p.files["/app.css"]
+	if !ok || len(cssAsset.ver) != 8 {
+		t.Fatalf("missing /app.css or ver: %+v", ok)
+	}
+	for _, path := range []string{"/", "/index.html"} {
+		r := httptest.NewRequest("GET", "http://localhost"+path, nil)
+		w := httptest.NewRecorder()
+		p.ServeHTTP(w, r)
+		if cc := w.Header().Get("Cache-Control"); cc != "no-cache, must-revalidate" {
+			t.Fatalf("%s Cache-Control = %q", path, cc)
+		}
+	}
+	rMatch := httptest.NewRequest("GET", "http://localhost/app.css?v="+cssAsset.ver, nil)
+	wMatch := httptest.NewRecorder()
+	p.ServeHTTP(wMatch, rMatch)
+	if cc := wMatch.Header().Get("Cache-Control"); !strings.Contains(cc, "immutable") {
+		t.Fatalf("matched ?v Cache-Control = %q", cc)
+	}
+	rMismatch := httptest.NewRequest("GET", "http://localhost/app.css?v=deadbeef", nil)
+	wMismatch := httptest.NewRecorder()
+	p.ServeHTTP(wMismatch, rMismatch)
+	if cc := wMismatch.Header().Get("Cache-Control"); strings.Contains(cc, "immutable") || !strings.Contains(cc, "must-revalidate") {
+		t.Fatalf("mismatched ?v Cache-Control = %q", cc)
+	}
+	for _, tc := range []struct {
+		headers  []string
+		wantCode int
+		wantEnc  string
+	}{
+		{[]string{"gzip;q=0.5"}, http.StatusOK, "gzip"},
+		{[]string{"br, gzip;q=0.8"}, http.StatusOK, "gzip"},
+		{[]string{"gzip;q=1.000"}, http.StatusOK, "gzip"},
+		{[]string{"gzip;q=0.001"}, http.StatusOK, "gzip"},
+		{[]string{"gzip;q=0"}, http.StatusOK, ""},
+		{[]string{"gzip;q=0.000"}, http.StatusOK, ""},
+		{[]string{"gzip;q=invalid"}, http.StatusOK, ""},
+		{[]string{"gzip;q=2"}, http.StatusOK, ""},
+		{[]string{"gzip;q=1.001"}, http.StatusOK, ""},
+		{[]string{"gzip;q=-0.5"}, http.StatusOK, ""},
+		{[]string{"gzip;q=NaN"}, http.StatusOK, ""},
+		{[]string{"gzip;q=0.1234"}, http.StatusOK, ""},
+		{[]string{"gzip;q"}, http.StatusOK, ""},
+		{[]string{"gzip;q="}, http.StatusOK, ""},
+		{[]string{"gzip;q=0.5;q=0.8"}, http.StatusOK, ""},
+		{[]string{"*;q=1, identity;q=0"}, http.StatusOK, "gzip"},
+		{[]string{"gzip;q=0, *;q=1"}, http.StatusOK, ""},
+		{[]string{"*;q=2"}, http.StatusOK, ""},
+		{[]string{"gzip;q=0.2, identity;q=0.9"}, http.StatusOK, ""},
+		{[]string{"br", "gzip;q=0.8"}, http.StatusOK, "gzip"},
+		{[]string{"gzip;q=0, identity;q=0"}, http.StatusNotAcceptable, ""},
+		{[]string{"*;q=0"}, http.StatusNotAcceptable, ""},
+	} {
+		r := httptest.NewRequest("GET", "http://localhost/app.css", nil)
+		for _, hv := range tc.headers {
+			r.Header.Add("Accept-Encoding", hv)
+		}
+		w := httptest.NewRecorder()
+		p.ServeHTTP(w, r)
+		if w.Code != tc.wantCode || w.Header().Get("Content-Encoding") != tc.wantEnc || w.Header().Get("Vary") != "Accept-Encoding" {
+			t.Fatalf("Accept-Encoding=%v code=%d Content-Encoding=%q Vary=%q, want (%d, %q, %q)", tc.headers, w.Code, w.Header().Get("Content-Encoding"), w.Header().Get("Vary"), tc.wantCode, tc.wantEnc, "Accept-Encoding")
+		}
+	}
+
+	rIdx := httptest.NewRequest("GET", "http://localhost/", nil)
+	rIdx.Header.Set("Accept-Encoding", "gzip")
+	wIdx := httptest.NewRecorder()
+	p.ServeHTTP(wIdx, rIdx)
+	if wIdx.Code != http.StatusOK {
+		t.Fatalf("GET / status = %d", wIdx.Code)
+	}
+	idxETag := wIdx.Header().Get("ETag")
+	if idxETag == "" || wIdx.Header().Get("Vary") != "Accept-Encoding" {
+		t.Fatalf("GET / headers ETag=%q Vary=%q", idxETag, wIdx.Header().Get("Vary"))
+	}
+	var idxHTML string
+	if wIdx.Header().Get("Content-Encoding") == "gzip" {
+		gr, err := gzip.NewReader(bytes.NewReader(wIdx.Body.Bytes()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := io.ReadAll(gr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		idxHTML = string(raw)
+	} else {
+		idxHTML = wIdx.Body.String()
+	}
+	cssRe := regexp.MustCompile(`href="(/app\.css\?v=[0-9a-f]{8})"`)
+	jsRe := regexp.MustCompile(`src="(/app\.js\?v=[0-9a-f]{8})"`)
+	cssMatches := cssRe.FindAllStringSubmatch(idxHTML, -1)
+	jsMatches := jsRe.FindAllStringSubmatch(idxHTML, -1)
+	if len(cssMatches) != 1 || len(jsMatches) != 1 {
+		t.Fatalf("expected 1 app.css and 1 app.js versioned ref in index.html, got css=%v js=%v", cssMatches, jsMatches)
+	}
+	refs := []string{cssMatches[0][1], jsMatches[0][1]}
+	for _, ref := range refs {
+		rAsset := httptest.NewRequest("GET", "http://localhost"+ref, nil)
+		wAsset := httptest.NewRecorder()
+		p.ServeHTTP(wAsset, rAsset)
+		if wAsset.Code != http.StatusOK || !strings.Contains(wAsset.Header().Get("Cache-Control"), "immutable") || wAsset.Header().Get("ETag") == "" || wAsset.Header().Get("Vary") != "Accept-Encoding" {
+			t.Fatalf("%s invalid response code=%d cc=%q etag=%q vary=%q", ref, wAsset.Code, wAsset.Header().Get("Cache-Control"), wAsset.Header().Get("ETag"), wAsset.Header().Get("Vary"))
+		}
+		rCond := httptest.NewRequest("GET", "http://localhost"+ref, nil)
+		rCond.Header.Set("If-None-Match", wAsset.Header().Get("ETag"))
+		wCond := httptest.NewRecorder()
+		p.ServeHTTP(wCond, rCond)
+		if wCond.Code != http.StatusNotModified || wCond.Header().Get("ETag") != wAsset.Header().Get("ETag") || !strings.Contains(wCond.Header().Get("Cache-Control"), "immutable") || wCond.Header().Get("Vary") != "Accept-Encoding" {
+			t.Fatalf("%s conditional 304 failed code=%d cc=%q etag=%q vary=%q", ref, wCond.Code, wCond.Header().Get("Cache-Control"), wCond.Header().Get("ETag"), wCond.Header().Get("Vary"))
+		}
+	}
+	rIdxCond := httptest.NewRequest("GET", "http://localhost/", nil)
+	rIdxCond.Header.Set("If-None-Match", idxETag)
+	wIdxCond := httptest.NewRecorder()
+	p.ServeHTTP(wIdxCond, rIdxCond)
+	if wIdxCond.Code != http.StatusNotModified || wIdxCond.Header().Get("Cache-Control") != "no-cache, must-revalidate" || wIdxCond.Header().Get("ETag") != idxETag || wIdxCond.Header().Get("Vary") != "Accept-Encoding" {
+		t.Fatalf("/ conditional 304 failed code=%d cc=%q etag=%q vary=%q", wIdxCond.Code, wIdxCond.Header().Get("Cache-Control"), wIdxCond.Header().Get("ETag"), wIdxCond.Header().Get("Vary"))
 	}
 }

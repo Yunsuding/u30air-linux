@@ -1020,8 +1020,9 @@ function renderEsimDownloadBanner(dl) {
   if (apduEl) apduEl.innerText = `${dl.apdu_count || 0} 帧 APDU`;
   if (elapEl) elapEl.innerText = `${dl.elapsed_s || 0}s`;
   if (logsEl && Array.isArray(dl.logs)) {
-    logsEl.innerHTML = dl.logs.map(l => `<div>${escapeHtml(l)}</div>`).join('');
-    logsEl.scrollTop = logsEl.scrollHeight;
+    const atBottom = logsEl.scrollTop + logsEl.clientHeight >= logsEl.scrollHeight - 24;
+    logsEl.innerHTML = dl.logs.map(l => `<div class="break-all">${escapeHtml(l)}</div>`).join('');
+    if (atBottom) logsEl.scrollTop = logsEl.scrollHeight;
   }
 }
 
@@ -1960,6 +1961,7 @@ let vowifiPoliciesCache = {};
 let vowifiOverviewLiveSig = '';
 let vowifiKeepaliveMap = {};
 let vowifiInboxView = 'threads';
+let vowifiMobileInboxStage = 'list';
 let vowifiActiveThreadId = '';
 let vowifiInboxData = null;
 let vowifiSearchTimer = null;
@@ -2172,9 +2174,12 @@ function renderVowifiProfiles(res, fill) {
     const pol = Object.values(vowifiPoliciesCache || {}).find(v => v?.line_id === c.line_id) || null;
     const polHint = pol ? `<span class="text-[10px] font-mono text-purple-300">${escapeHtml(pol.preset || '')}/${escapeHtml(pol.route_mode || '')}</span>` : '';
     return `<div class="flex items-center justify-between gap-2 rounded-lg bg-slate-950 p-3">
-      <label class="flex items-center gap-2 flex-1 min-w-0">
-        <input type="checkbox" data-change="onVowifiMultiChange" data-pass="checked" value="${c.line_id}" ${selected ? 'checked' : ''} ${!c.available && !selected ? 'disabled' : ''}>
-        <span class="truncate">${escapeHtml(vowifiLineLabel(c))} <span class="text-cyan-300">${hint}</span> ${polHint}</span>
+      <label class="flex items-start gap-2 flex-1 min-w-0">
+        <input type="checkbox" class="mt-0.5 shrink-0" data-change="onVowifiMultiChange" data-pass="checked" value="${c.line_id}" ${selected ? 'checked' : ''} ${!c.available && !selected ? 'disabled' : ''}>
+        <span class="min-w-0 flex-1">
+          <span class="block truncate">${escapeHtml(vowifiLineLabel(c))}</span>
+          ${(hint || polHint) ? `<span class="flex flex-wrap items-center gap-1.5 mt-0.5 text-[10px]">${hint ? `<span class="text-cyan-300">${hint}</span>` : ''}${polHint}</span>` : ''}
+        </span>
       </label>
       <button type="button" class="eu-action shrink-0" data-action="openCardVowifiConfig" ${dataArgs(c.line_id, c.iccid_masked || '', c.label || '')}>配置</button>
     </div>`;
@@ -2649,7 +2654,7 @@ function renderVowifiStatus(res, fillForm = false, skipFormFill = false, revisio
     } else {
       logEl.innerHTML = evs.map(ev => {
         const cls = ev.level === 'error' ? 'text-rose-300' : (ev.level === 'warn' ? 'text-amber-300' : 'text-slate-300');
-        return `<div class="${cls}">[${escapeHtml((ev.time || '').slice(11) || '--')}] ${escapeHtml(ev.msg || '')}</div>`;
+        return `<div class="${cls} break-all">[${escapeHtml((ev.time || '').slice(11) || '--')}] ${escapeHtml(ev.msg || '')}</div>`;
       }).join('');
     }
   }
@@ -3549,7 +3554,7 @@ async function checkVowifiEntitlement() {
     const outEl = document.getElementById('vowifi-ts43-output');
     if (outEl) {
       outEl.classList.remove('hidden');
-      outEl.innerHTML = `<div class="text-amber-300">${escapeHtml((res && res.error) || 'TS.43 检查失败')}</div>`;
+      outEl.innerHTML = `<div class="text-amber-300 break-anywhere">${escapeHtml((res && res.error) || 'TS.43 检查失败')}</div>`;
     }
     showToast((res && res.error) || 'TS.43 检查失败', false);
   }
@@ -3852,7 +3857,7 @@ async function runVowifiSimCheck() {
   const res = await apiCall('vowifi.sim_check', { slot });
   if (!box) return;
   if (!res || !res.ok) {
-    box.innerHTML = `<div class="text-rose-300">探测失败: ${escapeHtml((res && res.error) || (res && res.reason) || '未知错误')}</div>`;
+    box.innerHTML = `<div class="text-rose-300 break-anywhere">探测失败: ${escapeHtml((res && res.error) || (res && res.reason) || '未知错误')}</div>`;
     return;
   }
   const readyBadge = res.ready_for_vowifi
@@ -3863,15 +3868,15 @@ async function runVowifiSimCheck() {
     ? `<button data-action="switchEsimSubtab" ${dataArgs('install')} class="mt-2 px-3 py-1 rounded-lg bg-purple-600/30 hover:bg-purple-600/40 text-purple-200 border border-purple-500/40 font-sans font-semibold transition">前往「写卡与回执」写入号码 →</button>`
     : '';
   box.innerHTML = `
-    <div class="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-800">
-      <span class="text-white font-semibold">SIM ${normalizeEsimSlot(res.slot) || '--'} 探测结果 (当前上网主卡: SIM ${normalizeEsimSlot(res.active_data_slot) || '--'})</span>
+    <div class="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-slate-800">
+      <span class="text-white font-semibold min-w-0 break-anywhere">SIM ${normalizeEsimSlot(res.slot) || '--'} 探测结果 (当前上网主卡: SIM ${normalizeEsimSlot(res.active_data_slot) || '--'})</span>
       ${readyBadge}
     </div>
-    <div class="text-slate-300">ICCID: ${escapeHtml(res.iccid_masked || '--')} · IMSI: ${escapeHtml(res.imsi_masked || '--')} · PLMN: ${escapeHtml((res.mcc && res.mnc) ? `${res.mcc}-${res.mnc}` : '--')}</div>
-    ${identity ? `<div class="text-cyan-300">在用卡实读身份 · ${escapeHtml(identity)}。激活与注册状态需另行核实。</div>` : ''}
-    <div class="text-slate-400">USIM AID: ${escapeHtml(res.usim_aid || '--')} · ISIM AID: ${escapeHtml(res.isim_aid || '无 (按 USIM 推导)')}</div>
-    ${res.epdg_fqdn ? `<div class="text-cyan-300">推导 ePDG: ${escapeHtml(res.epdg_fqdn)} · IMS 域: ${escapeHtml(res.ims_domain || '--')}</div>` : ''}
-    <div class="text-amber-200 font-sans pt-1">${escapeHtml(res.reason || '')}</div>
+    <div class="text-slate-300 break-anywhere">ICCID: ${escapeHtml(res.iccid_masked || '--')} · IMSI: ${escapeHtml(res.imsi_masked || '--')} · PLMN: ${escapeHtml((res.mcc && res.mnc) ? `${res.mcc}-${res.mnc}` : '--')}</div>
+    ${identity ? `<div class="text-cyan-300 break-anywhere">在用卡实读身份 · ${escapeHtml(identity)}。激活与注册状态需另行核实。</div>` : ''}
+    <div class="text-slate-400 break-anywhere">USIM AID: ${escapeHtml(res.usim_aid || '--')} · ISIM AID: ${escapeHtml(res.isim_aid || '无 (按 USIM 推导)')}</div>
+    ${res.epdg_fqdn ? `<div class="text-cyan-300 break-anywhere">推导 ePDG: ${escapeHtml(res.epdg_fqdn)} · IMS 域: ${escapeHtml(res.ims_domain || '--')}</div>` : ''}
+    <div class="text-amber-200 font-sans pt-1 break-anywhere">${escapeHtml(res.reason || '')}</div>
     ${goWriteBtn}
   `;
 }
@@ -3910,7 +3915,7 @@ async function runVowifiProbe() {
     }
     const res = await apiCall('vowifi.probe', probePayload, { timeout: 115000 });
     if (!res || !res.ok) {
-      if (box) box.innerHTML = `<div class="p-3 rounded-xl bg-rose-950/50 border border-rose-500/30 text-rose-300">探活启动失败: ${escapeHtml((res && res.error) || '')}</div>`;
+      if (box) box.innerHTML = `<div class="p-3 rounded-xl bg-rose-950/50 border border-rose-500/30 text-rose-300 break-anywhere">探活启动失败: ${escapeHtml((res && res.error) || '')}</div>`;
       return;
     }
     stopManagedPoll('vowifi_probe');
@@ -3944,7 +3949,7 @@ function renderVowifiProbeState(probe) {
   }
   if (probe.error) {
     box.classList.remove('hidden');
-    box.innerHTML = `<div class="p-3 rounded-xl bg-rose-950/50 border border-rose-500/30 text-rose-300">探活异常: ${escapeHtml(probe.error)}</div>`;
+    box.innerHTML = `<div class="p-3 rounded-xl bg-rose-950/50 border border-rose-500/30 text-rose-300 break-anywhere">探活异常: ${escapeHtml(probe.error)}</div>`;
     return;
   }
   const r = probe.result;
@@ -3959,7 +3964,7 @@ function renderVowifiProbeState(probe) {
         <td class="py-1.5 pr-2 font-mono text-slate-400">${escapeHtml(item.resolved_ip || '--')}</td>
         <td class="py-1.5 pr-2 font-mono ${stCls}">${escapeHtml(item.status)}</td>
         <td class="py-1.5 pr-2 font-mono text-slate-300">${item.rtt_ms !== null && item.rtt_ms !== undefined ? `${escapeHtml(item.rtt_ms)}ms` : '--'}</td>
-        <td class="py-1.5 text-slate-400">${escapeHtml(item.detail || '')}</td>
+        <td class="py-1.5 break-words text-slate-400">${escapeHtml(item.detail || '')}</td>
       </tr>
     `;
   }).join('');
@@ -3967,7 +3972,7 @@ function renderVowifiProbeState(probe) {
   box.innerHTML = `
     <div class="p-3 rounded-xl border ${sumCls} text-[11px] leading-relaxed">${escapeHtml(r.summary || '')}</div>
     <div class="overflow-x-auto rounded-xl border border-slate-800 bg-slate-950/70 p-2.5">
-      <table class="w-full text-left text-[11px]">
+      <table class="w-full text-left text-[11px] mobile-probe-table">
         <thead class="text-slate-400">
           <tr><th class="pb-1 pr-2">路由</th><th class="pb-1 pr-2">端口</th><th class="pb-1 pr-2">解析 IP</th><th class="pb-1 pr-2">状态</th><th class="pb-1 pr-2">RTT</th><th class="pb-1">细节</th></tr>
         </thead>
@@ -4034,8 +4039,36 @@ async function sendVowifiSms() {
   }, query ? '查询中...' : '发送中...', 'vowifi.send_sms');
 }
 
+function syncVowifiMobileInboxStage() {
+  const pane = document.getElementById('vowifi-inbox-pane');
+  const mainCol = document.getElementById('vowifi-inbox-main-col');
+  if (!pane || !mainCol) return;
+  if (vowifiInboxView !== 'threads') {
+    pane.classList.add('hidden');
+    pane.classList.remove('lg:block');
+    mainCol.classList.remove('hidden', 'lg:flex');
+    return;
+  }
+  const showDetail = vowifiMobileInboxStage === 'detail';
+  pane.classList.toggle('hidden', showDetail);
+  pane.classList.toggle('lg:block', showDetail);
+  mainCol.classList.toggle('hidden', !showDetail);
+  mainCol.classList.toggle('lg:flex', !showDetail);
+}
+
+function showVowifiThreadList() {
+  vowifiMobileInboxStage = 'list';
+  syncVowifiMobileInboxStage();
+}
+
+function openVowifiMobileCompose() {
+  vowifiMobileInboxStage = 'detail';
+  syncVowifiMobileInboxStage();
+}
+
 function setVowifiInboxView(mode) {
   vowifiInboxView = mode === 'timeline' ? 'timeline' : 'threads';
+  if (vowifiInboxView === 'threads') vowifiMobileInboxStage = 'list';
   const pane = document.getElementById('vowifi-inbox-pane');
   const detail = document.getElementById('vowifi-thread-detail');
   const mainCol = document.getElementById('vowifi-inbox-main-col');
@@ -4049,6 +4082,7 @@ function setVowifiInboxView(mode) {
     mainCol.classList.toggle('lg:col-span-8', vowifiInboxView === 'threads');
     mainCol.classList.toggle('lg:col-span-12', vowifiInboxView !== 'threads');
   }
+  syncVowifiMobileInboxStage();
   if (bTh) bTh.className = vowifiInboxView === 'threads'
     ? 'px-2.5 py-1 rounded-lg bg-cyan-600/30 text-cyan-200 border border-cyan-500/40 text-[11px] font-semibold transition'
     : 'px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 border border-slate-700 text-[11px] transition';
@@ -4206,7 +4240,7 @@ function _voiceMetaHtml(m) {
     const localOnly = String(m.audio_id).startsWith('busy-voice-');
     parts.push(`
       <div class="flex flex-wrap items-center gap-2 pt-1">
-        <audio controls preload="none" src="${url}" class="h-8 max-w-full flex-1 min-w-[200px]"></audio>
+        <audio controls preload="none" src="${url}" class="h-8 w-full flex-none sm:w-auto sm:flex-1 max-w-full min-w-0 sm:min-w-[200px]"></audio>
         ${localOnly ? '<span class="text-xs text-cyan-300">忙时录音 · 仅本地</span>' :
           `<button type="button" data-action="retranscribeVowifiVoice" data-stop-prop="1" data-message-id="${escapeHtml(m.id || '')}" ${dataArgs(m.id || '')} class="px-2 py-1 rounded-lg bg-indigo-600/25 hover:bg-indigo-600/40 text-indigo-200 border border-indigo-500/40 text-[10px] font-semibold transition">🔄 重新识别</button>`}
       </div>
@@ -4274,10 +4308,11 @@ function renderVowifiInbox() {
 
   const thList = document.getElementById('vowifi-threads-list');
   if (thList && vowifiInboxView === 'threads') {
+    const mobileBar = `<div class="lg:hidden flex items-center justify-between gap-2 pb-1"><span class="text-[11px] text-slate-400">共 ${threads.length} 个会话</span><button type="button" data-action="openVowifiMobileCompose" class="px-2.5 py-1 rounded-lg bg-cyan-600/20 text-cyan-200 border border-cyan-500/40 text-xs font-semibold">${threads.length ? '✍️ 查看对话 / 发短信' : '✍️ 发短信'}</button></div>`;
     if (!threads.length) {
-      setVowifiInboxHtml(thList, '<div class="text-slate-500 text-center py-6">暂无会话记录</div>');
+      setVowifiInboxHtml(thList, mobileBar + '<div class="text-slate-500 text-center py-6">暂无会话记录</div>');
     } else {
-      setVowifiInboxHtml(thList, threads.map(th => {
+      setVowifiInboxHtml(thList, mobileBar + threads.map(th => {
         const active = th.thread_id === vowifiActiveThreadId;
         const cls = active
           ? 'bg-cyan-950/50 border-cyan-500/50'
@@ -4290,17 +4325,17 @@ function renderVowifiInbox() {
           ? `<span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-cyan-500/20 text-cyan-200 border border-cyan-500/40">${escapeHtml(th.last_otp)}</span>`
           : '';
         return `
-          <div data-action="selectVowifiThread" ${dataArgs(th.thread_id)} class="p-2.5 rounded-xl border ${cls} cursor-pointer space-y-1 transition">
-            <div class="flex items-center justify-between gap-1.5">
-              <span class="font-mono font-semibold text-white truncate">${escapeHtml(th.peer || '未知')}</span>
+          <button type="button" data-action="selectVowifiThread" ${dataArgs(th.thread_id)} class="w-full text-left block p-2.5 rounded-xl border ${cls} cursor-pointer space-y-1 transition">
+            <div class="flex items-center justify-between gap-1.5 min-w-0">
+              <span class="font-mono font-semibold text-white truncate min-w-0">${escapeHtml(th.peer || '未知')}</span>
               <div class="flex items-center gap-1 shrink-0">${otpTag}${unBadge}</div>
             </div>
-            <div class="flex items-center justify-between text-[10px] text-slate-400">
-              <span class="truncate">${vowifiInboxLabel(th)} · ${escapeHtml((th.channels || []).map(ch => ch === 'cellular' ? '蜂窝' : 'VoWiFi').join('/'))}</span>
+            <div class="flex items-center justify-between gap-1.5 text-[10px] text-slate-400 min-w-0">
+              <span class="truncate min-w-0">${vowifiInboxLabel(th)} · ${escapeHtml((th.channels || []).map(ch => ch === 'cellular' ? '蜂窝' : 'VoWiFi').join('/'))}</span>
               <span class="font-mono shrink-0">${escapeHtml((th.last_time || '').slice(5, 16))}</span>
             </div>
             <div class="text-[11px] text-slate-300 truncate">${escapeHtml(th.last_text || '')}</div>
-          </div>
+          </button>
         `;
       }).join(''));
     }
@@ -4310,7 +4345,13 @@ function renderVowifiInbox() {
   if (detailEl && vowifiInboxView === 'threads') {
     const activeTh = threads.find(t => t.thread_id === vowifiActiveThreadId);
     if (!activeTh) {
-      setVowifiInboxHtml(detailEl, '<div class="text-slate-500 text-center py-10">暂无会话内容</div>');
+      setVowifiInboxHtml(detailEl, `
+        <div class="lg:hidden flex items-center justify-between gap-2 pb-2 border-b border-slate-800">
+          <button type="button" data-action="showVowifiThreadList" class="px-2 py-1 rounded-lg bg-slate-800 text-cyan-300 border border-slate-700 text-xs shrink-0">← 返回会话</button>
+          <span class="text-[11px] text-slate-400">新建短信</span>
+        </div>
+        <div class="text-slate-500 text-center py-10">暂无会话内容</div>
+      `);
     } else {
       // Old panels supply nested messages. Compact replies reference the
       // timeline, in oldest-first order, for just the selected conversation.
@@ -4337,7 +4378,10 @@ function renderVowifiInbox() {
       }).join('');
       setVowifiInboxHtml(detailEl, `
         <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800">
-          <div class="font-mono font-bold text-white">${escapeHtml(activeTh.peer || '')}</div>
+          <div class="flex items-center gap-2 min-w-0">
+            <button type="button" data-action="showVowifiThreadList" class="lg:hidden px-2 py-1 rounded-lg bg-slate-800 text-cyan-300 border border-slate-700 text-xs shrink-0">← 返回会话</button>
+            <div class="font-mono font-bold text-white min-w-0 break-anywhere">${escapeHtml(activeTh.peer || '')}</div>
+          </div>
           <span class="text-[10px] text-slate-400">${vowifiInboxLabel(activeTh)} (${inboxCount(activeTh.total_count)} 条)</span>
         </div>
         ${vowifiPageButtons(res)}
@@ -4381,6 +4425,7 @@ function renderVowifiInbox() {
       }).join('') + vowifiPageButtons(res));
     }
   }
+  syncVowifiMobileInboxStage();
 }
 
 async function selectVowifiThread(threadId) {
@@ -4400,6 +4445,7 @@ async function selectVowifiThread(threadId) {
   const th = vowifiInboxData?.threads?.find(t => t.thread_id === threadId);
   if (!th || vowifiInboxView !== 'threads') return;
   vowifiActiveThreadId = threadId;
+  vowifiMobileInboxStage = 'detail';
   const toEl = document.getElementById('vowifi-sms-to');
   const sender = document.getElementById('vowifi-sms-line');
   if (sender) sender.value = vowifiLines().some(l => l.line_id === th.line_id && isImsRegistered(l)) ? th.line_id : '';
@@ -4567,6 +4613,8 @@ window.registerActions({
   pageVowifiInbox,
   renderVowifiInbox,
   selectVowifiThread,
+  showVowifiThreadList,
+  openVowifiMobileCompose,
   markAllVowifiRead,
   exportVowifiMessages,
   clearVowifiMessages

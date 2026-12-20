@@ -1,8 +1,8 @@
 // U30 Air WebUI — Core Shell, Global Event Delegation & Lazy ES Module Loader
 // Strict CSP compatible (script-src 'self', zero inline event attributes, zero personal strings)
 
-const MODULE_VERSIONS = {"cellular_sim.js": "a25db456", "esim_vowifi.js": "29371a63", "lan_wifi.js": "8f6dd6be", "power_system.js": "6f0257c9", "sms_comm.js": "d2fa7d74", "voice_pcm.js": "340a7634", "vpn.js": "864e197f"};
-const PANEL_VERSIONS = {"at.html": "8ed3249f", "backup.html": "13a88706", "esim.html": "578348f4", "network.html": "7a09217f", "power.html": "2401213b", "sms.html": "5ef72e4a", "system.html": "3bad0943", "traffic.html": "5d5bbe77", "vpn.html": "0fabfd1c", "wifi.html": "c6dba89b"};
+const MODULE_VERSIONS = {"cellular_sim.js": "36a9fd7b", "esim_vowifi.js": "0d83b5d8", "lan_wifi.js": "edb2cc9d", "power_system.js": "423f1055", "sms_comm.js": "86daf5d1", "voice_pcm.js": "340a7634", "vpn.js": "3e083c92"};
+const PANEL_VERSIONS = {"at.html": "3efb2b9f", "backup.html": "084ad5d3", "esim.html": "d6d03107", "network.html": "e2684df4", "power.html": "06d391ac", "sms.html": "7e8d266a", "system.html": "34c40b80", "traffic.html": "b51fbc81", "vpn.html": "9663e05e", "wifi.html": "3f42cf16"};
 
 // Network, eSIM and IMS are loaded independently. A save invalidates reads
 // that started before it, so changing tabs cannot undo the standby lock.
@@ -221,6 +221,8 @@ const ACTION_MODULE_MAP = {
   onVowifiInboxFilterChange: 'esim_vowifi.js',
   loadVowifiMessages: 'esim_vowifi.js',
   selectVowifiThread: 'esim_vowifi.js',
+  showVowifiThreadList: 'esim_vowifi.js',
+  openVowifiMobileCompose: 'esim_vowifi.js',
   markAllVowifiRead: 'esim_vowifi.js',
   exportVowifiMessages: 'esim_vowifi.js',
   clearVowifiMessages: 'esim_vowifi.js',
@@ -263,7 +265,10 @@ let _netInFlight = false;
 let _toastTimer = null;
 let _authPromptActive = false;
 let _lastAuthPromptAt = 0;
+let _authEpoch = 0;
 let _lastActionElement = null;
+let _pwdModalOpener = null;
+let _pwdModalSeq = 0;
 let _delegationInitialized = false;
 
 // 跨模块共享的自适应 VPN / LAN 策略组元数据状态
@@ -484,6 +489,30 @@ function triggerQrFilePicker() {
   if (f) f.click();
 }
 
+function syncMobileModalViewport() {
+  const rootStyle = document?.documentElement?.style;
+  if (!rootStyle || typeof document.querySelector !== 'function') return;
+  const openModal = document.querySelector('.mobile-modal-scroll:not(.hidden)');
+  const vv = typeof window !== 'undefined' ? window.visualViewport : null;
+  const vvH = (vv && Number.isFinite(vv.height) && vv.height > 0) ? Math.round(vv.height) : 0;
+  const vvTop = (vv && Number.isFinite(vv.offsetTop) && vv.offsetTop >= 0) ? Math.round(vv.offsetTop) : 0;
+  const isCompact = typeof window !== 'undefined' && (window.innerWidth < 640 || window.innerHeight <= 600 || (vvH > 0 && vvH <= 600));
+  if (vvH && isCompact && Number.isFinite(window.innerHeight)) {
+    const kbBottom = Math.max(0, Math.round(window.innerHeight - (vvTop + vvH)));
+    if (kbBottom > 0) rootStyle.setProperty('--vv-bottom', `${kbBottom}px`);
+    else rootStyle.removeProperty('--vv-bottom');
+  } else {
+    rootStyle.removeProperty('--vv-bottom');
+  }
+  if (!openModal || !vvH || !isCompact) {
+    rootStyle.removeProperty('--vvh');
+    rootStyle.removeProperty('--vv-top');
+    return;
+  }
+  rootStyle.setProperty('--vvh', `${vvH}px`);
+  rootStyle.setProperty('--vv-top', `${vvTop}px`);
+}
+
 function initDelegatedEvents() {
   if (_delegationInitialized) return;
   _delegationInitialized = true;
@@ -580,6 +609,72 @@ function initDelegatedEvents() {
         _lastActionElement = null;
       }
     });
+  });
+
+  const loginBtn = typeof document.getElementById === 'function' ? document.getElementById('btn-login') : null;
+  if (loginBtn) loginBtn.disabled = false;
+
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.visualViewport?.addEventListener('resize', syncMobileModalViewport);
+    window.visualViewport?.addEventListener('scroll', syncMobileModalViewport);
+    window.addEventListener('resize', syncMobileModalViewport);
+  }
+  syncMobileModalViewport();
+
+  if (typeof MutationObserver === 'function' && typeof document.querySelectorAll === 'function') {
+    const modalObs = new MutationObserver(syncMobileModalViewport);
+    document.querySelectorAll('.mobile-modal-scroll').forEach(m => {
+      modalObs.observe(m, { attributes: true, attributeFilter: ['class'] });
+    });
+  }
+
+  let _focusScrollTimer = null;
+  document.addEventListener('focusin', e => {
+    const target = e.target;
+    const modal = target && target.closest ? target.closest('.mobile-modal-scroll:not(.hidden)') : null;
+    const vv = typeof window !== 'undefined' ? window.visualViewport : null;
+    const vvH = (vv && Number.isFinite(vv.height) && vv.height > 0) ? Math.round(vv.height) : 0;
+    const isCompact = typeof window !== 'undefined' && (window.innerWidth < 640 || window.innerHeight <= 600 || (vvH > 0 && vvH <= 600));
+    if (_focusScrollTimer) {
+      clearTimeout(_focusScrollTimer);
+      _focusScrollTimer = null;
+    }
+    if (!isCompact) return;
+    syncMobileModalViewport();
+    if (!modal) return;
+    _focusScrollTimer = setTimeout(() => {
+      _focusScrollTimer = null;
+      syncMobileModalViewport();
+      if (document.activeElement === target && !modal.classList.contains('hidden') && typeof target.scrollIntoView === 'function') {
+        try { target.scrollIntoView({ block: 'nearest' }); } catch (_err) {}
+      }
+    }, 120);
+  });
+
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Tab') return;
+    const activeModal = ['login-modal', 'password-modal']
+      .map(id => (typeof document.getElementById === 'function' ? document.getElementById(id) : null))
+      .find(m => m && !m.classList.contains('hidden') && typeof m.querySelectorAll === 'function');
+    if (!activeModal) return;
+    const focusables = Array.from(activeModal.querySelectorAll('input, button, select, textarea, a[href], [tabindex]:not([tabindex="-1"])'))
+      .filter(el => !el.disabled && el.offsetParent !== null);
+    if (!focusables.length) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    const active = document.activeElement;
+    if (!activeModal.contains(active)) {
+      e.preventDefault();
+      (e.shiftKey ? last : first).focus();
+      return;
+    }
+    if (e.shiftKey && active === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && active === last) {
+      e.preventDefault();
+      first.focus();
+    }
   });
 
   if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
@@ -726,6 +821,7 @@ const LONG_API_TIMEOUTS = {
 
 async function fetchJson(url, fetchOpts = {}, opts = {}) {
   const timeoutMs = Number(opts.timeout || opts.timeoutMs || 25000);
+  const reqEpoch = _authEpoch;
   const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const timer = (ctrl && timeoutMs > 0) ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
   try {
@@ -733,7 +829,9 @@ async function fetchJson(url, fetchOpts = {}, opts = {}) {
     if (ctrl && !reqInit.signal) reqInit.signal = ctrl.signal;
     const resp = await fetch(url, reqInit);
     if (resp.status === 401 && !opts.skipAuthHandling) {
-      handleAuthRequired(true);
+      if (reqEpoch === _authEpoch) {
+        handleAuthRequired(true);
+      }
       return { ok: 0, status: 401, error: 'unauthorized' };
     }
     const rawText = await resp.text();
@@ -958,6 +1056,7 @@ function showToast(msg, isSuccess = true) {
   const isOk = isSuccess !== false && isSuccess !== 'error';
   if (iconEl) iconEl.innerText = isOk ? '✅' : '⚠️';
   if (!toast) return;
+  syncMobileModalViewport();
   if (_toastTimer) {
     clearTimeout(_toastTimer);
     _toastTimer = null;
@@ -1026,15 +1125,24 @@ function copyText(txt, label = '') {
 // 登录鉴权与密码管理
 // =========================================================================
 async function checkAuthStatus() {
+  const reqEpoch = _authEpoch;
   const data = await fetchJson('/api/auth/status', {}, { skipAuthHandling: true, timeout: 15000 });
+  if (reqEpoch !== _authEpoch) return;
   if (data && data.authenticated) {
     isAuthed = true;
+    const authEpoch = ++_authEpoch;
     _authPromptActive = false;
+    const passEl = document.getElementById('login-pass');
+    if (passEl) passEl.value = '';
+    const errEl = document.getElementById('login-error-msg');
+    if (errEl) errEl.innerText = '';
     document.getElementById('login-modal').classList.add('hidden');
+    syncMobileModalViewport();
     document.getElementById('top-user-name').innerText = data.username || 'ubuntu';
     const route = parseHashRoute();
     if (route.tab !== 'overview') {
       await switchTab(route.tab, { subtab: route.subtab, skipHashSync: true, replaceHash: true });
+      if (authEpoch !== _authEpoch) return;
       fetchOverview();
       startPolling();
     } else {
@@ -1044,55 +1152,79 @@ async function checkAuthStatus() {
       requestAnimationFrame(renderTrafficChart);
     }
   } else {
-    handleAuthRequired(false);
+    handleAuthRequired(false, { preserveTypedPass: true });
   }
 }
 
-function handleAuthRequired(showNotice = false) {
+function handleAuthRequired(showNotice = false, opts = {}) {
   const now = Date.now();
   const wasAuthed = isAuthed;
   isAuthed = false;
+  if (wasAuthed) _authEpoch += 1;
   stopPolling();
   stopAllManagedPolls();
   window.stopVowifiAudio?.();
   window.closeEsimOpModal?.();
+  closePasswordModal();
+  for (const mid of ['sim-profile-modal', 'sim-flash-modal', 'keepalive-modal', 'esim-op-modal']) {
+    const m = document.getElementById(mid);
+    if (m) m.classList.add('hidden');
+  }
+  try {
+    const dlg = document.getElementById('backup-preview');
+    if (dlg && dlg.open && typeof dlg.close === 'function') dlg.close('cancel');
+  } catch (_e) {}
   const modal = document.getElementById('login-modal');
   if (_authPromptActive && modal && !modal.classList.contains('hidden') && (now - _lastAuthPromptAt < 3000 || !wasAuthed)) {
+    syncMobileModalViewport();
     return;
   }
   _authPromptActive = true;
   _lastAuthPromptAt = now;
-  if (modal) modal.classList.remove('hidden');
-  if (wasAuthed && showNotice) {
-    showToast('登录会话已失效，请重新登录', false);
-  }
   const passEl = document.getElementById('login-pass');
-  if (passEl && document.activeElement !== passEl) passEl.focus();
+  if (passEl && !opts.preserveTypedPass) passEl.value = '';
+  const errEl = document.getElementById('login-error-msg');
+  if (wasAuthed && showNotice) {
+    if (errEl) errEl.innerText = '登录会话已失效，请重新登录';
+    showToast('登录会话已失效，请重新登录', false);
+  } else if (errEl) {
+    errEl.innerText = '';
+  }
+  if (modal) modal.classList.remove('hidden');
+  syncMobileModalViewport();
+  if (passEl && (!modal || typeof modal.contains !== 'function' || !modal.contains(document.activeElement))) {
+    passEl.focus();
+  }
 }
 
 async function doLogin() {
   const u = document.getElementById('login-user').value.trim();
-  const p = document.getElementById('login-pass').value;
+  const passEl = document.getElementById('login-pass');
+  const p = passEl ? passEl.value : '';
   const rem = document.getElementById('login-remember').checked;
   const errEl = document.getElementById('login-error-msg');
 
-  errEl.classList.add('hidden');
+  if (errEl) errEl.innerText = '';
   if (!u || !p) {
-    errEl.innerText = '请输入账号和密码';
-    errEl.classList.remove('hidden');
+    if (errEl) errEl.innerText = '请输入账号和密码';
     return;
   }
 
   return withBusy('btn-login', async () => {
+    const loginEpoch = ++_authEpoch;
     const res = await fetchJson('/api/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ username: u, password: p, remember: rem })
     }, { skipAuthHandling: true, timeout: 20000 });
+    if (loginEpoch !== _authEpoch) return;
     if (res && res.ok) {
       isAuthed = true;
       _authPromptActive = false;
+      if (passEl) passEl.value = '';
+      if (errEl) errEl.innerText = '';
       document.getElementById('login-modal').classList.add('hidden');
+      syncMobileModalViewport();
       document.getElementById('top-user-name').innerText = res.username || u;
       showToast('登录成功，欢迎回来');
       const route = parseHashRoute();
@@ -1100,6 +1232,7 @@ async function doLogin() {
       const targetSub = route.tab !== 'overview' ? route.subtab : '';
       if (targetTab !== 'overview') {
         await switchTab(targetTab, { subtab: targetSub, skipHashSync: true, replaceHash: true });
+        if (loginEpoch !== _authEpoch) return;
         fetchOverview();
         startPolling();
       } else {
@@ -1108,9 +1241,8 @@ async function doLogin() {
         startPolling();
         requestAnimationFrame(renderTrafficChart);
       }
-    } else {
+    } else if (errEl) {
       errEl.innerText = (res && (res.error || res.detail)) || '用户名或密码不正确';
-      errEl.classList.remove('hidden');
     }
   }, '正在验证凭证...', 'auth.login');
 }
@@ -1119,7 +1251,9 @@ async function doLogout() {
   if (!confirm('确定退出当前登录状态？')) return;
   window.stopVowifiAudio?.();
   return withBusy(null, async () => {
+    const reqEpoch = _authEpoch;
     const res = await fetchJson('/api/logout', { method: 'POST' }, { skipAuthHandling: true, timeout: 10000 });
+    if (reqEpoch !== _authEpoch) return;
     if (!res?.ok && res?.status !== 401) {
       showToast('退出未确认：' + (res?.error || '未收到服务端确认'), false);
       return;
@@ -1138,6 +1272,10 @@ function togglePwdModalVisibility(show) {
 }
 
 function openPasswordModal() {
+  ++_pwdModalSeq;
+  _pwdModalOpener = (_lastActionElement && typeof _lastActionElement.focus === 'function')
+    ? _lastActionElement
+    : (typeof document !== 'undefined' ? (document.activeElement || null) : null);
   const user = (document.getElementById('top-user-name')?.innerText || 'ubuntu').trim();
   const userEl = document.getElementById('pwd-modal-user');
   if (userEl) userEl.innerText = user;
@@ -1149,19 +1287,39 @@ function openPasswordModal() {
   if (chk) chk.checked = false;
   const errEl = document.getElementById('pwd-error-msg');
   if (errEl) { errEl.innerText = ''; errEl.classList.add('hidden'); }
-  document.getElementById('password-modal').classList.remove('hidden');
-  setTimeout(() => document.getElementById('pwd-old')?.focus(), 50);
+  const modal = document.getElementById('password-modal');
+  if (modal) modal.classList.remove('hidden');
+  syncMobileModalViewport();
+  const pwdOld = document.getElementById('pwd-old');
+  if (pwdOld && (!modal || typeof modal.contains !== 'function' || !modal.contains(document.activeElement))) {
+    pwdOld.focus();
+  }
 }
 
 function closePasswordModal() {
+  ++_pwdModalSeq;
+  const pwdModal = document.getElementById('password-modal');
+  const wasOpen = pwdModal && !pwdModal.classList.contains('hidden');
   ['pwd-old', 'pwd-new', 'pwd-confirm'].forEach(id => {
     const el = document.getElementById(id);
     if (el) { el.value = ''; el.type = 'password'; }
   });
-  document.getElementById('password-modal').classList.add('hidden');
+  const chk = document.getElementById('pwd-show-plain');
+  if (chk) chk.checked = false;
+  const errEl = document.getElementById('pwd-error-msg');
+  if (errEl) { errEl.innerText = ''; errEl.classList.add('hidden'); }
+  pwdModal?.classList.add('hidden');
+  syncMobileModalViewport();
+  const opener = _pwdModalOpener;
+  _pwdModalOpener = null;
+  const loginModal = document.getElementById('login-modal');
+  if (wasOpen && opener && typeof opener.focus === 'function' && (!loginModal || loginModal.classList.contains('hidden'))) {
+    try { opener.focus(); } catch (_e) {}
+  }
 }
 
 async function submitPasswordChange() {
+  const modalSeq = _pwdModalSeq;
   const oldPassword = document.getElementById('pwd-old').value;
   const newPassword = document.getElementById('pwd-new').value;
   const confirmPassword = document.getElementById('pwd-confirm').value;
@@ -1180,6 +1338,7 @@ async function submitPasswordChange() {
   if (newPassword === oldPassword) return showErr('新密码不能与当前密码相同');
 
   return withBusy('btn-pwd-submit', async () => {
+    const reqEpoch = _authEpoch;
     const res = await fetchJson('/api/auth/password', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1189,18 +1348,34 @@ async function submitPasswordChange() {
         confirm_password: confirmPassword
       })
     }, { skipAuthHandling: true, timeout: 25000 });
+    if (reqEpoch !== _authEpoch) return;
+    const sameModal = (modalSeq === _pwdModalSeq);
     if (res && res.status === 401) {
-      closePasswordModal();
-      handleAuthRequired(true);
+      if (sameModal) {
+        closePasswordModal();
+        handleAuthRequired(true);
+        return;
+      }
+      const st = await fetchJson('/api/auth/status', {}, { skipAuthHandling: true, timeout: 10000 });
+      if (reqEpoch !== _authEpoch) return;
+      if (st && (st.status === 401 || (st.status === undefined && st.authenticated === false))) {
+        handleAuthRequired(true);
+      } else if (st && st.status === undefined && st.authenticated === true) {
+        showToast('上次修改密码请求未通过验证 (401)', false);
+      } else {
+        showToast('暂时无法确认登录状态，请稍后重试', false);
+      }
       return;
     }
     if (res && res.ok) {
       const loginPassEl = document.getElementById('login-pass');
       if (loginPassEl) loginPassEl.value = '';
-      closePasswordModal();
+      if (sameModal) closePasswordModal();
       showToast(res.msg || '面板与 SSH 系统密码已同步更新');
     } else {
-      showErr((res && (res.error || res.detail)) || '修改密码失败');
+      const errMsg = (res && (res.error || res.detail)) || '修改密码失败';
+      if (sameModal) showErr(errMsg);
+      else showToast(errMsg, false);
     }
   }, '正在同步修改...', 'auth.password');
 }
@@ -1294,6 +1469,8 @@ async function switchTab(tabId, opts = {}) {
   const options = (opts && typeof opts === 'object' && !opts.nodeType) ? opts : {};
   const targetTab = VALID_TABS.includes(tabId) ? tabId : 'overview';
   const seq = ++_tabSwitchSeq;
+  const authEpoch = _authEpoch;
+  const wasAuthed = isAuthed;
   currentActiveTab = targetTab;
 
   document.querySelectorAll('.tab-panel').forEach(p => p.classList.add('hidden'));
@@ -1309,8 +1486,15 @@ async function switchTab(tabId, opts = {}) {
   if (activeBtn) {
     activeBtn.classList.add('nav-tab-active');
     activeBtn.classList.remove('text-slate-400');
-    if (typeof activeBtn.scrollIntoView === 'function') {
-      try { activeBtn.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' }); } catch (_e) {}
+    const navWrap = typeof activeBtn.closest === 'function' ? activeBtn.closest('.overflow-x-auto') : null;
+    if (navWrap) {
+      const targetLeft = Math.max(0, activeBtn.offsetLeft - (navWrap.clientWidth - activeBtn.offsetWidth) / 2);
+      const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      if (typeof navWrap.scrollTo === 'function') {
+        try { navWrap.scrollTo({ left: targetLeft, behavior: reduce ? 'auto' : 'smooth' }); } catch (_e) { navWrap.scrollLeft = targetLeft; }
+      } else {
+        navWrap.scrollLeft = targetLeft;
+      }
     }
   }
 
@@ -1348,7 +1532,7 @@ async function switchTab(tabId, opts = {}) {
     ensureTabPanel(targetTab),
     ensureTabModule(targetTab)
   ]);
-  if (seq !== _tabSwitchSeq || !panelOk) return;
+  if (seq !== _tabSwitchSeq || authEpoch !== _authEpoch || (wasAuthed && !isAuthed) || !panelOk) return;
 
   if (targetTab === 'network') invokeAction('loadNetworkTab');
   else if (targetTab === 'esim') {

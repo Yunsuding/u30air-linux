@@ -26,9 +26,9 @@
             <div>
               <label class="text-slate-400">超出流量限额后执行动作</label>
               <select id="traffic-over-action" class="w-full mt-1 bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-white">
-                <option value="none">仅仪表盘高亮预警 (不断网)</option>
-                <option value="cut_data">超额自动断开蜂窝移动数据</option>
-                <option value="switch_sim">⚡ 超额自动热切换至另一张备用 SIM 卡</option>
+                <option value="none">仅仪表盘预警 (不断网)</option>
+                <option value="cut_data">超额自动断开移动数据</option>
+                <option value="switch_sim">⚡ 超额切换至备用 SIM</option>
               </select>
             </div>
             <button type="button" data-action="saveTrafficQuota" class="w-full py-2 bg-cyan-600 hover:bg-cyan-500 text-black font-bold text-xs rounded-xl transition">保存当前 SIM 卡配额策略</button>
@@ -41,7 +41,7 @@
             <span class="text-[11px] text-slate-400">换卡或热切双卡时自动切换对应 ICCID 专属账本</span>
           </div>
           <div class="overflow-x-auto scrollbar-thin">
-            <table class="w-full min-w-[320px] whitespace-nowrap text-left text-xs">
+            <table class="w-full text-left text-xs mobile-traffic-table">
               <thead class="text-slate-400 border-b border-slate-800">
                 <tr><th class="pb-2">日期</th><th class="pb-2">下行 (RX)</th><th class="pb-2">上行 (TX)</th><th class="pb-2">当日总计</th></tr>
               </thead>
