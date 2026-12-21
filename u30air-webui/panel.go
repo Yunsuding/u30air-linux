@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -43,10 +44,13 @@ type panel struct {
 	files       map[string]asset
 	workers     chan struct{}
 	largeUpload sync.Mutex
+	deviceID    string
+	tlsPort     int
+	tlsStore    *tlsCertStore
 }
 
 func newPanel(shadow bool) *panel {
-	p := &panel{auth: newAuth(shadow), files: map[string]asset{}, workers: make(chan struct{}, 32)}
+	p := &panel{auth: newAuth(shadow), files: map[string]asset{}, workers: make(chan struct{}, 32), deviceID: loadOrCreateDeviceID(shadow)}
 	err := fs.WalkDir(assets, "web", func(name string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
@@ -331,7 +335,18 @@ func (p *panel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if path == "/api/ping" {
-			response(w, 200, M{"ok": 1, "service": "u30air-webui", "status": "online"})
+			res := M{"ok": 1, "service": "u30air-webui", "status": "online", "panel_version": panelVersion, "api_level": panelAPILevel}
+			if p.deviceID != "" {
+				res["device_id"] = p.deviceID
+			}
+			if p.tlsStore != nil && p.tlsPort > 0 {
+				res["tls_enabled"] = true
+				res["tls_port"] = p.tlsPort
+				if fp := p.tlsStore.Fingerprint(); fp != "" {
+					res["tls_sha256"] = fp
+				}
+			}
+			response(w, 200, res)
 			return
 		}
 		user := p.auth.user(requestToken(r))
@@ -486,14 +501,29 @@ func main() {
 	}
 	shadow := flag.Bool("shadow", false, "loopback read-only comparison; no background workers or persistent sessions")
 	listen := flag.String("listen", "0.0.0.0:8080", "HTTP address")
+	tlsListen := flag.String("tls-listen", "", "HTTPS address (default 0.0.0.0:8443 outside shadow; set off to disable)")
 	flag.Parse()
 	if flag.NArg() > 0 {
 		log.Fatal("unknown command")
 	}
+	tlsFlagSet := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "tls-listen" {
+			tlsFlagSet = true
+		}
+	})
 	if *shadow {
 		host, _, err := net.SplitHostPort(*listen)
 		if err != nil || !net.ParseIP(host).IsLoopback() {
 			log.Fatal("shadow requires a loopback address")
+		}
+	}
+	tlsAddr := resolveTLSListen(*shadow, *listen, *tlsListen)
+	tlsExplicit := tlsFlagSet || (!*shadow && strings.TrimSpace(os.Getenv("U30_TLS_LISTEN")) != "")
+	if *shadow && tlsAddr != "" {
+		host, _, err := net.SplitHostPort(tlsAddr)
+		if err != nil || !net.ParseIP(host).IsLoopback() {
+			log.Fatal("shadow tls-listen requires a loopback address")
 		}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
@@ -502,7 +532,34 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	s := http.Server{Handler: newPanel(*shadow), ReadHeaderTimeout: 6 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 180 * time.Second, IdleTimeout: 45 * time.Second, MaxHeaderBytes: 32 << 10}
+	handler := newPanel(*shadow)
+	s := http.Server{Handler: handler, ReadHeaderTimeout: 6 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 180 * time.Second, IdleTimeout: 45 * time.Second, MaxHeaderBytes: 32 << 10}
+	var tlsServer *http.Server
+	var tlsLn net.Listener
+	if tlsAddr != "" {
+		store, tErr := newTLSCertStore(*shadow)
+		if tErr != nil || store == nil {
+			msg := fmt.Sprintf("HTTPS listener disabled: certificate unavailable (%v)", tErr)
+			if tlsExplicit {
+				log.Fatal(msg)
+			}
+			log.Print(msg)
+		} else if l, lErr := net.Listen("tcp", tlsAddr); lErr != nil {
+			msg := fmt.Sprintf("HTTPS listener disabled: bind %s failed (%v)", tlsAddr, lErr)
+			if tlsExplicit {
+				log.Fatal(msg)
+			}
+			log.Print(msg)
+		} else {
+			tlsCfg := store.TLSConfig()
+			tlsLn = tls.NewListener(l, tlsCfg)
+			if tcpAddr, ok := l.Addr().(*net.TCPAddr); ok {
+				handler.tlsPort = tcpAddr.Port
+			}
+			handler.tlsStore = store
+			tlsServer = &http.Server{Handler: handler, TLSConfig: tlsCfg, ReadHeaderTimeout: 6 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 180 * time.Second, IdleTimeout: 45 * time.Second, MaxHeaderBytes: 32 << 10}
+		}
+	}
 	if !*shadow {
 		for _, name := range []string{"vpn", "power", "monitor", "sim", "comm"} {
 			if fn := backends[name].start; fn != nil {
@@ -515,9 +572,29 @@ func main() {
 		<-ctx.Done()
 		timeout, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		s.Shutdown(timeout)
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = s.Shutdown(timeout)
+		}()
+		if tlsServer != nil {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_ = tlsServer.Shutdown(timeout)
+			}()
+		}
+		wg.Wait()
 		close(done)
 	}()
+	if tlsServer != nil {
+		go func() {
+			if e := tlsServer.Serve(tlsLn); e != nil && e != http.ErrServerClosed {
+				log.Printf("HTTPS server stopped: %v", e)
+			}
+		}()
+	}
 	if e := s.Serve(ln); e != nil && e != http.ErrServerClosed {
 		log.Fatal(e)
 	}

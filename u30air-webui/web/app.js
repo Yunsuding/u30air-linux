@@ -2,7 +2,7 @@
 // Strict CSP compatible (script-src 'self', zero inline event attributes, zero personal strings)
 
 const MODULE_VERSIONS = {"cellular_sim.js": "36a9fd7b", "esim_vowifi.js": "0d83b5d8", "lan_wifi.js": "edb2cc9d", "power_system.js": "423f1055", "sms_comm.js": "86daf5d1", "voice_pcm.js": "340a7634", "vpn.js": "3e083c92"};
-const PANEL_VERSIONS = {"at.html": "3efb2b9f", "backup.html": "084ad5d3", "esim.html": "d6d03107", "network.html": "e2684df4", "power.html": "06d391ac", "sms.html": "7e8d266a", "system.html": "34c40b80", "traffic.html": "b51fbc81", "vpn.html": "9663e05e", "wifi.html": "3f42cf16"};
+const PANEL_VERSIONS = {"at.html": "3efb2b9f", "backup.html": "084ad5d3", "esim.html": "d6d03107", "network.html": "e2684df4", "power.html": "06d391ac", "sms.html": "7e8d266a", "system.html": "11cad050", "traffic.html": "b51fbc81", "vpn.html": "9663e05e", "wifi.html": "3f42cf16"};
 
 // Network, eSIM and IMS are loaded independently. A save invalidates reads
 // that started before it, so changing tabs cannot undo the standby lock.

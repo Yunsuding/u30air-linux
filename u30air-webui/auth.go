@@ -19,10 +19,47 @@ import (
 
 const (
 	sessionsFile = "/opt/u30air-webui/.sessions.json"
+	deviceIDFile = "/opt/u30air-webui/.device-id"
 	maxSessions  = 64
 )
 
-var validUser = regexp.MustCompile("^[a-z_][a-z0-9_-]{0,31}$")
+var (
+	validUser     = regexp.MustCompile("^[a-z_][a-z0-9_-]{0,31}$")
+	validDeviceID = regexp.MustCompile("^[0-9a-f]{32}$")
+)
+
+// loadOrCreateDeviceID returns a stable, non-sensitive 32-hex instance ID used
+// only to detect accidental misrouting across endpoints (never as authentication).
+func loadOrCreateDeviceID(shadow bool) string {
+	target := pathFor(deviceIDFile)
+	st, err := os.Lstat(target)
+	if err == nil {
+		if !st.Mode().IsRegular() {
+			return ""
+		}
+		raw, rErr := os.ReadFile(target)
+		if rErr != nil {
+			return ""
+		}
+		id := strings.TrimSpace(string(raw))
+		if validDeviceID.MatchString(id) {
+			return id
+		}
+		return ""
+	}
+	if !os.IsNotExist(err) || shadow {
+		return ""
+	}
+	var buf [16]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return ""
+	}
+	id := hex.EncodeToString(buf[:])
+	if writeAtomic(deviceIDFile, []byte(id+"\n"), 0600) != nil {
+		return ""
+	}
+	return id
+}
 
 // Delegate the distribution's shadow format to libcrypt through perl-base.
 // No passwords or salts appear in arguments, the environment, or logs.
@@ -264,11 +301,13 @@ func (a *authStore) auth(w http.ResponseWriter, r *http.Request, q M) (int, M) {
 		res["revoked_sessions"] = revoked
 		res["msg"] = "系统与面板密码已同步更新"
 	}
+	wantToken, _ := q["return_token"].(bool)
 	a.capSessions(maxSessions - 1)
 	var raw [32]byte
 	rand.Read(raw[:])
 	next := hex.EncodeToString(raw[:])
-	a.sessions[next] = M{"user": user, "expire": now + int64(age)}
+	expire := now + int64(age)
+	a.sessions[next] = M{"user": user, "expire": expire}
 	if a.save() != nil {
 		delete(a.sessions, next)
 		if change {
@@ -278,6 +317,11 @@ func (a *authStore) auth(w http.ResponseWriter, r *http.Request, q M) (int, M) {
 		return 500, failure("会话保存失败")
 	}
 	setSession(w, r, next, age)
+	if wantToken {
+		res["token"] = next
+		res["expires_at"] = expire
+		res["expires_in"] = age
+	}
 	return 200, res
 }
 

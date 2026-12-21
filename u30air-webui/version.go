@@ -6,7 +6,8 @@ import (
 	"os"
 )
 
-const panelVersion = "1.0.0"
+const panelVersion = "1.1.0"
+const panelAPILevel = 1
 
 func init() {
 	registerCLI("version", versionCLI)
