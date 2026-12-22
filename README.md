@@ -132,4 +132,10 @@ On Linux, use Go 1.27.5 to run `sh standalone/check_go.sh`. It tests all three G
 
 ## License and acknowledgments
 
+## Mobile Companion App (`mobile-app/`)
+
+A lightweight Flutter companion app targeting **Android**, **iOS** (unsigned IPA for AltStore / SideStore / Sideloadly), and **HarmonyOS NEXT** (`-t lib/main_ohos.dart`) is included under `mobile-app/`. It provides device monitoring, VPN node switching, dual-SIM / eUICC management, SMS / VoWiFi calls with local recording & bilingual subtitle summaries, `u30air://` deep links, encrypted cross-phone config migration, and an optional self-hosted HTTPS update center configured at build time via `--dart-define=U30_UPDATE_MANIFEST_URL=...`.
+
+See `mobile-app/tool/release_all.py`, `mobile-app/tool/publish_app_release.py`, and `mobile-app/tool/build_ios_unsigned_ipa.sh` for repeatable build and release helpers.
+
 See the [project license](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md). The bundled [IMS service](optional/mu300-ims-go/LICENSE) is distributed under GPL-3.0. This project builds on [mu300-linux](https://github.com/dikeckaan/mu300-linux) and integrates [Mihomo](https://github.com/MetaCubeX/mihomo) and [lpac](https://github.com/estkme-group/lpac).
