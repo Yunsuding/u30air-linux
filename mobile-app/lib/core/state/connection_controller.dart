@@ -37,7 +37,8 @@ final Provider<PendingWriteStore> pendingWriteStoreProvider =
   (ref) => PendingWriteStore(ref.watch(secureVaultProvider)),
 );
 
-/// True when the app is in the foreground (AppLifecycleState.resumed).
+/// True while the app is on screen. Transient focus loss
+/// (AppLifecycleState.inactive) does not count as leaving the foreground.
 final StateProvider<bool> appLifecycleProvider =
     StateProvider<bool>((ref) => true);
 

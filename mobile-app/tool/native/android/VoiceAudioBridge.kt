@@ -16,6 +16,7 @@ import android.media.audiofx.NoiseSuppressor
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.view.WindowManager
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import io.flutter.embedding.engine.FlutterEngine
@@ -81,6 +82,8 @@ class VoiceAudioBridge(private val activity: Activity) {
     internal var lastIoError: String? = null
 
     internal var focusRequest: AudioFocusRequest? = null
+    @Volatile
+    internal var focusChangeListener: AudioManager.OnAudioFocusChangeListener? = null
     internal var hasAudioFocus: Boolean = false
     internal var modeChangedToComm: Boolean = false
     internal var captureThread: Thread? = null
@@ -140,6 +143,7 @@ class VoiceAudioBridge(private val activity: Activity) {
 
     fun dispose() {
         closeSessionInternal()
+        setKeepScreenOn(false)
         val cb = synchronized(stateLock) {
             val prev = pendingPermResult
             pendingPermResult = null
@@ -150,6 +154,24 @@ class VoiceAudioBridge(private val activity: Activity) {
         browserChannel?.setMethodCallHandler(null)
         audioChannel = null
         browserChannel = null
+    }
+
+    /** Auto-lock would background the app and drop the voice session. */
+    internal fun setKeepScreenOn(on: Boolean, onlyIfInactiveSession: SessionHandle? = null) {
+        val apply = Runnable {
+            if (onlyIfInactiveSession != null &&
+                (currentSession !== onlyIfInactiveSession || onlyIfInactiveSession.active.get())
+            ) {
+                return@Runnable
+            }
+            val flag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+            if (on) activity.window?.addFlags(flag) else activity.window?.clearFlags(flag)
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            apply.run()
+        } else {
+            mainHandler.post(apply)
+        }
     }
 
     private fun handleAudioCall(call: MethodCall, result: MethodChannel.Result) {
@@ -199,9 +221,11 @@ class VoiceAudioBridge(private val activity: Activity) {
                 }
                 try {
                     openSessionInternal(rate)
+                    setKeepScreenOn(true)
                     result.success(null)
                 } catch (e: Throwable) {
                     closeSessionInternal()
+                    setKeepScreenOn(false)
                     result.error("OPEN_FAILED", e.message ?: "无法打开原生语音通道", null)
                 }
             }
@@ -299,6 +323,7 @@ class VoiceAudioBridge(private val activity: Activity) {
 
             "closeSession" -> {
                 closeSessionInternal()
+                setKeepScreenOn(false)
                 result.success(null)
             }
 

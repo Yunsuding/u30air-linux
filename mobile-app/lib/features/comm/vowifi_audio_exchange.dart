@@ -91,6 +91,8 @@ mixin _VoWifiAudioExchangeMixin on _VoWifiAudioControllerBase {
           try {
             final discarded = await drainSer.runSerialized(() => _engine.drainMicPcm(maxBytes: maxBytes), timeout: const Duration(milliseconds: 400));
             zeroUint8List(discarded);
+          } on PlatformException catch (e) {
+            if (e.code == 'AUDIO_IO_FAILED') rethrow;
           } on Object {
             // Non-capturing armed uplink is always empty.
           }

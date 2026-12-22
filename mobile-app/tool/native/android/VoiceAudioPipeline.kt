@@ -116,6 +116,7 @@ internal fun VoiceAudioBridge.createCapturePipeline(
 }
 
 internal fun VoiceAudioBridge.failSessionAndStopPlayback(session: SessionHandle, msg: String) {
+    var failedNow = false
     synchronized(playLock) {
         if (!session.active.get()) return
         session.errorMessage = msg
@@ -134,7 +135,11 @@ internal fun VoiceAudioBridge.failSessionAndStopPlayback(session: SessionHandle,
         } catch (_: Throwable) {
         }
         session.active.set(false)
+        failedNow = true
         playLock.notifyAll()
+    }
+    if (failedNow) {
+        setKeepScreenOn(false, onlyIfInactiveSession = session)
     }
 }
 

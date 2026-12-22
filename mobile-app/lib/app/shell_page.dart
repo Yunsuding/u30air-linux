@@ -44,19 +44,20 @@ class AppShellPage extends ConsumerStatefulWidget {
 class _AppShellPageState extends ConsumerState<AppShellPage>
     with WidgetsBindingObserver {
   final PageController _pageController = PageController();
+  late final DeepLinkBridge _linkBridge;
   int _tabIndex = 0;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _linkBridge = ref.read(deepLinkBridgeProvider);
     Future.microtask(() async {
       if (!mounted) return;
       ref.read(connectionProvider.notifier).initialize();
       ref.read(appUpdateProvider.notifier).initialize();
-      final linkBridge = ref.read(deepLinkBridgeProvider);
-      linkBridge.setLinkListener(_handleDeepLink);
-      final initial = await linkBridge.getInitialLink();
+      _linkBridge.setLinkListener(_handleDeepLink);
+      final initial = await _linkBridge.getInitialLink();
       if (initial != null && mounted) {
         _handleDeepLink(initial);
       }
@@ -75,7 +76,8 @@ class _AppShellPageState extends ConsumerState<AppShellPage>
 
   @override
   void dispose() {
-    ref.read(deepLinkBridgeProvider).setLinkListener(null);
+    // `ref` is already unusable here (Riverpod throws after unmount).
+    _linkBridge.setLinkListener(null);
     WidgetsBinding.instance.removeObserver(this);
     _pageController.dispose();
     super.dispose();
@@ -83,6 +85,10 @@ class _AppShellPageState extends ConsumerState<AppShellPage>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    // `inactive` only means focus was lost (permission dialog, notification
+    // shade, app switcher) while still visible; keep the previous value so an
+    // ongoing voice session survives. Real backgrounding reports hidden/paused.
+    if (state == AppLifecycleState.inactive) return;
     final resumed = state == AppLifecycleState.resumed;
     ref.read(appLifecycleProvider.notifier).state = resumed;
   }

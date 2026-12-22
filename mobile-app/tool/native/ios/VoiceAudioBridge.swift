@@ -35,6 +35,7 @@ final class VoiceAudioBridge {
     private var expectedOutputUid: String?
     private var routeTrusted = false
     private var routeObserver: NSObjectProtocol?
+    private var interruptionObserver: NSObjectProtocol?
     private var muted = false
     private var running = false
     private var audioChannel: FlutterMethodChannel?
@@ -182,6 +183,8 @@ final class VoiceAudioBridge {
             }
             do {
                 try openSession(rate: rate)
+                // Auto-lock would background the app and drop the voice session.
+                setIdleTimerDisabled(true)
                 result(nil)
             } catch {
                 closeSession()
@@ -333,6 +336,15 @@ final class VoiceAudioBridge {
         ) { [weak self] note in
             self?.handleRouteChange(note)
         }
+        interruptionObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: session,
+            queue: nil
+        ) { [weak self] note in
+            guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  AVAudioSession.InterruptionType(rawValue: raw) == .began else { return }
+            self?.failSession(activeGen: activeGen, message: "系统来电或其他应用占用了音频，手机语音已中断")
+        }
 
         let frameSamples = AVAudioFrameCount(rate / 50)
         let chunkBytes = Int(frameSamples) * 2
@@ -419,7 +431,49 @@ final class VoiceAudioBridge {
         // Wait for applyRoute() to confirm a trusted output route before starting playerNode.
     }
 
+    private func setIdleTimerDisabled(_ disabled: Bool, onlyIfInactiveGen: UInt64? = nil) {
+        let apply = { [weak self] in
+            if let gen = onlyIfInactiveGen {
+                guard let self = self else { return }
+                let ok = self.queue.sync { !self.running && self.sessionGen == gen }
+                guard ok else { return }
+            } else if !disabled {
+                if let self = self {
+                    let active = self.queue.sync { self.running }
+                    if active { return }
+                }
+            }
+            UIApplication.shared.isIdleTimerDisabled = disabled
+        }
+        if Thread.isMainThread {
+            apply()
+        } else {
+            DispatchQueue.main.async(execute: apply)
+        }
+    }
+
+    /// Stops I/O and lets the next Dart drain/play call surface the error and disconnect.
+    private func failSession(activeGen: UInt64, message: String) {
+        var failedNow = false
+        queue.sync {
+            guard running, sessionGen == activeGen else { return }
+            lastIoError = message
+            routeTrusted = false
+            expectedRoute = nil
+            expectedOutputUid = nil
+            playGen &+= 1
+            queuedPlaySamples = 0
+            player?.stop()
+            running = false
+            failedNow = true
+        }
+        if failedNow {
+            setIdleTimerDisabled(false, onlyIfInactiveGen: activeGen)
+        }
+    }
+
     private func recordConvertFailure(activeGen: UInt64) {
+        var failedNow = false
         queue.sync {
             guard running, sessionGen == activeGen, !muted else { return }
             consecutiveConvertFailures += 1
@@ -432,7 +486,11 @@ final class VoiceAudioBridge {
                 queuedPlaySamples = 0
                 player?.stop()
                 running = false
+                failedNow = true
             }
+        }
+        if failedNow {
+            setIdleTimerDisabled(false, onlyIfInactiveGen: activeGen)
         }
     }
 
@@ -725,14 +783,13 @@ final class VoiceAudioBridge {
     }
 
     private func closeSession() {
-        let obs = queue.sync { () -> NSObjectProtocol? in
-            let prev = routeObserver
+        let observers = queue.sync { () -> [NSObjectProtocol] in
+            let prev = [routeObserver, interruptionObserver].compactMap { $0 }
             routeObserver = nil
+            interruptionObserver = nil
             return prev
         }
-        if let obs = obs {
-            NotificationCenter.default.removeObserver(obs)
-        }
+        observers.forEach { NotificationCenter.default.removeObserver($0) }
         let old = queue.sync { () -> (AVAudioEngine?, AVAudioPlayerNode?) in
             let prev = (engine, player)
             sessionGen &+= 1
@@ -754,6 +811,7 @@ final class VoiceAudioBridge {
             playFormat = nil
             return prev
         }
+        setIdleTimerDisabled(false)
         old.1?.stop()
         old.0?.inputNode.removeTap(onBus: 0)
         old.0?.stop()

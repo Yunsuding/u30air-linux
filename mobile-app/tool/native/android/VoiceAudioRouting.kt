@@ -28,42 +28,67 @@ internal fun VoiceAudioBridge.requestVoiceAudioFocus(): Boolean {
         .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
         .build()
+    var listenerRef: AudioManager.OnAudioFocusChangeListener? = null
+    val listener = AudioManager.OnAudioFocusChangeListener { change ->
+        if (focusChangeListener !== listenerRef) return@OnAudioFocusChangeListener
+        if (change != AudioManager.AUDIOFOCUS_LOSS &&
+            change != AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
+        ) {
+            return@OnAudioFocusChangeListener
+        }
+        val session = currentSession ?: return@OnAudioFocusChangeListener
+        failSessionAndStopPlayback(
+            session,
+            "系统来电或其他应用占用了音频，手机语音已中断"
+        )
+    }
+    listenerRef = listener
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
         val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
             .setAudioAttributes(attrs)
             .setWillPauseWhenDucked(false)
+            .setOnAudioFocusChangeListener(listener, mainHandler)
             .build()
         val status = audioManager.requestAudioFocus(req)
         if (status == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
             focusRequest = req
+            focusChangeListener = listener
             hasAudioFocus = true
         } else {
             focusRequest = null
+            focusChangeListener = null
             hasAudioFocus = false
         }
     } else {
         val status = audioManager.requestAudioFocus(
-            null,
+            listener,
             AudioManager.STREAM_VOICE_CALL,
             AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
         )
-        hasAudioFocus = (status == AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+        if (status == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+            focusChangeListener = listener
+            hasAudioFocus = true
+        } else {
+            focusChangeListener = null
+            hasAudioFocus = false
+        }
     }
     return hasAudioFocus
 }
 
 @Suppress("DEPRECATION")
 internal fun VoiceAudioBridge.abandonVoiceAudioFocus() {
-    if (!hasAudioFocus && focusRequest == null) return
+    if (!hasAudioFocus && focusRequest == null && focusChangeListener == null) return
     try {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             focusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
         } else if (hasAudioFocus) {
-            audioManager.abandonAudioFocus(null)
+            audioManager.abandonAudioFocus(focusChangeListener)
         }
     } catch (_: Throwable) {
     } finally {
         focusRequest = null
+        focusChangeListener = null
         hasAudioFocus = false
     }
 }

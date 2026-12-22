@@ -6,6 +6,7 @@ import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:u30air_app/core/models/device_profile.dart';
@@ -2390,6 +2391,41 @@ void main() {
       expect(wsB2.closed, isTrue);
       expect(wsB2.sentTexts.any((s) => s.contains('activityEnd')), isFalse);
       sCtrl.disarmSpeak();
+    });
+
+    test('non-capturing armed ignores non-fatal drain error but disconnects on AUDIO_IO_FAILED', () async {
+      final env = await _setupCall();
+      addTearDown(env.container.dispose);
+      final c = env.container;
+      await _startSessionA(c, env.transports);
+      final sCtrl = c.read(bilingualSpeakProvider.notifier);
+      final armRes = await sCtrl.armSpeak();
+      expect(armRes.ok, isTrue);
+      expect(sCtrl.phase, isNot(BilingualSpeakPhase.capturing));
+      env.engine.emitRoute(AudioRoute.unknown, paused: true);
+
+      var fatalDrain = false;
+      var nonFatalThrown = false;
+      env.engine.onDrainMic = () async {
+        if (fatalDrain) {
+          throw PlatformException(
+            code: 'AUDIO_IO_FAILED',
+            message: '系统来电或其他应用占用了音频，手机语音已中断',
+          );
+        }
+        nonFatalThrown = true;
+        throw StateError('transient non-fatal drain error');
+      };
+
+      await Future<void>.delayed(const Duration(milliseconds: 140));
+      expect(nonFatalThrown, isTrue);
+      expect(c.read(vowifiAudioProvider).isActive, isTrue);
+
+      fatalDrain = true;
+      await Future<void>.delayed(const Duration(milliseconds: 180));
+      expect(c.read(vowifiAudioProvider).isActive, isFalse);
+      expect(c.read(vowifiAudioProvider).error, contains('AUDIO_IO_FAILED'));
+      expect(env.engine.closeCalls, greaterThanOrEqualTo(1));
     });
   });
 

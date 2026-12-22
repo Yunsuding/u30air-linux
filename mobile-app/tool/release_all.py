@@ -87,6 +87,17 @@ def sha256_file(path: pathlib.Path) -> str:
 
 
 def build_android(app_root: pathlib.Path, dist_dir: pathlib.Path, version: str, manifest_url: str) -> None:
+    subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT_DIR / "patch_platforms.py"),
+            "--android",
+            "--root",
+            str(app_root),
+        ],
+        cwd=app_root,
+        check=True,
+    )
     cmd = ["cmd", "/c", "flutter"] if sys.platform == "win32" else ["flutter"]
     cmd += ["build", "apk", "--release", "--split-per-abi"]
     if manifest_url:
@@ -314,6 +325,7 @@ def main(argv: list[str] | None = None) -> int:
                 "mobile-app/tool/test_publish_app_release.py",
                 "mobile-app/tool/test_publish_sidestore_source.py",
                 "mobile-app/tool/test_patch_branding.py",
+                "mobile-app/tool/test_patch_platforms.py",
                 "mobile-app/tool/test_release_all.py",
             ],
             cwd=repo_root,

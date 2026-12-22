@@ -85,6 +85,13 @@ def prepare_android_manifest_bytes(manifest_path: pathlib.Path) -> bytes:
     meta.set(f"{{{ANDROID_NS}}}resource", "@xml/u30_update_file_paths")
     main_act = app.find(f"activity[@{name_attr}='.MainActivity']")
     if main_act is not None:
+        # The app routes u30air:// itself (io.u30air/deep_link). Flutter's built-in handler
+        # would also push the link as a route and stack a second app shell.
+        dl_name = "flutter_deeplinking_enabled"
+        dl_meta = main_act.find(f"meta-data[@{name_attr}='{dl_name}']")
+        if dl_meta is None:
+            dl_meta = ET.SubElement(main_act, "meta-data", {name_attr: dl_name})
+        dl_meta.set(f"{{{ANDROID_NS}}}value", "false")
         has_scheme = False
         for filt in main_act.findall("intent-filter"):
             data_el = filt.find("data")
@@ -220,6 +227,8 @@ def patch_ios_plist_data(plist_path: pathlib.Path) -> bytes:
             "CFBundleURLSchemes": ["u30air"],
         })
     data["CFBundleURLTypes"] = url_types
+    # u30air:// is routed by VoiceAudioBridge; keep Flutter from also pushing it as a route.
+    data["FlutterDeepLinkingEnabled"] = False
     return plistlib.dumps(data, sort_keys=True)
 
 
