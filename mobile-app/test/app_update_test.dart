@@ -8,6 +8,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:u30air_app/core/config/app_build_info.dart';
 import 'package:u30air_app/core/platform/platform_adapters.dart';
 import 'package:u30air_app/core/state/connection_controller.dart';
 import 'package:u30air_app/features/more/more_page.dart';
@@ -85,16 +86,17 @@ class _FakeConn extends ConnectionController {
 
 UpdateManifest _sampleManifest({
   String version = '1.3.0',
-  int build = 9,
+  int? build,
   String? sha,
   int size = 12,
 }) {
+  final effectiveBuild = build ?? (AppBuildInfo.buildNumber + 1);
   final validSha = sha ?? sha256.convert(utf8.encode('hello-apk-ok')).toString();
   return UpdateManifest(
     schemaVersion: 1,
     appName: 'U30Air',
     version: version,
-    buildNumber: build,
+    buildNumber: effectiveBuild,
     minSupportedBuild: 1,
     publishedAt: '2026-12-22T15:00:00Z',
     releaseNotes: '1. 新增自动更新\n2. 提升稳定性',
@@ -239,7 +241,7 @@ void main() {
       'schemaVersion': 1,
       'appName': 'U30Air',
       'version': '1.3.0',
-      'buildNumber': 9,
+      'buildNumber': AppBuildInfo.buildNumber + 1,
       'minSupportedBuild': 1,
       'publishedAt': '2026-12-22T15:00:00Z',
       'releaseNotes': 'Update notes',
