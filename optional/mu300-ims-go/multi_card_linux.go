@@ -184,7 +184,7 @@ func (r *atFifoReader) isdrCandidates(ctx context.Context) [][]byte {
 	return out
 }
 
-func (r *atFifoReader) withISDR(ctx context.Context, fn func(string, int) error) error {
+func (r *atFifoReader) withISDR(ctx context.Context, fn func(string, int) (bool, error)) error {
 	if err := r.ensureSimReadyLocked(ctx); err != nil {
 		return errProfileGuard
 	}
@@ -212,7 +212,12 @@ func (r *atFifoReader) withISDR(ctx context.Context, fn func(string, int) error)
 		return errProfileGuard
 	}
 	r.isdrAID = bytes.Clone(openedAID)
-	defer r.closeChannelLocked(ctx, ch)
+	skipClose := false
+	defer func() {
+		if !skipClose {
+			r.closeChannelLocked(ctx, ch)
+		}
+	}()
 	data, err := profileStore(ctx, ch, []byte(profileGetEID), r.sendATLocked)
 	if err != nil {
 		return err
@@ -221,18 +226,20 @@ func (r *atFifoReader) withISDR(ctx context.Context, fn func(string, int) error)
 	if err != nil {
 		return err
 	}
-	return fn(eid, ch)
+	var fnErr error
+	skipClose, fnErr = fn(eid, ch)
+	return fnErr
 }
 
 func (r *atFifoReader) profileList(ctx context.Context) (view profileInventory, err error) {
-	err = r.withISDR(ctx, func(eid string, ch int) error {
+	err = r.withISDR(ctx, func(eid string, ch int) (bool, error) {
 		data, e := profileStore(ctx, ch, []byte(profileGetList), r.sendATLocked)
 		if e != nil {
-			return e
+			return false, e
 		}
 		view, e = parseProfileList(data)
 		view.eid = eid
-		return e
+		return false, e
 	})
 	return view, err
 }
@@ -241,51 +248,68 @@ func (r *atFifoReader) enableProfile(ctx context.Context, expectedEID, id string
 	if r.slot != 2 || r.selector == nil || !r.selector.switching.Load() || !r.selector.allowed[id] {
 		return errProfileGuard
 	}
-	return r.withISDR(ctx, func(eid string, ch int) error {
+	refreshed := false
+	err := r.withISDR(ctx, func(eid string, ch int) (bool, error) {
 		if eid != expectedEID {
-			return errProfileGuard
+			return false, errProfileGuard
 		}
 		data, err := profileEnableRequestWithRefresh(id, true)
 		if err != nil {
-			return err
+			return false, err
 		}
 		reply, err := profileStore(ctx, ch, data, r.sendATLocked)
 		if err != nil {
-			return errProfileUncertain
+			return false, errProfileUncertain
 		}
 		code, perr := parseProfileEnableReply(reply)
 		if perr != nil {
-			return errProfileUncertain
+			return false, errProfileUncertain
 		}
 		if code == 0 {
-			return nil
+			// Skip AT+CCHC right after refresh=true succeeds so we do not collide
+			// with the eUICC proactive REFRESH / UICC RESET window.
+			refreshed = true
+			return true, nil
 		}
 		if code >= 1 && code <= 4 {
-			return fmt.Errorf("%w (%d)", errProfileRefused, code)
+			return false, fmt.Errorf("%w (%d)", errProfileRefused, code)
 		}
 		if code != 5 && code != 6 {
-			return errProfileUncertain
+			return false, errProfileUncertain
 		}
 		dataNoRefresh, err := profileEnableRequestWithRefresh(id, false)
 		if err != nil {
-			return err
+			return false, err
 		}
 		reply2, err := profileStore(ctx, ch, dataNoRefresh, r.sendATLocked)
 		if err != nil {
-			return errProfileUncertain
+			return false, errProfileUncertain
 		}
 		code2, perr2 := parseProfileEnableReply(reply2)
 		if perr2 != nil {
-			return errProfileUncertain
+			return false, errProfileUncertain
 		}
 		if code2 == 0 {
-			return nil
+			return false, nil
 		}
 		if code2 < 1 || code2 > 6 {
-			return errProfileUncertain
+			return false, errProfileUncertain
 		}
-		return fmt.Errorf("%w (%d)", errProfileRefused, code2)
+		return false, fmt.Errorf("%w (%d)", errProfileRefused, code2)
 	})
+	if err != nil {
+		return err
+	}
+	if refreshed && r.refreshSettle > 0 {
+		timer := time.NewTimer(r.refreshSettle)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return errProfileUncertain
+		case <-timer.C:
+		}
+	}
+	return nil
 }
 
 // Avoid leaving a request in a FIFO with no reader, following a symlink,

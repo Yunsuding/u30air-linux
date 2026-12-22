@@ -270,13 +270,19 @@ func euEID(s euSession, expected string) (string, error) {
 	return value, nil
 }
 
+func euCanResetErr(msg string) bool {
+	low := strings.ToLower(msg)
+	return strings.Contains(msg, "无响应") || strings.Contains(msg, "超时") ||
+		strings.Contains(low, "timed out") || strings.Contains(low, "timeout")
+}
+
 func euOverview(s euSession, slot int) M {
 	info := s.run(35, "chip", "info")
 	data := obj(info["data"])
 	eid := str(data["eidValue"])
 	if !truth(info["ok"]) || !euIDRE.MatchString(eid) {
 		msg := simFirst(info["error"], "当前卡槽未检测到可用 eUICC 芯片")
-		return M{"ok": 0, "slot": slot, "is_euicc": false, "can_reset": strings.Contains(msg, "无响应"), "error": msg}
+		return M{"ok": 0, "slot": slot, "is_euicc": false, "can_reset": euCanResetErr(msg), "error": msg}
 	}
 	res := s.run(35, "profile", "list")
 	records, valid := euProfiles(res)

@@ -506,7 +506,8 @@ func euWith(slot int, progress euProgress, noReset bool, fn func(euSession) M) M
 	defer unlock()
 	s, err := euOpen(slot, progress, noReset)
 	if err != nil {
-		return M{"ok": 0, "is_euicc": false, "slot": slot, "error": err.Error()}
+		msg := err.Error()
+		return M{"ok": 0, "is_euicc": false, "slot": slot, "can_reset": euCanResetErr(msg), "error": msg}
 	}
 	defer s.close()
 	return fn(s)
@@ -581,9 +582,19 @@ func euReset(slot int, verify bool) M {
 		if simActive() != 3-slot || euSwitchBusy(pathFor) {
 			return fail("无法确认备用卡槽，已停止复位")
 		}
-		out, err := simATLocked(slot, cmd, 8, 6)
+		out, err := simATLocked(slot, cmd, 12, 6)
 		steps = append(steps, M{"cmd": cmd, "reply": simClip(out, 120)})
-		if err != nil || !slices.Contains(strings.Split(out, "\n"), "OK") {
+		confirmed := err == nil && slices.Contains(strings.Split(out, "\n"), "OK")
+		if !confirmed && cmd == "AT+CFUN=0" {
+			if simActive() != 3-slot || euSwitchBusy(pathFor) {
+				return fail("无法确认备用卡槽，已停止复位")
+			}
+			// A wedged SIM2 UICC may power down without emitting the final OK.
+			cfun, cerr := simATLocked(slot, "AT+CFUN?", 4, 6)
+			steps = append(steps, M{"cmd": "AT+CFUN?", "reply": simClip(cfun, 120)})
+			confirmed = cerr == nil && slices.Contains(strings.Split(cfun, "\n"), "OK") && strings.Contains(cfun, "+CFUN: 0")
+		}
+		if !confirmed {
 			return fail("卡槽复位未确认 (" + cmd + ")")
 		}
 		if testRoot == "" {
@@ -823,7 +834,12 @@ func euChange(slot int, verb string, q M, postDownload, autoReset bool) (res M) 
 		simProbe(slot, false, true)
 	}
 	euOpLog(opID, "euicc_refresh", "正在重新读取 eUICC 号码列表并刷新本地缓存...", 0)
-	view := euView(slot, true)
+	var view M
+	if slot == 2 && voPending() {
+		view = voQuietOverview(slot)
+	} else {
+		view = euView(slot, true)
+	}
 	if truth(view["ok"]) {
 		euState.Lock()
 		at := euState.at[slot]
@@ -1171,7 +1187,17 @@ func euAPI(method string, q M) M {
 	}
 	defer release()
 	if slot == 2 && (voPending() || len(arr(voLive()["lines"])) > 0) {
-		return failure("请先停止多号码待机并核实副卡状态")
+		allowPendingReset := false
+		if verb == "sim_reset" && voPending() {
+			live := voLive()
+			if len(arr(live["lines"])) == 0 && num(live["pid"], 0) == 0 {
+				svc, _ := runCmd(4*time.Second, "systemctl", "is-active", voUnit)
+				allowPendingReset = svc == "inactive" || svc == "failed"
+			}
+		}
+		if !allowPendingReset {
+			return failure("请先停止多号码待机并核实副卡状态")
+		}
 	}
 	switch verb {
 	case "enable", "disable", "delete", "sim_reset":

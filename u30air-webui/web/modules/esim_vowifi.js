@@ -487,7 +487,7 @@ async function loadEsimOverview(force = false, afterDownload = false, quietSwr =
       esimOverviewCache = null;
       sim2Standby.update(res?.sim2_standby, revision);
       renderEsimStandbyProtection();
-      renderEsimErrorState(slot, (res && res.error) || '当前卡槽未检测到 eUICC 白卡芯片');
+      renderEsimErrorState(slot, (res && res.error) || '当前卡槽未检测到 eUICC 白卡芯片', !!res?.can_reset);
       if (force) showToast((res && res.error) || '未检测到 eUICC 芯片', false);
     }
   } finally {
@@ -521,7 +521,7 @@ function refreshEsimAfterWrite(slot, overview, reqSeq) {
   return loadEsimOverview(true);
 }
 
-function renderEsimErrorState(slot, errMsg) {
+function renderEsimErrorState(slot, errMsg, canReset = false) {
   clearEsimSwrTimer();
   slot = normalizeEsimSlot(slot);
   if (!slot) return;
@@ -560,11 +560,15 @@ function renderEsimErrorState(slot, errMsg) {
   if (smdp) smdp.value = '';
   const listEl = document.getElementById('esim-profiles-list');
   if (listEl) {
+    const resetHtml = (canReset && slot === 2 && !esimStandbyLocked(slot))
+      ? `<div class="pt-2"><button type="button" data-sim2-write data-action="resetStandbyEsimSlot" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-amber-950/60 text-amber-300 border border-slate-700 text-xs font-semibold transition">复位待机副卡（不影响主卡上网）</button></div>`
+      : '';
     listEl.innerHTML = `
       <div class="p-6 rounded-2xl bg-rose-950/20 border border-rose-500/30 text-center space-y-2">
         <div class="text-rose-300 font-bold text-sm">⚠️ SIM ${slot} 当前不可管理 eSIM</div>
         <div class="text-slate-400 text-xs font-mono">${escapeHtml(errMsg)}</div>
         <div class="text-[11px] text-slate-500">请确认已在上方下拉框选择插有小白卡 / 9eSIM / ESTK 的卡槽（默认为改装后的 SIM 2）。</div>
+        ${resetHtml}
       </div>
     `;
   }

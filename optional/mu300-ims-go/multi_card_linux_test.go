@@ -145,6 +145,7 @@ func TestProfileReaderEndToEnd(t *testing.T) {
 		t.Run(fmt.Sprintf("lost_reply_%t", lost), func(t *testing.T) {
 			root := t.TempDir()
 			r := newATFIFOReaderAt(2, root)
+			r.refreshSettle = 5 * time.Millisecond
 			r.selector = newProfileSelector([]string{profileA, profileB}, &voiceHub{})
 			r.selector.marker = filepath.Join(root, profilePendingPath)
 			r.expectedICCID = profileB
@@ -219,8 +220,10 @@ func TestProfileReaderEndToEnd(t *testing.T) {
 			steps := append([]step{a}, begin...)
 			steps = append(steps, list("01", "00"), closeChannel)
 			steps = append(steps, begin...)
-			steps = append(steps, enable, closeChannel)
-			if !lost {
+			if lost {
+				steps = append(steps, enable, closeChannel)
+			} else {
+				steps = append(steps, enable)
 				steps = append(steps, b)
 				steps = append(steps, begin...)
 				steps = append(steps, list("00", "01"), closeChannel, b, b,
@@ -524,5 +527,99 @@ func TestProfileEnableReplyCodeHandling(t *testing.T) {
 	}
 	if err := runCase(t, []string{"BF31038001059000", "BF31038001079000"}); !errors.Is(err, errProfileUncertain) {
 		t.Fatalf("out-of-range fallback code 7: expected errProfileUncertain, got %v", err)
+	}
+}
+
+func TestProfileEnableRefreshSkipsCloseAndSettles(t *testing.T) {
+	if def := newATFIFOReader(2).refreshSettle; def < time.Second {
+		t.Fatalf("expected default refreshSettle >= 1s, got %v", def)
+	}
+	for _, tc := range []struct {
+		name      string
+		reply     string
+		settle    time.Duration
+		cancelAt  time.Duration
+		wantErr   error
+		minElapsed time.Duration
+	}{
+		{name: "sw_9000", reply: "BF31038001009000", settle: 40 * time.Millisecond, minElapsed: 35 * time.Millisecond},
+		{name: "sw_910b", reply: "BF3103800100910B", settle: 40 * time.Millisecond, minElapsed: 35 * time.Millisecond},
+		{name: "ctx_cancelled_during_settle", reply: "BF31038001009000", settle: 200 * time.Millisecond, cancelAt: 25 * time.Millisecond, wantErr: errProfileUncertain},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			r := newATFIFOReaderAt(2, root)
+			r.refreshSettle = tc.settle
+			slot := filepath.Join(root, "run", "mu300", "sim-slot")
+			_ = os.MkdirAll(filepath.Dir(slot), 0700)
+			_ = os.WriteFile(slot, []byte("0\n"), 0600)
+			_ = os.MkdirAll(r.atDir, 0700)
+			if err := syscall.Mkfifo(r.cmdFIFO, 0600); err != nil {
+				t.Fatal(err)
+			}
+			f, err := os.OpenFile(r.cmdFIFO, os.O_RDWR, 0600)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+
+			s := newProfileSelector([]string{profileA, profileB}, &voiceHub{})
+			s.switching.Store(true)
+			r.selector = s
+
+			type step struct{ cmd, reply string }
+			apdu := func(cmd, reply string) step {
+				return step{fmt.Sprintf(`AT+CGLA=1,%d,"%s"`, len(cmd), cmd), fmt.Sprintf(`+CGLA: %d,"%s"`, len(reply), reply)}
+			}
+			steps := []step{
+				{"AT+CPIN?", "+CPIN: READY"},
+				{fmt.Sprintf(`AT+CCHO="%s"`, isdRAID), "+CCHO: 1"},
+				apdu("81E2910006BF3E035C015A00", "BF3E125A10890123456789999999999999999999999000"),
+				apdu("81E2910014BF3111A00C5A0A980000000000000200F18101FF00", tc.reply),
+			}
+			done := make(chan int, 1)
+			go func() {
+				i := 0
+				defer func() { done <- i }()
+				sc := bufio.NewScanner(f)
+				for sc.Scan() && sc.Text() != "" {
+					parts := strings.Fields(sc.Text())
+					reply := "ERROR"
+					if i < len(steps) && parts[2] == steps[i].cmd {
+						reply = steps[i].reply
+					} else {
+						t.Errorf("unexpected cmd at %d: %q", i, parts[2])
+					}
+					i++
+					_ = os.WriteFile(parts[1]+".part", []byte(reply+"\n"), 0600)
+					_ = os.Rename(parts[1]+".part", parts[1])
+				}
+			}()
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.cancelAt > 0 {
+				time.AfterFunc(tc.cancelAt, cancel)
+			}
+			start := time.Now()
+			err = r.enableProfile(ctx, "89012345678999999999999999999999", profileB)
+			elapsed := time.Since(start)
+			_ = f.Close()
+			if got := <-done; got != len(steps) {
+				t.Fatalf("ran %d of %d commands (AT+CCHC must be skipped on refresh=true success)", got, len(steps))
+			}
+			if tc.wantErr != nil {
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("expected error %v, got %v", tc.wantErr, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if elapsed < tc.minElapsed {
+				t.Fatalf("expected settle wait >= %v, got %v", tc.minElapsed, elapsed)
+			}
+		})
 	}
 }

@@ -2961,7 +2961,7 @@
       "gid": 0,
       "type": "file",
       "size": 13959328,
-      "sha256": "923424827d3d84f33fdd3d1804ae1d05e006e2942a71fca609363639b99b632a"
+      "sha256": "909e32dc196c2fe102d4782dfd808b9d94267d5d254baa727c699a687bec5a9e"
     },
     {
       "device_path": "/etc/systemd/system/mu300-vowifi.service",

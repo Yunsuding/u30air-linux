@@ -42,6 +42,7 @@ type atFifoReader struct {
 	atDir         string
 	cmdFIFO       string
 	atLockDir     string
+	refreshSettle time.Duration
 	seqMu         sync.Mutex
 }
 
@@ -61,8 +62,9 @@ func newATFIFOReaderAt(slot int, root string) *atFifoReader {
 		root:      root,
 		slot:      slot,
 		atDir:     atDir,
-		cmdFIFO:   filepath.Join(atDir, "cmd"),
-		atLockDir: filepath.Join(atDir, "lock"),
+		cmdFIFO:       filepath.Join(atDir, "cmd"),
+		atLockDir:     filepath.Join(atDir, "lock"),
+		refreshSettle: 1500 * time.Millisecond,
 	}
 }
 
@@ -371,9 +373,9 @@ func (r *atFifoReader) openChannelLocked(ctx context.Context, aid []byte) (int, 
 
 func (r *atFifoReader) closeChannelLocked(ctx context.Context, ch int) {
 	if ch > 0 {
-		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
-		_, _ = r.sendATLocked(cctx, fmt.Sprintf("AT+CCHC=%d", ch), 4)
+		_, _ = r.sendATLocked(cctx, fmt.Sprintf("AT+CCHC=%d", ch), 3)
 	}
 }
 

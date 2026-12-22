@@ -197,7 +197,7 @@ func (s *profileSelector) selectLocked(ctx context.Context, id string, card prof
 
 	// A successful ES10c result can precede the modem's automatic REFRESH.
 	// Poll only reads. Never retry EnableProfile, toggle SFUN or reset a slot.
-	wait, cancel := context.WithTimeout(ctx, 8*time.Second)
+	wait, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	for {
 		got, err := card.activeProfile(wait)
@@ -210,7 +210,7 @@ func (s *profileSelector) selectLocked(ctx context.Context, id string, card prof
 		select {
 		case <-wait.Done():
 			return errProfileUncertain
-		case <-time.After(250 * time.Millisecond):
+		case <-time.After(400 * time.Millisecond):
 		}
 	}
 	after, err := card.profileList(ctx)

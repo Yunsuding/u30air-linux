@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -203,5 +204,118 @@ func TestVoProfileCIDLengthsAndTrailingF(t *testing.T) {
 	}
 	if got := voProfileCID("89445012345678901FFF"); got != "" {
 		t.Fatalf("expected 17-digit ICCID rejected, got %q", got)
+	}
+}
+
+func TestPendingLockAllowsStoppedSimResetOnly(t *testing.T) {
+	simSandbox(t)
+	commFixture(t, voPendingSwitch, M{"version": 1, "slot": 2})
+	commFixture(t, "/run/mu300-at4/cmd", "")
+	origQuiet := voQuietOpen
+	origOpen := euOpen
+	t.Cleanup(func() {
+		voQuietOpen = origQuiet
+		euOpen = origOpen
+	})
+	voQuietOpen = func(slot int) (euSession, error) {
+		if slot != 2 {
+			t.Fatal("unexpected slot", slot)
+		}
+		return &euScript{t: t, steps: []M{euChip(), euRows(euActiveRow(), euIdleRow()), euRows()}}, nil
+	}
+	euOpen = func(slot int, progress euProgress, noReset bool) (euSession, error) {
+		t.Fatal("euOpen must not be used during pending sim_reset refresh")
+		return nil, nil
+	}
+
+	// 1. Active VoWiFi must reject sim_reset while voPending is set.
+	svcState := "active"
+	var cmds []string
+	commandMock = func(_ time.Duration, _ []byte, bin string, args ...string) (string, error) {
+		if bin == "systemctl" {
+			if len(args) > 0 && args[0] == "start" {
+				t.Fatal("sim_reset must never start VoWiFi")
+			}
+			if svcState == "active" {
+				return "active", nil
+			}
+			return svcState, errors.New("stopped")
+		}
+		if bin == simATBin {
+			at := args[len(args)-1]
+			cmds = append(cmds, at)
+			switch at {
+			case "AT+CLCC":
+				return "OK", nil
+			case "AT+CFUN=0":
+				return "", errors.New("AT command timeout")
+			case "AT+CFUN?":
+				return "+CFUN: 0\nOK", nil
+			case "AT+SFUN=2":
+				return "OK", nil
+			case "AT+CPIN?":
+				return "+CPIN: READY\nOK", nil
+			case "AT+CCID":
+				return "+CCID: \"" + euTestA + "\"\nOK", nil
+			case "AT+CIMI":
+				return "234150000000000\nOK", nil
+			case "AT+CRSM=178,12032,1,4,0":
+				return "+CRSM: 144,0,\"61124F10A0000005591010FFFFFFFF8900000100\"\nOK", nil
+			default:
+				return "+CRSM: 106,131\nOK", nil
+			}
+		}
+		t.Fatalf("unexpected command %s %v", bin, args)
+		return "", nil
+	}
+	if r := euAPI("euicc.sim_reset", M{"slot": 2}); truth(r["ok"]) {
+		t.Fatalf("expected sim_reset blocked while VoWiFi active, got %v", r)
+	}
+	if len(cmds) != 0 {
+		t.Fatalf("unexpected AT commands while active: %v", cmds)
+	}
+
+	// 2. Stopped VoWiFi with live pid > 0 still rejects sim_reset.
+	svcState = "inactive"
+	commFixture(t, "/proc/4242", "")
+	commFixture(t, voState, M{"pid": 4242, "state": "connecting", "slot": 2})
+	if r := euAPI("euicc.sim_reset", M{"slot": 2}); truth(r["ok"]) {
+		t.Fatalf("expected sim_reset blocked while live pid exists, got %v", r)
+	}
+	_ = os.Remove(pathFor("/proc/4242"))
+	_ = os.Remove(pathFor(voState))
+
+	// 3. Mutating verbs remain strictly blocked while voPending is set.
+	for _, verb := range []string{"enable", "disable", "delete", "nickname", "set_smdp"} {
+		r := euAPI("euicc."+verb, M{"slot": 2, "iccid": euTestA, "nickname": "x", "smdp": "test.invalid"})
+		if truth(r["ok"]) || !strings.Contains(str(r["error"]), "停止多号码待机") {
+			t.Fatalf("expected %s blocked while voPending, got %v", verb, r)
+		}
+	}
+
+	// 4. Stopped VoWiFi allows sim_reset, recovers via AT+CFUN? check after AT+CFUN=0 timeout,
+	//    returns refreshed quiet overview, and preserves voPending marker.
+	r := euAPI("euicc.sim_reset", M{"slot": 2})
+	if !truth(r["ok"]) {
+		t.Fatalf("expected stopped sim_reset to succeed, got %v", r)
+	}
+	if !voPending() {
+		t.Fatal("sim_reset must preserve ims-profile-pending.json until explicit unlock")
+	}
+	if !slices.Equal(cmds[:5], []string{"AT+CLCC", "AT+CFUN=0", "AT+CFUN?", "AT+SFUN=2", "AT+CPIN?"}) {
+		t.Fatalf("unexpected reset AT sequence: %v", cmds)
+	}
+	if ov := obj(r["overview"]); !truth(ov["ok"]) || !truth(ov["profiles_ok"]) {
+		t.Fatalf("expected refreshed quiet overview, got %v", ov)
+	}
+
+	// 5. euOverview reports can_reset=true for timeout errors.
+	timeoutSession := &euScript{t: t, steps: []M{failure("AT 命令响应超时 (euicc_init)")}}
+	ov := euOverview(timeoutSession, 2)
+	if truth(ov["ok"]) || !truth(ov["can_reset"]) {
+		t.Fatalf("expected can_reset=true on timeout error, got %v", ov)
+	}
+	if !euCanResetErr("AT timeout") || !euCanResetErr("request timed out") || euCanResetErr("无效卡槽") {
+		t.Fatal("unexpected euCanResetErr result")
 	}
 }
