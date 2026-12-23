@@ -1,17 +1,24 @@
 # U30Air Linux Mobile App (`mobile-app/`)
 
-Cross-platform Flutter companion client targeting **Android**, **iOS (unsigned IPA for self-signing)**, and **HarmonyOS NEXT 7.0 (`ohos/` adapter architecture)**.
+Cross-platform Flutter companion client (current version **`v1.2.7+10`**) targeting **Android**, **iOS (unsigned IPA for self-signing)**, and **HarmonyOS NEXT (`-t lib/main_ohos.dart`)**.
 
-Zero personal domains, IP addresses, Wi-Fi SSIDs, or proxy node names are hardcoded in this directory.
+Zero personal domains, IP addresses, Wi-Fi SSIDs, proxy node names, or signing keys are hardcoded or published in this directory.
+
+## Key Capabilities
+
+- **Multi-device & offline-first UX**: Multi-endpoint probing/failover with `sessionEpoch` isolation, device-scoped SWR local snapshots (Overview, VPN, eSIM), and persistent 3-way theme (`system` / `light` / `dark`).
+- **Network, power & operations**: Overview dashboard, VPN node switching & service restart, Tailscale status, dual-SIM / cellular controls, eUICC QR provisioning, SMS inbox with local keyword filtering, mark-all-read, and push retry/diagnostics.
+- **VoWiFi voice, recording & bilingual translation**: Full-duplex VoWiFi calls resilient to transient `AppLifecycleState.inactive` focus loss (permission dialogs, notification shade), keep-screen-on during voice sessions (Android/iOS), Android/iOS audio interruption auto-disconnect & cleanup, local WAV recording/playback/re-transcribe/share, and real-time bilingual translation with PTT speaking & summary copy.
+- **Links, migration & updates**: `u30air://` deep-link routing (`flutter_deeplinking_enabled="false"` / `FlutterDeepLinkingEnabled=False` so Flutter does not push duplicate shells), `U30CFG1` encrypted cross-phone config backup (PBKDF2-HMAC-SHA256 + HMAC-CTR + Encrypt-then-MAC, excluding passwords/tokens), and an optional self-hosted HTTPS update center & SideStore source configured at build time via `--dart-define=U30_UPDATE_MANIFEST_URL=...`.
 
 ## Connecting Without Installing Tailscale on Phones
 
 1. **Remote (Recommended): Own-Domain HTTPS**
    - Point your domain (reverse proxy / Tunnel / ACME cert) to the device's `u30air-panel` listener.
    - Add the domain to `U30_ALLOWED_HOSTS` on the device so the `Host` guard permits requests.
-   - Mobile devices connect over standard OS-trusted HTTPS — works identically on Android, iOS, and HarmonyOS NEXT 7.0 **without Tailscale installed**.
+   - Mobile devices connect over standard OS-trusted HTTPS — works identically on Android, iOS, and HarmonyOS NEXT **without Tailscale installed**.
 2. **Local / Offline: Built-in Native HTTPS (`:8443`)**
-   - `u30air-panel` now listens on `:8443` by default (keeping `:8080` for local health checks).
+   - `u30air-panel` listens on `:8443` by default (keeping `:8080` for local management/health checks).
    - If `/etc/mu300/tls/cert.pem` and `/etc/mu300/tls/key.pem` exist, they are loaded and hot-reloaded automatically.
    - Otherwise, `u30air-panel` generates a persistent ECDSA P-256 self-signed certificate. Retrieve its SHA-256 fingerprint out-of-band via SSH:
      ```bash
@@ -21,30 +28,50 @@ Zero personal domains, IP addresses, Wi-Fi SSIDs, or proxy node names are hardco
 3. **Optional Reverse-Proxy Header**
    - `ServerEndpoint.customHeaders` supports adding a custom access header when fronting your own domain behind a gateway.
 
-## Build Workflows
+## Build & Release Workflows
 
-### Android Release APK (Android & HarmonyOS 4.x)
-Automated via `.github/workflows/mobile-app.yml` (`android-and-tests`). Locally (with Flutter `>=3.27.0`, JDK 17, Android SDK):
+### Android Release APK (Split-ABI)
+Locally (with Flutter `>=3.27.0`, JDK 17, Android SDK & NDK `27.0.12077973`):
 ```bash
 cd mobile-app
 flutter create --platforms=android --org io.u30air --project-name u30air_app /tmp/u30_scaffold
 cp -R /tmp/u30_scaffold/android ./android
-python3 tool/patch_platforms.py --android
-flutter pub get && flutter analyze && flutter test && flutter build apk --release
+python3 tool/patch_platforms.py --android --root .
+python3 tool/patch_branding.py --android --root .
+flutter pub get && flutter analyze && flutter test -j 4
+flutter build apk --release --split-per-abi
 ```
+- `tool/patch_platforms.py --android` injects native Kotlin bridges (`tool/native/android/*.kt`), `FileProvider`, `REQUEST_INSTALL_PACKAGES`, pinned `ndkVersion`, and `flutter_deeplinking_enabled="false"`.
+- Keep signing credentials in a local gitignored `android/key.properties` referencing a keystore outside the repository; clean checkouts fall back to debug signing.
 
 ### iOS Unsigned IPA (Self-Signing)
-Automated via `.github/workflows/mobile-app.yml` (`ios-unsigned-ipa` on `macos-latest`):
-- Builds `build/ios/iphoneos/Runner.app` with `flutter build ios --release --no-codesign`
-- Wraps into `Payload/Runner.app` and zips to `u30air-ios-unsigned.ipa`
-- Install with AltStore, SideStore, Sideloadly, or TrollStore (note: `NSAllowsLocalNetworking` allows local LAN traffic; prefer HTTPS for remote access).
+On macOS with Xcode & Flutter installed:
+```bash
+bash mobile-app/tool/build_ios_unsigned_ipa.sh
+```
+- Runs `tool/patch_platforms.py --ios` (sets `FlutterDeepLinkingEnabled=False`, injects `tool/native/ios/VoiceAudioBridge.swift`, updates `Info.plist`/`AppDelegate.swift`/`project.pbxproj`) and `tool/patch_branding.py --ios`.
+- Builds `flutter build ios --release --no-codesign`, wraps `Payload/Runner.app`, and outputs `build/ios/u30air-ios-unsigned.ipa`.
+- Install with AltStore, SideStore, Sideloadly, or TrollStore (`NSAllowsLocalNetworking` permits LAN traffic; prefer HTTPS for remote access).
 
-### HarmonyOS NEXT 7.0 (`ohos/`)
-All platform-specific capabilities are isolated behind abstract Dart interfaces in `lib/core/platform/platform_adapters.dart`:
-- `SecureVault` → bind ArkTS HUKS `MethodChannel` on `ohos/`
-- `QrScannerBridge` → bind HarmonyOS ScanKit on `ohos/`
-- `VoiceAudioEngine` → bind `OHAudio` low-latency PCM engine on `ohos/`
-- `ExternalBrowserBridge` → bind `Want` / system browser launcher on `ohos/`
-- `TransportTunnelAdapter` → optional extension seam if a userspace tunnel is ever added
+### HarmonyOS NEXT (`-t lib/main_ohos.dart`)
+Platform capabilities are isolated behind abstract Dart interfaces in `lib/core/platform/platform_adapters.dart`, with ArkTS bridge implementations under `tool/native/ohos/`:
+- `EntryAbility.ets` (engine attach & `u30air://` `want.uri` routing)
+- `VoiceAudioBridgePlugin.ets` (`@kit.AudioKit` voice bridge & deep-link channel)
+- `QrScannerBridgePlugin.ets` (ScanKit QR scanner)
+- `RecordingPlayerBridgePlugin.ets` (local recording playback)
 
-Build on a HarmonyOS NEXT machine using the OpenHarmony SIG Flutter SDK after attaching the `ohos/` platform directory.
+Keep a dedicated OHOS staging directory with `flutter_secure_storage_ohos` (and without `mobile_scanner`), and build with the OpenHarmony SIG Flutter SDK using `-t lib/main_ohos.dart`.
+
+### Multi-Platform Release & Update Feed Helpers
+- `tool/release_all.py`: Orchestrates version updates (`pubspec.yaml` + `lib/core/config/app_build_info.dart`), tests, `patch_platforms.py --android`, Android/OHOS/remote-macOS-iOS builds, and optional upload.
+- `tool/publish_app_release.py`: Generates `manifest.json` + SideStore `source.json` with SHA-256 digests and uploads atomically. All hosts, paths, and URLs are supplied exclusively via CLI flags, environment variables, or a local gitignored `.env`.
+
+## Verification
+
+```bash
+# In mobile-app/
+flutter analyze && flutter test -j 4
+
+# From repository root
+python3 -m unittest discover -s mobile-app/tool -p "test_*.py" -v
+```

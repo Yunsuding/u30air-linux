@@ -1,22 +1,24 @@
 # U30Air Linux for ZTE U30 Air
 
-**English** · [简体中文](README_CN.md) · [Go deployment guide (中文)](standalone/GO.md) · [Wi-Fi Calling](optional/mu300-ims-go/README.md)
+**English** · [简体中文](README_CN.md) · [Go deployment guide (中文)](standalone/GO.md) · [Mobile App](mobile-app/README.md) · [Wi-Fi Calling](optional/mu300-ims-go/README.md)
 
 [![Offline CI](https://github.com/Yunsuding/u30air-linux/actions/workflows/ci.yml/badge.svg)](https://github.com/Yunsuding/u30air-linux/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/Version-v1.0.0-06B6D4)](./VERSION)
+[![Version](https://img.shields.io/badge/Version-v1.1.0-06B6D4)](./VERSION)
+[![Mobile App](https://img.shields.io/badge/Mobile_App-v1.2.7-4F46E5)](./mobile-app/README.md)
 [![Project license](https://img.shields.io/badge/License-MIT-emerald.svg)](./LICENSE)
 [![Ubuntu 24.04 LTS](https://img.shields.io/badge/Ubuntu-24.04.5_LTS_ARM64-E95420)](https://github.com/Yunsuding/u30air-linux/releases/tag/baseline-v2026.10.27.2)
 [![Go](https://img.shields.io/badge/Go-1.26.3%2B-00ADD8?logo=go&logoColor=white)](standalone/GO.md)
 
-**U30Air Linux** brings Ubuntu 24.04 LTS ARM64 to the ZTE U30 Air 5G hotspot. Use the **Go web console** on port 8080 to manage cellular data, dual SIMs, eSIM profiles, Wi-Fi Calling, SMS, Mihomo routing and charging. The **`u30ctl`** command-line tool installs and updates the services from Windows, Linux or macOS.
+**U30Air Linux** brings Ubuntu 24.04 LTS ARM64 to the ZTE U30 Air 5G hotspot. Use the **Go web console** (`:8080` local HTTP and `:8443` native HTTPS) or the **Flutter mobile companion app** (`v1.2.7+10`) to manage cellular data, dual SIMs, eSIM profiles, Wi-Fi Calling, SMS, Mihomo routing and charging. The **`u30ctl`** command-line tool installs and updates the services from Windows, Linux or macOS.
 
 ## How the Go release works
 
 | Component | What it does |
 |---|---|
-| [`u30air-panel`](u30air-webui/) | Serves the embedded web interface (11 tabs, 10 lazy-loaded immutable-cached `web/panels/*.html` partials + URL Hash routing to preserve the active tab across reloads) and API with unified `v1.0.0` versioning (`u30air-panel version`, header pill, and unified System/Version card), manages network and power settings, handles notifications and runs subscription updates. Browser assets load locally. |
-| [`mu300-ims-go`](optional/mu300-ims-go/) | Manages SMS and calls on the selected SIM, with optional independent IMS clients for multiple profiles. The console uses a local socket, with no engine selector or separate plugin to install. |
+| [`u30air-panel`](u30air-webui/) | Serves the embedded web interface (11 tabs, 10 lazy-loaded immutable-cached `web/panels/*.html` partials + URL Hash routing to preserve the active tab across reloads) and API (`:8080` local + `:8443` native HTTPS with hot-reloaded cert / self-signed `tls-fingerprint`, `U30_ALLOWED_HOSTS` and Bearer Token auth) with unified `v1.1.0` versioning (`u30air-panel version`, header pill, and unified System/Version card), manages network and power settings, handles notifications and runs subscription updates. Browser assets load locally. |
+| [`mu300-ims-go`](optional/mu300-ims-go/) | Manages SMS and calls on the selected SIM, with optional independent IMS clients for multiple profiles. The console and mobile app use a local socket bridge, with no engine selector or separate plugin to install. |
 | [`u30ctl`](standalone/u30ctl/) | Checks the device and SSH host key, backs up network settings, deploys the runtime, verifies the console, handles Android partition backup and installation checks, and provides offline `u30ctl version` reporting. |
+| [`mobile-app`](mobile-app/) | Cross-platform Flutter companion client (`v1.2.7+10`) for Android, iOS (unsigned IPA for self-signing) and HarmonyOS NEXT (`-t lib/main_ohos.dart`) covering monitoring, VPN, dual-SIM/eSIM, SMS, VoWiFi voice, local recording/bilingual translation, `u30air://` deep links, encrypted config migration and optional self-hosted HTTPS updates. |
 
 The console and IMS daemon run as separate systemd services. A console update skips the IMS daemon when its executable and unit are unchanged. Updating IMS itself may require re-registration. End any call and close temporary answer windows before deploying.
 
@@ -92,7 +94,7 @@ The Go console and IMS service run without Python. The platform still uses syste
 - **Registration diagnostics.** Final IKE_AUTH notification 9003 means authorization was rejected under [3GPP TS 24.302](https://www.etsi.org/deliver/etsi_ts/124300_124399/124302/18.06.00_60/ts_124302v180600p.pdf#page=108). Check activation and Wi-Fi Calling eligibility with the carrier before trying multi-line standby.
 - **Dual SIM and eSIM** — Switch the data SIM, track quotas by ICCID, manage profiles with `lpac` and decode QR codes locally. Profile downloads require network access to the provider. SMS notifications support Bark, Telegram and webhooks.
 - **Routing and Wi-Fi** — Combine Mihomo subscriptions, assign per-client IPv4 and IPv6 policies, manage hotspots and inspect connected devices.
-- **Power and system** — Set charging thresholds and plug-in discharge policies, inspect thermal sensors and adjust CPU, LED and Wi-Fi idle settings. The System tab now unifies the U30Air Linux `v1.0.0` panel version, Ubuntu base image version, and kernel details in one maintenance card (retiring the legacy locked Update tab).
+- **Power and system** — Set charging thresholds and plug-in discharge policies, inspect thermal sensors and adjust CPU, LED and Wi-Fi idle settings. The System tab now unifies the U30Air Linux `v1.1.0` panel version, Ubuntu base image version, and kernel details in one maintenance card (retiring the legacy locked Update tab).
 
 ### Choosing between Dual-Standby and Wi-Fi Calling
 
@@ -126,16 +128,18 @@ Screenshots use sanitized demo data.
 
 ## Documentation and checks
 
-[Console guide (中文)](docs/USER_GUIDE.md) · [Offline dependencies](standalone/offline-deps/README.md) · [Go runtime checksums](standalone/go-runtime/checksums.json) · [IMS source and build instructions](optional/mu300-ims-go/README.md)
+[Console guide (中文)](docs/USER_GUIDE.md) · [Mobile App](mobile-app/README.md) · [Offline dependencies](standalone/offline-deps/README.md) · [Go runtime checksums](standalone/go-runtime/checksums.json) · [IMS source and build instructions](optional/mu300-ims-go/README.md)
 
-On Linux, use Go 1.27.5 to run `sh standalone/check_go.sh`. It tests all three Go modules with local dependencies and an empty module cache, then compares the rebuilt ARM64 panel and IMS binaries byte for byte with the release files. Run `python scripts/check.py` for the remaining offline checks, including frontend syntax and runtime file integrity.
-
-## License and acknowledgments
+On Linux, use Go 1.27.5 to run `sh standalone/check_go.sh`. It tests all three Go modules with local dependencies and an empty module cache, then compares the rebuilt ARM64 panel and IMS binaries byte for byte with the release files. Run `python scripts/check.py` for the remaining offline checks, including frontend syntax and runtime file integrity. For the mobile client, run `flutter analyze && flutter test -j 4` inside `mobile-app/` and `python -m unittest discover -s mobile-app/tool -p "test_*.py"` from the repository root.
 
 ## Mobile Companion App (`mobile-app/`)
 
-A lightweight Flutter companion app targeting **Android**, **iOS** (unsigned IPA for AltStore / SideStore / Sideloadly), and **HarmonyOS NEXT** (`-t lib/main_ohos.dart`) is included under `mobile-app/`. It provides device monitoring, VPN node switching, dual-SIM / eUICC management, SMS / VoWiFi calls with local recording & bilingual subtitle summaries, `u30air://` deep links, encrypted cross-phone config migration, and an optional self-hosted HTTPS update center configured at build time via `--dart-define=U30_UPDATE_MANIFEST_URL=...`.
+A lightweight Flutter companion app (**`v1.2.7+10`**) targeting **Android** (split-ABI release APKs), **iOS** (unsigned IPA for AltStore / SideStore / Sideloadly), and **HarmonyOS NEXT** (`-t lib/main_ohos.dart` with ArkTS bridges) is included under `mobile-app/`.
 
-See `mobile-app/tool/release_all.py`, `mobile-app/tool/publish_app_release.py`, and `mobile-app/tool/build_ios_unsigned_ipa.sh` for repeatable build and release helpers.
+- **Connect without Tailscale on phones** — Supports own-domain HTTPS (`U30_ALLOWED_HOSTS`), local `:8443` native HTTPS with strict SHA-256 certificate pinning (`/opt/mu300/bin/u30air-panel tls-fingerprint`), and optional custom reverse-proxy headers.
+- **Capabilities** — Multi-device management with SWR local snapshots, 3-way theme (`system`/`light`/`dark`), Overview/VPN/Dual-SIM/eUICC QR provisioning, SMS search/mark-all-read/push retry, VoWiFi bidirectional voice (focus-loss `inactive` resilience, keep-screen-on, Android/iOS audio interruption handling), local WAV recording playback/re-transcribe/share, live bilingual translation & PTT speaking, `u30air://` deep links, `U30CFG1` encrypted cross-phone config migration, and an optional self-hosted HTTPS update center + SideStore source configured at build time via `--dart-define=U30_UPDATE_MANIFEST_URL=...`.
+- **Build & release helpers** — See [mobile-app/README.md](mobile-app/README.md), `mobile-app/tool/patch_platforms.py`, `mobile-app/tool/build_ios_unsigned_ipa.sh`, `mobile-app/tool/release_all.py`, and `mobile-app/tool/publish_app_release.py` (all host/path settings are read solely from CLI flags, env vars, or a local gitignored `.env`).
+
+## License and acknowledgments
 
 See the [project license](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md). The bundled [IMS service](optional/mu300-ims-go/LICENSE) is distributed under GPL-3.0. This project builds on [mu300-linux](https://github.com/dikeckaan/mu300-linux) and integrates [Mihomo](https://github.com/MetaCubeX/mihomo) and [lpac](https://github.com/estkme-group/lpac).

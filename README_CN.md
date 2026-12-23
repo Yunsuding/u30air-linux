@@ -1,22 +1,24 @@
 # U30Air Linux · 中兴 U30 Air 的 Go 管理面板与 Wi-Fi Calling
 
-[English](README.md) · **简体中文** · [Go 部署指南](standalone/GO.md) · [面板使用指南](docs/USER_GUIDE.md)
+[English](README.md) · **简体中文** · [Go 部署指南](standalone/GO.md) · [移动伴侣 App](mobile-app/README.md) · [面板使用指南](docs/USER_GUIDE.md)
 
 [![Offline CI](https://github.com/Yunsuding/u30air-linux/actions/workflows/ci.yml/badge.svg)](https://github.com/Yunsuding/u30air-linux/actions/workflows/ci.yml)
-[![Version](https://img.shields.io/badge/Version-v1.0.0-06B6D4)](./VERSION)
+[![Version](https://img.shields.io/badge/Version-v1.1.0-06B6D4)](./VERSION)
+[![Mobile App](https://img.shields.io/badge/Mobile_App-v1.2.7-4F46E5)](./mobile-app/README.md)
 [![Project license](https://img.shields.io/badge/License-MIT-emerald.svg)](./LICENSE)
 [![Ubuntu 24.04 LTS](https://img.shields.io/badge/Ubuntu-24.04.5_LTS_ARM64-E95420)](https://github.com/Yunsuding/u30air-linux/releases/tag/baseline-v2026.10.27.2)
 [![Go](https://img.shields.io/badge/Go-1.26.3%2B-00ADD8?logo=go&logoColor=white)](standalone/GO.md)
 
-**U30Air Linux** 为中兴 ZTE U30 Air 5G 随身 Wi-Fi 提供 Ubuntu 24.04 LTS ARM64 系统和配套管理工具。在浏览器打开 **Go 面板**就能管理双卡、eSIM、短信、Wi-Fi 通话、Mihomo 分流和电源。电脑端使用 **`u30ctl`** 完成巡检、安装、升级和验收。
+**U30Air Linux** 为中兴 ZTE U30 Air 5G 随身 Wi-Fi 提供 Ubuntu 24.04 LTS ARM64 系统和配套管理工具。在浏览器打开 **Go 面板**（`:8080` 本地 HTTP 与 `:8443` 原生 HTTPS）或使用 **Flutter 移动伴侣 App**（`v1.2.7+10`）即可管理双卡、eSIM、短信、Wi-Fi 通话、Mihomo 分流和电源。电脑端使用 **`u30ctl`** 完成巡检、安装、升级和验收。
 
-## Go 版的三个程序
+## 核心组件
 
 | 程序 | 用途 |
 |---|---|
-| [`u30air-panel`](u30air-webui/) | 在设备的 `8080` 端口提供内嵌网页与 API（11 个标签页，非首屏采用 10 个 `web/panels/*.html` 强缓存按需懒加载 + URL Hash 路由，刷新后自动停留在当前页），统一提供 `v1.0.0` 版本查询（`u30air-panel version`、顶栏徽标与「系统」统一版本维护卡），处理网络配置、电源、通知与订阅定时更新。网页资源全部本地交付 |
-| [`mu300-ims-go`](optional/mu300-ims-go/) | 由系统直接启动，为所选 SIM 维护 IMS 注册。每个号码的短信和通话共用该号码的会话，面板通过本机套接字控制，无需另装插件或切换引擎 |
+| [`u30air-panel`](u30air-webui/) | 在设备的 `8080`（本地管理）与 `8443`（原生 HTTPS，支持证书热重载、自签 `tls-fingerprint`、`U30_ALLOWED_HOSTS` 及移动端 Bearer Token 鉴权）端口提供内嵌网页与 API（11 个标签页，非首屏采用 10 个 `web/panels/*.html` 强缓存按需懒加载 + URL Hash 路由，刷新后自动停留在当前页），统一提供 `v1.1.0` 版本查询（`u30air-panel version`、顶栏徽标与「系统」统一版本维护卡），处理网络配置、电源、通知与订阅定时更新。网页资源全部本地交付 |
+| [`mu300-ims-go`](optional/mu300-ims-go/) | 由系统直接启动，为所选 SIM 维护 IMS 注册。每个号码的短信和通话共用该号码的会话，面板与 App 通过本机套接字桥接控制，无需另装插件或切换引擎 |
 | [`u30ctl`](standalone/u30ctl/) | 运行于 Windows、Linux 或 macOS，核对设备和 SSH 指纹，备份网络策略，部署并验证服务，支持 Android 分区备份、刷机预检及离线 `u30ctl version` 版本查看 |
+| [`mobile-app`](mobile-app/) | 面向 Android、iOS（未签名自签 IPA）与 HarmonyOS NEXT（`-t lib/main_ohos.dart`）的 Flutter 跨端伴侣 App（`v1.2.7+10`），覆盖设备监控、VPN、双卡/eSIM、短信、VoWiFi 双向语音、本地录音/双语同传、`u30air://` 深链、加密配置迁移与可选自托管 HTTPS 更新中心 |
 
 面板和通信核心是两个独立的 systemd 服务。如果 IMS 程序及服务文件未变，面板更新会跳过通信服务。更新 IMS 本身可能触发重新注册。升级前请先结束通话并关闭临时接听窗口。
 
@@ -89,7 +91,7 @@ test -f .env || cp .env.example .env
 - **忙时录音**　一路人工通话接通后，其他号码默认拒接，也可选择按白名单自动接听并分别录音。忙时录音仅保存在设备内存中，重启后音频丢失。无自动语音告知，请事先告知来电人并取得所需同意。
 - **双卡与 eSIM**　支持上网卡切换、按 ICCID 统计流量、通过 `lpac` 管理配置文件，以及 Bark、Telegram 和 Webhook 短信通知。二维码可在本地识别，下载配置仍需联网访问运营商。
 - **分流与 Wi-Fi**　支持 Mihomo 多订阅合并、按终端指定 IPv4 和 IPv6 策略、热点设置和终端管理。
-- **电源与系统**　支持限充、插电回落、温度监测，以及 CPU、指示灯和 Wi-Fi 空闲策略调整；原独立锁定的「更新」标签页已合并进「系统」页，统一展示面板 `v1.0.0`、Ubuntu 底座系统与内核版本。
+- **电源与系统**　支持限充、插电回落、温度监测，以及 CPU、指示灯和 Wi-Fi 空闲策略调整；原独立锁定的「更新」标签页已合并进「系统」页，统一展示面板 `v1.1.0`、Ubuntu 底座系统与内核版本。
 
 ### 双卡双待模式与 Wi-Fi Calling 选型
 
@@ -123,9 +125,17 @@ test -f .env || cp .env.example .env
 
 ## 维护与验证
 
-[界面与常见问题](docs/USER_GUIDE.md) · [离线依赖](standalone/offline-deps/README.md) · [设备文件校验值](standalone/go-runtime/checksums.json) · [IMS 源码与构建说明](optional/mu300-ims-go/README.md)
+[界面与常见问题](docs/USER_GUIDE.md) · [移动伴侣 App](mobile-app/README.md) · [离线依赖](standalone/offline-deps/README.md) · [设备文件校验值](standalone/go-runtime/checksums.json) · [IMS 源码与构建说明](optional/mu300-ims-go/README.md)
 
-在 Linux 上使用 Go 1.27.5 执行 `sh standalone/check_go.sh`。脚本使用仓内依赖测试面板、电脑工具和 IMS，重建并逐字节比对两个 ARM64 发行程序。运行 `python scripts/check.py` 执行其他离线检查，包括前端语法与运行时文件完整性校验。
+在 Linux 上使用 Go 1.27.5 执行 `sh standalone/check_go.sh`。脚本使用仓内依赖测试面板、电脑工具和 IMS，重建并逐字节比对两个 ARM64 发行程序。运行 `python scripts/check.py` 执行其他离线检查，包括前端语法与运行时文件完整性校验。移动端可在 `mobile-app/` 执行 `flutter analyze && flutter test -j 4`，并在仓库根目录执行 `python -m unittest discover -s mobile-app/tool -p "test_*.py"`。
+
+## 移动伴侣 App（`mobile-app/`）
+
+仓库内置轻量 Flutter 跨端伴侣客户端（当前 **`v1.2.7+10`**），面向 **Android**（分 ABI 签名 APK）、**iOS**（未签名 IPA，供 AltStore / SideStore / Sideloadly 自签安装）与 **HarmonyOS NEXT**（独立入口 `-t lib/main_ohos.dart` 与 ArkTS 原生桥接）。
+
+- **免手机端 Tailscale 直连**　支持自有域名 HTTPS（配合设备侧 `U30_ALLOWED_HOSTS`）、局域网 `:8443` 原生 HTTPS 证书 SHA-256 指纹固定（SSH 执行 `/opt/mu300/bin/u30air-panel tls-fingerprint` 获取），以及反向代理自定义请求头。
+- **核心功能**　多设备管理与 SWR 本地快照、三态主题（跟随系统/浅色/深色）、概览/VPN 节点切换与重启、双卡/eUICC 扫码管理、短信本地筛选/一键已读/推送测试、VoWiFi 双向语音（`inactive` 瞬时失焦保持、通话期间屏幕常亮、Android/iOS 音频中断自动断连与清理）、本地 WAV 录音播放/重转写/分享、实时双语同传与 PTT 发声、`u30air://` 深链、`U30CFG1` 加密跨机配置迁移，以及构建期通过 `--dart-define=U30_UPDATE_MANIFEST_URL=...` 启用的可选自托管 HTTPS 更新中心与 SideStore 源。
+- **构建与发布脚本**　详见 [mobile-app/README.md](mobile-app/README.md)、`mobile-app/tool/patch_platforms.py`、`mobile-app/tool/build_ios_unsigned_ipa.sh`、`mobile-app/tool/release_all.py` 与 `mobile-app/tool/publish_app_release.py`（所有域名/主机/路径均通过命令行参数、环境变量或本地 `.env` 注入，仓库零硬编码）。
 
 ## 许可与致谢
 
