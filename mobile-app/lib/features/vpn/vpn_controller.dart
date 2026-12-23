@@ -550,6 +550,11 @@ class VpnController extends _VpnControllerBase
     }
   }
 
+  void clearExitIps() {
+    if (state.exitIps.isEmpty) return;
+    state = state.copyWith(exitIps: const {});
+  }
+
   void clearMessages() {
     state = state.copyWith(
       clearError: true,

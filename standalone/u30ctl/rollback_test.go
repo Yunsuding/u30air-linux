@@ -55,7 +55,7 @@ func TestRollbackReleaseAndPairing(t *testing.T) {
 		t.Fatalf("legacy rollback rejected: %v", err)
 	}
 	// Verify audited standby sets reject mixed versions and keep valid 64-hex digests.
-	for name, set := range map[string]map[string]string{"prevStandby": prevStandby, "deferredStandby": deferredStandby, "ebdcStandby": ebdcStandby, "preAtdWaitStandby": preAtdWaitStandby, "atdWaitStandby": atdWaitStandby} {
+	for name, set := range map[string]map[string]string{"prevStandby": prevStandby, "deferredStandby": deferredStandby, "ebdcStandby": ebdcStandby, "preAtdWaitStandby": preAtdWaitStandby, "atdWaitStandby": atdWaitStandby, "preColdCheckStandby": preColdCheckStandby} {
 		if len(set) != len(priorStandby) {
 			t.Fatalf("%s key count mismatch", name)
 		}

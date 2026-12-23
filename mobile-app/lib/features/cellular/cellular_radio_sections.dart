@@ -56,28 +56,30 @@ extension _CellularRadioSections on _CellularSimPageState {
               ],
             ),
             const Divider(height: 20),
-            Wrap(
-              alignment: WrapAlignment.spaceBetween,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              spacing: 8,
-              runSpacing: 8,
+            Row(
               children: [
-                const Text('APN 目标卡槽', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
-                SegmentedButton<int>(
-                  segments: const [
-                    ButtonSegment(value: 1, label: Text('SIM 1')),
-                    ButtonSegment(value: 2, label: Text('SIM 2')),
-                  ],
-                  selected: {apnSlot},
-                  onSelectionChanged: (s) {
-                    final target = s.first;
-                    if (target == apnSlot) return;
-                    _updateUi(() {
-                      _apnDirty = false;
-                      _syncedApnVer = -1;
-                    });
-                    ctrl.loadApnForSlot(target);
-                  },
+                const Text(
+                  'APN 目标卡槽',
+                  style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: U30SegmentedBar<int>(
+                    dense: true,
+                    items: const [
+                      U30SegmentItem(value: 1, label: 'SIM 1'),
+                      U30SegmentItem(value: 2, label: 'SIM 2'),
+                    ],
+                    selected: apnSlot,
+                    onChanged: (target) {
+                      if (target == apnSlot) return;
+                      _updateUi(() {
+                        _apnDirty = false;
+                        _syncedApnVer = -1;
+                      });
+                      ctrl.loadApnForSlot(target);
+                    },
+                  ),
                 ),
               ],
             ),
@@ -432,31 +434,16 @@ extension _CellularRadioSections on _CellularSimPageState {
     );
   }
 
-  Widget _cellSectionTitle(String text) => Padding(
-        padding: const EdgeInsets.fromLTRB(4, 6, 4, 6),
-        child: Text(
-          text,
-          style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                fontWeight: FontWeight.bold,
-                color: const Color(0xFF06B6D4),
-              ),
-        ),
+  Widget _cellSectionTitle(String text) => U30SectionHeader(
+        title: text,
+        accentColor: const Color(0xFF22D3EE),
+        padding: const EdgeInsets.fromLTRB(4, 10, 4, 8),
       );
 
-  Widget _cellBanner(Color color, IconData icon, String text) => Container(
-        margin: const EdgeInsets.only(bottom: 8),
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        decoration: BoxDecoration(
-          color: color.withValues(alpha: 0.12),
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: color.withValues(alpha: 0.35)),
-        ),
-        child: Row(
-          children: [
-            Icon(icon, size: 18, color: color),
-            const SizedBox(width: 8),
-            Expanded(child: Text(text, style: const TextStyle(fontSize: 12))),
-          ],
-        ),
+  Widget _cellBanner(Color color, IconData icon, String text) => U30Banner(
+        color: color,
+        icon: icon,
+        text: text,
+        margin: const EdgeInsets.only(bottom: 10),
       );
 }

@@ -5,8 +5,8 @@
 class AppBuildInfo {
   const AppBuildInfo._();
 
-  static const String version = '1.2.9';
-  static const int buildNumber = 12;
+  static const String version = '1.2.10';
+  static const int buildNumber = 13;
   static const String displayVersion = 'v$version';
   static const String defaultUpdateManifestUrl = String.fromEnvironment(
     'U30_UPDATE_MANIFEST_URL',

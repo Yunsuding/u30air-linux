@@ -19,6 +19,15 @@ const int _maxTransientPollErrors = 8;
 const int _maxUint32 = 4294967295;
 final RegExp _digitsOnlyRe = RegExp(r'^[0-9]+$');
 
+/// Strictly matches whether [message] duplicates [job]'s exact status text so
+/// warning-augmented or distinct completion banners are never hidden or cleared.
+bool isDuplicateEsimJobMessage(EuiccDownloadJob? job, String? message) {
+  if (job == null || message == null) return false;
+  final m = message.trim();
+  final jm = job.msg.trim();
+  return m.isNotEmpty && jm.isNotEmpty && m == jm;
+}
+
 abstract class _EsimControllerBase extends Notifier<EsimState> {
   static const String _swrVaultKey = 'u30_swr_esim_v1';
   Timer? _dlPollTimer;
@@ -572,6 +581,16 @@ class EsimController extends _EsimControllerBase
         refreshError: '检测到上次 eSIM 写入中断，请先点击「强制刷新核对芯片」并在配置中心核对写操作账本',
       );
     }
+  }
+
+  void dismissDownloadJob() {
+    final job = state.downloadJob;
+    if (job == null || job.running || job.needsConfirmation) return;
+    final clearMsg = isDuplicateEsimJobMessage(job, state.lastMessage);
+    state = state.copyWith(
+      clearDownloadJob: true,
+      clearLastMessage: clearMsg,
+    );
   }
 
   void clearBanner() {

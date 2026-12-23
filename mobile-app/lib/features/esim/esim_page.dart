@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/models/esim_models.dart';
 import '../../core/platform/platform_adapters.dart';
 import '../../core/state/connection_controller.dart';
+import '../../core/widgets/u30_ui.dart';
 import '../comm/phase4d_backend/vowifi_keepalive_controller.dart';
 import '../comm/phase4d_models.dart';
 import '../comm/phase4d_ui/vowifi_keepalive_sheet.dart';
@@ -392,6 +393,7 @@ class _EsimPageState extends _EsimPageStateBase
                 dlProxy: liveDlValid ? _downloadProxy : null,
                 canWriteSlot: liveCanWrite,
                 scannerSupported: liveScannerOk,
+                embeddedInSheet: true,
                 onLocalStateChanged: () {
                   if (sheetCtx.mounted) setSheetState(() {});
                 },
@@ -519,26 +521,31 @@ class _EsimPageState extends _EsimPageStateBase
           activeDataSlot: ov.activeDataSlot,
         );
     final onDataSlot = ov != null && ov.activeDataSlot == state.selectedSlot;
+    final showDownloadJobCard = state.downloadJob != null &&
+        (state.downloadJob!.running ||
+            state.downloadJob!.needsConfirmation ||
+            state.downloadJob!.phase != 'idle');
+    final suppressDuplicateLastMessage = showDownloadJobCard &&
+        isDuplicateEsimJobMessage(state.downloadJob, state.lastMessage);
 
     return Scaffold(
       body: RefreshIndicator(
         onRefresh: () => ctrl.loadOverview(force: false),
         child: ListView(
-          padding: const EdgeInsets.fromLTRB(14, 12, 14, 88),
+          padding: const EdgeInsets.fromLTRB(14, 10, 14, 88),
           children: [
           Row(
             children: [
               Expanded(
-                child: SegmentedButton<int>(
-                  segments: const [
-                    ButtonSegment(value: 2, label: Text('SIM 2（副卡）')),
-                    ButtonSegment(value: 1, label: Text('SIM 1')),
+                child: U30SegmentedBar<int>(
+                  items: const [
+                    U30SegmentItem(value: 2, label: 'SIM 2 (副卡)'),
+                    U30SegmentItem(value: 1, label: 'SIM 1'),
                   ],
-                  selected: {state.selectedSlot},
-                  onSelectionChanged: state.busy
+                  selected: state.selectedSlot,
+                  onChanged: state.busy
                       ? null
-                      : (s) {
-                          final nextSlot = s.first;
+                      : (nextSlot) {
                           if (nextSlot != 2 && _installOnly) {
                             setState(() => _installOnly = false);
                           }
@@ -546,34 +553,55 @@ class _EsimPageState extends _EsimPageStateBase
                         },
                 ),
               ),
-              const SizedBox(width: 6),
-              IconButton(
+              const SizedBox(width: 8),
+              U30IconBoxButton(
                 tooltip: '静默刷新（no_reset）',
+                icon: Icons.refresh_rounded,
+                size: 40,
                 onPressed:
                     state.loading ? null : () => ctrl.loadOverview(force: false),
-                icon: const Icon(Icons.refresh_rounded),
               ),
-              IconButton(
+              const SizedBox(width: 6),
+              U30IconBoxButton(
                 tooltip: '强制重读芯片（force）',
+                icon: Icons.sync_problem_outlined,
+                size: 40,
                 onPressed: (state.loading || state.busy)
                     ? null
                     : () => ctrl.loadOverview(force: true),
-                icon: const Icon(Icons.sync_problem_outlined),
               ),
             ],
           ),
           if (ov != null) ...[
-            const SizedBox(height: 6),
-            Text(
-              ov.activeDataSlot > 0
-                  ? '当前移动数据槽：SIM ${ov.activeDataSlot}'
-                      '${onDataSlot ? '（本槽正在上网，禁用写卡与启用/停用切换）' : '（本槽空闲，可安全管理）'}'
-                  : '移动数据槽未知（已暂禁写卡与复位，请刷新确认）',
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Container(
+                  width: 6,
+                  height: 6,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
                     color: canWriteSlot
                         ? const Color(0xFF34D399)
-                        : const Color(0xFFF59E0B),
+                        : const Color(0xFFFBBF24),
                   ),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    ov.activeDataSlot > 0
+                        ? '当前移动数据槽：SIM ${ov.activeDataSlot}'
+                            '${onDataSlot ? '（本槽正在上网，禁用写卡与启用/停用切换）' : '（本槽空闲，可安全管理）'}'
+                        : '移动数据槽未知（已暂禁写卡与复位，请刷新确认）',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          fontSize: 11.5,
+                          color: canWriteSlot
+                              ? const Color(0xFF34D399)
+                              : const Color(0xFFFBBF24),
+                        ),
+                  ),
+                ),
+              ],
             ),
           ],
           const SizedBox(height: 10),
@@ -592,7 +620,7 @@ class _EsimPageState extends _EsimPageStateBase
               actionLabel: '关闭',
               onAction: ctrl.clearBanner,
             ),
-          if (state.lastMessage != null)
+          if (state.lastMessage != null && !suppressDuplicateLastMessage)
             _banner(
               const Color(0xFF10B981),
               Icons.check_circle_outline_rounded,
@@ -601,10 +629,7 @@ class _EsimPageState extends _EsimPageStateBase
               onAction: ctrl.clearBanner,
             ),
 
-          if (state.downloadJob != null &&
-              (state.downloadJob!.running ||
-                  state.downloadJob!.needsConfirmation ||
-                  state.downloadJob!.phase != 'idle'))
+          if (showDownloadJobCard)
             _buildDownloadJobCard(
               context,
               state,

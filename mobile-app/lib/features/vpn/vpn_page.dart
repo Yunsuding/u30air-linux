@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/models/vpn_models.dart';
 import '../../core/state/connection_controller.dart';
+import '../../core/widgets/u30_ui.dart';
 import 'vpn_controller.dart';
 
 part 'vpn_tab_views.dart';
@@ -163,70 +164,14 @@ abstract class _VpnPageStateBase extends ConsumerState<VpnPage> {
   Future<void> _openDiagnosticsSheet(BuildContext context);
 
   Widget _buildSubViewBar(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    const labels = ['代理节点', '局域网分流', '订阅管理'];
-    return Container(
-      padding: const EdgeInsets.all(4),
-      decoration: BoxDecoration(
-        color: isDark
-            ? const Color(0xFF111928)
-            : scheme.surfaceContainerHighest.withValues(alpha: 0.65),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: isDark
-              ? const Color(0xFF1F2B44)
-              : scheme.outlineVariant.withValues(alpha: 0.65),
-        ),
-      ),
-      child: Row(
-        children: [
-          for (var i = 0; i < labels.length; i++) ...[
-            if (i > 0) const SizedBox(width: 4),
-            Expanded(
-              child: Material(
-                color: Colors.transparent,
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(8),
-                  onTap: () => setState(() => _subView = i),
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 160),
-                    padding: const EdgeInsets.symmetric(vertical: 8),
-                    decoration: BoxDecoration(
-                      color: _subView == i
-                          ? (isDark
-                              ? const Color(0xFF1D3447)
-                              : scheme.primaryContainer)
-                          : Colors.transparent,
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Center(
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: Text(
-                          labels[i],
-                          maxLines: 1,
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: _subView == i
-                                ? FontWeight.w600
-                                : FontWeight.w500,
-                            color: _subView == i
-                                ? (isDark
-                                    ? const Color(0xFF67E8F9)
-                                    : scheme.onPrimaryContainer)
-                                : scheme.onSurfaceVariant,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ],
-      ),
+    return U30SegmentedBar<int>(
+      items: const [
+        U30SegmentItem(value: 0, label: '代理节点'),
+        U30SegmentItem(value: 1, label: '局域网分流'),
+        U30SegmentItem(value: 2, label: '订阅管理'),
+      ],
+      selected: _subView,
+      onChanged: (v) => setState(() => _subView = v),
     );
   }
 

@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/config/encrypted_config_backup.dart';
 import '../../core/state/connection_controller.dart';
 import '../../core/state/theme_controller.dart';
+import '../../core/widgets/u30_ui.dart';
 import '../update/update_controller.dart';
 
 Future<void> showConfigBackupSheet(BuildContext context) {
@@ -161,15 +162,14 @@ class _ConfigBackupSheetState extends ConsumerState<_ConfigBackupSheet> {
               style: Theme.of(context).textTheme.bodySmall,
             ),
             const SizedBox(height: 10),
-            SegmentedButton<int>(
-              showSelectedIcon: false,
-              segments: const [
-                ButtonSegment(value: 0, label: Text('导出备份')),
-                ButtonSegment(value: 1, label: Text('导入备份')),
+            U30SegmentedBar<int>(
+              items: const [
+                U30SegmentItem(value: 0, label: '导出备份'),
+                U30SegmentItem(value: 1, label: '导入备份'),
               ],
-              selected: {_mode},
-              onSelectionChanged: (s) => setState(() {
-                _mode = s.first;
+              selected: _mode,
+              onChanged: (v) => setState(() {
+                _mode = v;
                 _error = null;
               }),
             ),

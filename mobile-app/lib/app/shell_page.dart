@@ -253,10 +253,21 @@ class _AppShellPageState extends ConsumerState<AppShellPage>
         elevation: 0,
         scrolledUnderElevation: 0,
         title: InkWell(
-          borderRadius: BorderRadius.circular(20),
+          borderRadius: BorderRadius.circular(12),
           onTap: _openConfigCenter,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            decoration: BoxDecoration(
+              color: widget.isDark
+                  ? const Color(0xFF131B2B)
+                  : const Color(0xFFFFFFFF),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: widget.isDark
+                    ? const Color(0xFF1F2B44)
+                    : const Color(0xFFE2E8F0),
+              ),
+            ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -277,8 +288,8 @@ class _AppShellPageState extends ConsumerState<AppShellPage>
                       Text(
                         titleText,
                         style: const TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w700,
                         ),
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -294,7 +305,7 @@ class _AppShellPageState extends ConsumerState<AppShellPage>
                   ),
                 ),
                 const SizedBox(width: 4),
-                const Icon(Icons.keyboard_arrow_down_rounded, size: 18),
+                const Icon(Icons.keyboard_arrow_down_rounded, size: 17),
               ],
             ),
           ),
@@ -511,7 +522,19 @@ class _AppShellPageState extends ConsumerState<AppShellPage>
             ),
         ],
       ),
-      bottomNavigationBar: NavigationBar(
+      bottomNavigationBar: DecoratedBox(
+        position: DecorationPosition.foreground,
+        decoration: BoxDecoration(
+          border: Border(
+            top: BorderSide(
+              color: widget.isDark
+                  ? const Color(0xFF1A253B)
+                  : const Color(0xFFE2E8F0),
+              width: 1,
+            ),
+          ),
+        ),
+        child: NavigationBar(
         selectedIndex: _tabIndex,
         onDestinationSelected: _selectTab,
         destinations: [
@@ -555,6 +578,7 @@ class _AppShellPageState extends ConsumerState<AppShellPage>
             label: '更多',
           ),
         ],
+      ),
       ),
     );
   }

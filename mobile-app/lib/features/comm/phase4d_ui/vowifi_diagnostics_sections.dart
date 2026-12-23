@@ -43,6 +43,7 @@ mixin _VoWifiDiagnosticsSections on ConsumerState<VoWifiDiagnosticsSheet> {
             Row(
               children: [
                 SegmentedButton<int>(
+                  showSelectedIcon: false,
                   segments: const [
                     ButtonSegment(value: 1, label: Text('SIM 1')),
                     ButtonSegment(value: 2, label: Text('SIM 2')),

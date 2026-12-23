@@ -17,7 +17,7 @@ SHELL = os.environ.get("TEST_POSIX_SHELL") or shutil.which("sh")
 # The only external commands available are local file and text utilities.
 MOCKS = r"""
 log() { printf '%s\n' "$*" >> ./logs; }
-data_off() { printf 'OFF\n' >> ./actions; }
+data_off() { printf 'OFF\n' >> ./actions; : > "$R/run/mu300-mobile-data-down"; }
 data_on() { printf 'ON\n' >> ./actions; }
 openwrt() { return 1; }
 live_device() { DEV=mock0; }
@@ -61,6 +61,7 @@ class TrafficSampleTests(unittest.TestCase):
         self.disk = root / "store/ledger"
         self.down = root / "run/mu300-mobile-data-down"
         self.down.parent.mkdir()
+        self.owner = root / "runtime/cut-owner"  # Data is off because of a limit, not the user.
         self.rx = root / "sys/class/net/mock0/statistics/rx_bytes"
         self.actions = root / "actions"
         for name, text in {
@@ -122,11 +123,32 @@ class TrafficSampleTests(unittest.TestCase):
         self.summary.write_text("counted=500\ncut=0\nrestore=1\n")
         self.rx.write_text("10\n")
         self.down.touch()
+        self.owner.write_text("abc:0\n")
         self.verify_failed_rounds()
         self.invoke()
         self.invoke()
         self.assertNotIn("\ncut ", self.live.read_text())
         self.assertEqual(self.actions.read_text(), "ON\n")
+        self.assertFalse(self.owner.exists())
+
+    def test_data_the_user_turned_off_is_not_restored(self):
+        # No record, another boot, the other SIM, or switched off by hand afterwards.
+        ledger = self.live.read_text() + "cut 2026-11-01 abc 0\n"
+        self.rx.write_text("10\n")
+        self.down.touch()
+        by_hand = self.root / "run/mu300/wan-user-down"
+        by_hand.parent.mkdir()
+        for owner in (None, "abd:0\n", "abc:1\n", "by hand"):
+            with self.subTest(owner=owner):
+                self.live.write_text(ledger)
+                self.owner.unlink(missing_ok=True)
+                if owner == "by hand":
+                    by_hand.touch()
+                    owner = "abc:0\n"
+                if owner:
+                    self.owner.write_text(owner)
+                self.invoke()
+                self.assertEqual(self.actions.read_text(), "")
 
     def test_explicit_save_propagates_failures_including_first_sample(self):
         for cold in (False, True):
@@ -162,6 +184,7 @@ class TrafficSampleTests(unittest.TestCase):
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(self.actions.read_text(), "")
         self.down.touch()
+        self.owner.write_text("abc:0\n")
         self.invoke()
         self.assertEqual(self.actions.read_text(), "ON\n")
 

@@ -5,39 +5,92 @@ mixin _VpnSubSheetsMixin on _VpnPageStateBase {
     final auto = vpn.subAutoState;
     final report = vpn.lastSubRefreshReport;
     final canDelete = vpn.subscriptions.length >= 2;
+    final scheme = Theme.of(context).colorScheme;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (auto != null)
+        if (auto != null) ...[
           Card(
             child: Padding(
-              padding: const EdgeInsets.all(12),
-              child: Text(
-                '自动巡检 · 上次检测 ${auto.lastCheckAt.isNotEmpty ? auto.lastCheckAt : '暂无'} · '
-                '下次 ${auto.enabled ? (auto.nextCheckAt.isNotEmpty ? auto.nextCheckAt : '待定') : '已关闭'}',
-                style: Theme.of(context).textTheme.bodySmall,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              child: Row(
+                children: [
+                  U30IconBadge(
+                    icon: Icons.schedule_rounded,
+                    color: auto.enabled
+                        ? const Color(0xFF22D3EE)
+                        : const Color(0xFF94A3B8),
+                    size: 32,
+                    iconSize: 17,
+                    radius: 9,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            const Text(
+                              '自动巡检',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            U30StatusPill(
+                              text: auto.enabled ? '已开启' : '已关闭',
+                              color: auto.enabled
+                                  ? const Color(0xFF34D399)
+                                  : const Color(0xFF94A3B8),
+                              fontSize: 10,
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          '上次 ${auto.lastCheckAt.isNotEmpty ? auto.lastCheckAt : '暂无'} · '
+                          '下次 ${auto.enabled ? (auto.nextCheckAt.isNotEmpty ? auto.nextCheckAt : '待定') : '未计划'}',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontFamily: 'monospace',
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
-        const SizedBox(height: 8),
+          const SizedBox(height: 10),
+        ],
         Row(
           children: [
             Expanded(
-              child: FilledButton.icon(
-                onPressed: vpn.actionBusy
-                    ? null
-                    : () => ref.read(vpnProvider.notifier).refreshSubscriptions(),
-                icon: const Icon(Icons.sync_rounded, size: 18),
-                label: const Text('刷新全部订阅'),
+              child: SizedBox(
+                height: 38,
+                child: FilledButton.icon(
+                  onPressed: vpn.actionBusy
+                      ? null
+                      : () =>
+                          ref.read(vpnProvider.notifier).refreshSubscriptions(),
+                  icon: const Icon(Icons.sync_rounded, size: 17),
+                  label: const Text('刷新全部订阅'),
+                ),
               ),
             ),
             const SizedBox(width: 8),
-            FilledButton.tonalIcon(
-              onPressed: vpn.actionBusy
-                  ? null
-                  : () => _openSubEditSheet(context),
-              icon: const Icon(Icons.add_rounded, size: 18),
-              label: const Text('添加订阅'),
+            SizedBox(
+              height: 38,
+              child: OutlinedButton.icon(
+                onPressed:
+                    vpn.actionBusy ? null : () => _openSubEditSheet(context),
+                icon: const Icon(Icons.add_rounded, size: 17),
+                label: const Text('添加订阅'),
+              ),
             ),
           ],
         ),
@@ -50,51 +103,114 @@ mixin _VpnSubSheetsMixin on _VpnPageStateBase {
           const Card(
             child: Padding(
               padding: EdgeInsets.all(20),
-              child: Text('暂无订阅源，可点击右上角「添加订阅」。', textAlign: TextAlign.center),
+              child: Text('暂无订阅源，可点击上方「添加订阅」。', textAlign: TextAlign.center),
             ),
           )
         else
-          for (final sub in vpn.subscriptions)
+          for (final sub in vpn.subscriptions) ...[
             Card(
               margin: const EdgeInsets.only(bottom: 8),
-              child: ListTile(
-                title: Text('${sub.name}  [${sub.group}]'),
-                subtitle: Text(
-                  '${sub.host} · ${sub.count} 节点 · '
-                  '${sub.intervalHours > 0 ? '每 ${sub.intervalHours}h' : '手动'}',
-                  style: const TextStyle(fontSize: 11, fontFamily: 'monospace'),
-                ),
-                trailing: PopupMenuButton<String>(
-                  tooltip: '订阅操作',
-                  enabled: !vpn.actionBusy,
-                  onSelected: (act) {
-                    if (act == 'refresh') {
-                      ref
-                          .read(vpnProvider.notifier)
-                          .refreshSubscriptions(id: sub.id);
-                    } else if (act == 'edit') {
-                      _openSubEditSheet(context, existing: sub);
-                    } else if (act == 'delete') {
-                      _confirmRemoveSub(context, sub);
-                    }
-                  },
-                  itemBuilder: (_) => [
-                    const PopupMenuItem(value: 'refresh', child: Text('刷新此订阅')),
-                    const PopupMenuItem(value: 'edit', child: Text('编辑订阅')),
-                    PopupMenuItem(
-                      value: 'delete',
-                      enabled: canDelete,
-                      child: Text(
-                        canDelete ? '删除订阅' : '删除订阅（至少保留 1 个）',
-                        style: TextStyle(
-                          color: canDelete ? const Color(0xFFFB7185) : null,
-                        ),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 11, 4, 11),
+                child: Row(
+                  children: [
+                    const U30IconBadge(
+                      icon: Icons.rss_feed_rounded,
+                      color: Color(0xFF22D3EE),
+                      size: 34,
+                      iconSize: 18,
+                      radius: 10,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  sub.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                              if (sub.group.trim().isNotEmpty &&
+                                  sub.group.trim() != sub.name.trim()) ...[
+                                const SizedBox(width: 6),
+                                Flexible(
+                                  child: ConstrainedBox(
+                                    constraints:
+                                        const BoxConstraints(maxWidth: 112),
+                                    child: U30StatusPill(
+                                      text: sub.group.trim(),
+                                      color: const Color(0xFF818CF8),
+                                      fontSize: 10,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            '${sub.host} · ${sub.count} 节点 · '
+                            '${sub.intervalHours > 0 ? '每 ${sub.intervalHours}h' : '手动'}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontFamily: 'monospace',
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
                       ),
+                    ),
+                    PopupMenuButton<String>(
+                      tooltip: '订阅操作',
+                      enabled: !vpn.actionBusy,
+                      icon: Icon(
+                        Icons.more_vert_rounded,
+                        size: 20,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                      onSelected: (act) {
+                        if (act == 'refresh') {
+                          ref
+                              .read(vpnProvider.notifier)
+                              .refreshSubscriptions(id: sub.id);
+                        } else if (act == 'edit') {
+                          _openSubEditSheet(context, existing: sub);
+                        } else if (act == 'delete') {
+                          _confirmRemoveSub(context, sub);
+                        }
+                      },
+                      itemBuilder: (_) => [
+                        const PopupMenuItem(
+                            value: 'refresh', child: Text('刷新此订阅')),
+                        const PopupMenuItem(value: 'edit', child: Text('编辑订阅')),
+                        PopupMenuItem(
+                          value: 'delete',
+                          enabled: canDelete,
+                          child: Text(
+                            canDelete ? '删除订阅' : '删除订阅（至少保留 1 个）',
+                            style: TextStyle(
+                              color: canDelete ? const Color(0xFFFB7185) : null,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),
               ),
             ),
+          ],
       ],
     );
   }

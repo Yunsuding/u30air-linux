@@ -8,6 +8,7 @@ import '../../core/models/sms_models.dart';
 import '../../core/models/vowifi_models.dart';
 import '../../core/platform/platform_adapters.dart';
 import '../../core/state/connection_controller.dart';
+import '../../core/widgets/u30_ui.dart';
 import '../push/push_controller.dart';
 import 'bilingual/bilingual.dart';
 import 'comm_call_card_parts.dart';

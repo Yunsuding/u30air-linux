@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/state/connection_controller.dart';
+import '../../core/widgets/u30_ui.dart';
 import 'device_ops_controller.dart';
 
 /// Device maintenance L2 page: Wi-Fi terminal shortcut, storage/log cleanup,
@@ -147,11 +148,14 @@ class _DeviceOpsPageState extends ConsumerState<DeviceOpsPage> {
                   else
                     Card(
                       child: ListTile(
-                        leading: const Icon(Icons.devices_rounded, color: Color(0xFF06B6D4)),
+                        leading: const U30IconBadge(
+                          icon: Icons.devices_rounded,
+                          color: Color(0xFF22D3EE),
+                        ),
                         title: Text('在线 $onlineCount 台 · 黑名单 $blockedCount 台'),
                         subtitle: const Text('踢出、拉黑与热点参数已统一收口至 Wi-Fi 热点管理'),
                         trailing: widget.onOpenWifi != null
-                            ? const Icon(Icons.chevron_right_rounded)
+                            ? const Icon(Icons.chevron_right_rounded, size: 20)
                             : null,
                         onTap: widget.onOpenWifi,
                       ),
@@ -278,21 +282,48 @@ class _DeviceOpsPageState extends ConsumerState<DeviceOpsPage> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(
-                            'Mihomo VPN：${!st.vpnKnown ? '未知' : (st.vpnRunning ? '运行中${st.vpnProfile.isNotEmpty ? '（${st.vpnProfile}）' : ''}' : '已停止')}',
-                            style: const TextStyle(fontSize: 12.5),
+                          _serviceStatusRow(
+                            'Mihomo VPN',
+                            !st.vpnKnown
+                                ? '未知'
+                                : (st.vpnRunning
+                                    ? '运行中${st.vpnProfile.isNotEmpty ? ' · ${st.vpnProfile}' : ''}'
+                                    : '已停止'),
+                            !st.vpnKnown
+                                ? const Color(0xFFFBBF24)
+                                : (st.vpnRunning
+                                    ? const Color(0xFF34D399)
+                                    : const Color(0xFF94A3B8)),
                           ),
-                          const SizedBox(height: 4),
-                          Text(
-                            'VoWiFi IMS：${!st.vowifiKnown ? '未知' : (st.vowifiRunning ? '运行中（${st.vowifiOnlineLines} 条线路在线）' : '已停止')}',
-                            style: const TextStyle(fontSize: 12.5),
+                          const SizedBox(height: 6),
+                          _serviceStatusRow(
+                            'VoWiFi IMS',
+                            !st.vowifiKnown
+                                ? '未知'
+                                : (st.vowifiRunning
+                                    ? '运行中 · ${st.vowifiOnlineLines} 条在线'
+                                    : '已停止'),
+                            !st.vowifiKnown
+                                ? const Color(0xFFFBBF24)
+                                : (st.vowifiRunning
+                                    ? const Color(0xFF34D399)
+                                    : const Color(0xFF94A3B8)),
                           ),
-                          const SizedBox(height: 4),
-                          Text(
-                            'Tailscale：${!st.tailscaleKnown ? '未知' : (st.tailscaleRunning ? '在线${st.tailscaleIp.isNotEmpty ? '（${st.tailscaleIp}）' : ''}' : '已停止')}',
-                            style: const TextStyle(fontSize: 12.5),
+                          const SizedBox(height: 6),
+                          _serviceStatusRow(
+                            'Tailscale',
+                            !st.tailscaleKnown
+                                ? '未知'
+                                : (st.tailscaleRunning
+                                    ? '在线${st.tailscaleIp.isNotEmpty ? ' · ${st.tailscaleIp}' : ''}'
+                                    : '已停止'),
+                            !st.tailscaleKnown
+                                ? const Color(0xFFFBBF24)
+                                : (st.tailscaleRunning
+                                    ? const Color(0xFF34D399)
+                                    : const Color(0xFF94A3B8)),
                           ),
-                          const SizedBox(height: 10),
+                          const SizedBox(height: 12),
                           Wrap(
                             spacing: 8,
                             runSpacing: 6,
@@ -384,22 +415,33 @@ class _DeviceOpsPageState extends ConsumerState<DeviceOpsPage> {
     );
   }
 
+  Widget _serviceStatusRow(String label, String status, Color color) {
+    return Row(
+      children: [
+        Expanded(
+          child: Text(
+            label,
+            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+          ),
+        ),
+        const SizedBox(width: 8),
+        Flexible(
+          child: U30StatusPill(
+            text: status,
+            color: color,
+            fontSize: 10.5,
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _banner(Color color, IconData icon, String text) {
-    return Container(
-      margin: const EdgeInsets.only(bottom: 8),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: color.withValues(alpha: 0.35)),
-      ),
-      child: Row(
-        children: [
-          Icon(icon, size: 18, color: color),
-          const SizedBox(width: 8),
-          Expanded(child: Text(text, style: const TextStyle(fontSize: 12))),
-        ],
-      ),
+    return U30Banner(
+      color: color,
+      icon: icon,
+      text: text,
+      margin: const EdgeInsets.only(bottom: 10),
     );
   }
 }
@@ -411,15 +453,10 @@ class _SectionTitle extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(4, 6, 4, 6),
-      child: Text(
-        text,
-        style: Theme.of(context).textTheme.labelLarge?.copyWith(
-              fontWeight: FontWeight.bold,
-              color: const Color(0xFF06B6D4),
-            ),
-      ),
+    return U30SectionHeader(
+      title: text,
+      accentColor: const Color(0xFF22D3EE),
+      padding: const EdgeInsets.fromLTRB(4, 10, 4, 8),
     );
   }
 }

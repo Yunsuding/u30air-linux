@@ -296,7 +296,7 @@ mixin _VpnTabViewsMixin on _VpnPageStateBase {
               const SizedBox(height: 8),
               Container(
                 width: double.infinity,
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                padding: const EdgeInsets.fromLTRB(10, 4, 4, 6),
                 decoration: BoxDecoration(
                   color: isDark
                       ? const Color(0xFF0B1220)
@@ -307,9 +307,41 @@ mixin _VpnTabViewsMixin on _VpnPageStateBase {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            '出口探测结果',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                        Tooltip(
+                          message: '关闭出口探测结果',
+                          child: InkWell(
+                            key: const Key('vpn_exit_ips_close_btn'),
+                            borderRadius: BorderRadius.circular(8),
+                            onTap: () =>
+                                ref.read(vpnProvider.notifier).clearExitIps(),
+                            child: SizedBox(
+                              width: 40,
+                              height: 40,
+                              child: Icon(
+                                Icons.close_rounded,
+                                size: 15,
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                     for (final entry in vpn.exitIps.values)
                       Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 1.5),
+                        padding: const EdgeInsets.only(right: 6, top: 1, bottom: 1.5),
                         child: Text(
                           entry.ip.isNotEmpty
                               ? '${entry.group}: ${entry.ip} '
@@ -890,26 +922,126 @@ mixin _VpnTabViewsMixin on _VpnPageStateBase {
     }
 
     final availableGroups = lan.availableGroups;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final scheme = Theme.of(context).colorScheme;
+
+    Widget buildStrategyTile(LanStationClient st, String grp) {
+      final selected = st.policyGroup == grp;
+      final disabled = vpn.actionBusy || selected;
+      final label = grp == 'DIRECT' ? '纯直连' : grp;
+      final bg = selected
+          ? (isDark ? const Color(0xFF143245) : const Color(0xFFE0F2FE))
+          : (isDark ? const Color(0xFF182235) : const Color(0xFFF1F5F9));
+      final border = selected
+          ? const Color(0xFF22D3EE).withValues(alpha: isDark ? 0.55 : 0.65)
+          : (isDark ? const Color(0xFF24324D) : const Color(0xFFCBD5E1));
+      final fg = selected
+          ? (isDark ? const Color(0xFF67E8F9) : const Color(0xFF0E7490))
+          : (isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155));
+
+      final tapHandler = disabled
+          ? null
+          : () {
+              if (st.ip.isEmpty) {
+                // Never fabricate a colliding .10 IP; let user fill IPv4 explicitly.
+                _openLanBindDialog(
+                  lanData: lan,
+                  station: st,
+                  preselectedGroup: grp,
+                );
+                return;
+              }
+              ref.read(vpnProvider.notifier).bindLanClient(
+                    mac: st.mac,
+                    ip: st.ip,
+                    name: st.name,
+                    group: grp,
+                  );
+            };
+      return Semantics(
+        button: true,
+        selected: selected,
+        enabled: tapHandler != null,
+        onTap: tapHandler,
+        label: label,
+        excludeSemantics: true,
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(10),
+            onTap: tapHandler,
+            child: SizedBox(
+              height: 44,
+              child: Center(
+                widthFactor: 1,
+                child: Container(
+                  height: 32,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  decoration: BoxDecoration(
+                    color: bg,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: border),
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (selected) ...[
+                        Container(
+                          width: 6,
+                          height: 6,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: isDark
+                                ? const Color(0xFF22D3EE)
+                                : const Color(0xFF0E7490),
+                          ),
+                        ),
+                        const SizedBox(width: 5),
+                      ],
+                      Flexible(
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            label,
+                            maxLines: 1,
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight:
+                                  selected ? FontWeight.w600 : FontWeight.w500,
+                              color: fg,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                '在线终端（${lan.stations.length}）· 默认 ${lan.defaultGroup}',
-                style: const TextStyle(fontWeight: FontWeight.bold),
-              ),
-            ),
-            FilledButton.tonalIcon(
-              onPressed: vpn.actionBusy ? null : () => _openLanBindDialog(lanData: lan),
-              icon: const Icon(Icons.add_rounded, size: 16),
-              label: const Text('新增绑定', style: TextStyle(fontSize: 12)),
-            ),
-          ],
+        U30SectionHeader(
+          title: '在线终端（${lan.stations.length}）',
+          subtitle: '默认 ${lan.defaultGroup}',
+          padding: const EdgeInsets.fromLTRB(2, 2, 2, 8),
+          trailing: U30CompactActionButton(
+            label: '新增绑定',
+            icon: Icons.add_rounded,
+            tone: U30ActionTone.accent,
+            height: 32,
+            horizontalPadding: 10,
+            onTap: vpn.actionBusy
+                ? null
+                : () => _openLanBindDialog(lanData: lan),
+          ),
         ),
-        const SizedBox(height: 8),
         if (lan.stations.isEmpty)
           const Card(
             child: Padding(
@@ -929,72 +1061,44 @@ mixin _VpnTabViewsMixin on _VpnPageStateBase {
                     Row(
                       children: [
                         Expanded(
-                          child: Text(
-                            st.name,
-                            style: const TextStyle(fontWeight: FontWeight.bold),
-                            overflow: TextOverflow.ellipsis,
+                          child: Row(
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  st.name,
+                                  style: const TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              if (st.vendor.trim().isNotEmpty &&
+                                  !st.name.contains(st.vendor.trim())) ...[
+                                const SizedBox(width: 6),
+                                Flexible(
+                                  child: ConstrainedBox(
+                                    constraints:
+                                        const BoxConstraints(maxWidth: 100),
+                                    child: U30StatusPill(
+                                      text: st.vendor.trim(),
+                                      fontSize: 10,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
                           ),
                         ),
-                        if (st.vendor.isNotEmpty)
-                          Text(
-                            st.vendor,
-                            style: Theme.of(context).textTheme.bodySmall,
-                          ),
-                      ],
-                    ),
-                    const SizedBox(height: 3),
-                    Text(
-                      '${st.ip.isNotEmpty ? st.ip : '待分配'} · ${st.mac}'
-                      '${st.isStatic ? ' · 固定IP' : ' · 动态DHCP'}',
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                            fontFamily: 'monospace',
-                            fontSize: 11,
-                          ),
-                    ),
-                    if (st.activeConns > 0)
-                      Text(
-                        '活跃 ${st.activeConns} 连接 · 命中 ${st.activeGroup}'
-                        '${st.activeNode.isNotEmpty ? ' (${st.activeNode})' : ''}',
-                        style: const TextStyle(
+                        const SizedBox(width: 8),
+                        U30CompactActionButton(
+                          label: '编辑绑定',
+                          icon: Icons.tune_rounded,
+                          height: 28,
+                          minTouchHeight: 44,
+                          horizontalPadding: 8,
                           fontSize: 11,
-                          color: Color(0xFF34D399),
-                        ),
-                      ),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: [
-                        for (final grp in availableGroups)
-                          ChoiceChip(
-                            label: Text(
-                              grp == 'DIRECT' ? '纯直连' : grp,
-                              style: const TextStyle(fontSize: 11),
-                            ),
-                            selected: st.policyGroup == grp,
-                            onSelected: (vpn.actionBusy || st.policyGroup == grp)
-                                ? null
-                                : (_) {
-                                    if (st.ip.isEmpty) {
-                                      // Never fabricate a colliding .10 IP; let user fill IPv4 explicitly.
-                                      _openLanBindDialog(
-                                        lanData: lan,
-                                        station: st,
-                                        preselectedGroup: grp,
-                                      );
-                                      return;
-                                    }
-                                    ref.read(vpnProvider.notifier).bindLanClient(
-                                          mac: st.mac,
-                                          ip: st.ip,
-                                          name: st.name,
-                                          group: grp,
-                                        );
-                                  },
-                          ),
-                        ActionChip(
-                          label: const Text('编辑绑定', style: TextStyle(fontSize: 11)),
-                          onPressed: vpn.actionBusy
+                          onTap: vpn.actionBusy
                               ? null
                               : () => _openLanBindDialog(
                                     lanData: lan,
@@ -1003,16 +1107,74 @@ mixin _VpnTabViewsMixin on _VpnPageStateBase {
                         ),
                       ],
                     ),
+                    const SizedBox(height: 5),
+                    Text(
+                      '${st.ip.isNotEmpty ? st.ip : '待分配'} · ${st.mac}'
+                      '${st.isStatic ? ' · 固定IP' : ' · 动态DHCP'}',
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            fontFamily: 'monospace',
+                            fontSize: 11,
+                          ),
+                    ),
+                    if (st.activeConns > 0) ...[
+                      const SizedBox(height: 4),
+                      Row(
+                        children: [
+                          Container(
+                            width: 6,
+                            height: 6,
+                            decoration: const BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: Color(0xFF34D399),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              '活跃 ${st.activeConns} 连接 · 命中 ${st.activeGroup}'
+                              '${st.activeNode.isNotEmpty ? ' (${st.activeNode})' : ''}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 11,
+                                color: Color(0xFF34D399),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                    const SizedBox(height: 9),
+                    if (availableGroups.length <= 4 &&
+                        availableGroups.isNotEmpty)
+                      Row(
+                        children: [
+                          for (var i = 0; i < availableGroups.length; i++) ...[
+                            if (i > 0) const SizedBox(width: 6),
+                            Expanded(
+                              child: buildStrategyTile(st, availableGroups[i]),
+                            ),
+                          ],
+                        ],
+                      )
+                    else
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          for (final grp in availableGroups)
+                            buildStrategyTile(st, grp),
+                        ],
+                      ),
                   ],
                 ),
               ),
             ),
-        const SizedBox(height: 12),
-        Text(
-          '已保存规则（${lan.boundRules.length}）',
-          style: const TextStyle(fontWeight: FontWeight.bold),
+        const SizedBox(height: 10),
+        U30SectionHeader(
+          title: '已保存规则（${lan.boundRules.length}）',
+          padding: const EdgeInsets.fromLTRB(2, 4, 2, 8),
         ),
-        const SizedBox(height: 6),
         if (lan.boundRules.isEmpty)
           Card(
             child: Padding(
@@ -1027,19 +1189,71 @@ mixin _VpnTabViewsMixin on _VpnPageStateBase {
           for (final rule in lan.boundRules)
             Card(
               margin: const EdgeInsets.only(bottom: 8),
-              child: ListTile(
-                dense: true,
-                title: Text('${rule.name}  [${rule.group}]'),
-                subtitle: Text(
-                  '${rule.ip.isNotEmpty ? rule.ip : '动态IP'}'
-                  '${rule.mac.isNotEmpty ? ' · ${rule.mac}' : ''}',
-                  style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
-                ),
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 10, 6, 10),
+                child: Row(
                   children: [
+                    const U30IconBadge(
+                      icon: Icons.devices_rounded,
+                      color: Color(0xFF22D3EE),
+                      size: 32,
+                      iconSize: 16,
+                      radius: 9,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  rule.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: ConstrainedBox(
+                                  constraints:
+                                      const BoxConstraints(maxWidth: 112),
+                                  child: U30StatusPill(
+                                    text: rule.group == 'DIRECT'
+                                        ? '纯直连'
+                                        : rule.group,
+                                    color: rule.group == 'DIRECT'
+                                        ? const Color(0xFF34D399)
+                                        : const Color(0xFF22D3EE),
+                                    fontSize: 10,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            '${rule.ip.isNotEmpty ? rule.ip : '动态IP'}'
+                            '${rule.mac.isNotEmpty ? ' · ${rule.mac}' : ''}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontFamily: 'monospace',
+                              fontSize: 11,
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                     IconButton(
                       tooltip: '编辑',
+                      visualDensity: VisualDensity.compact,
                       icon: const Icon(Icons.edit_outlined, size: 18),
                       onPressed: vpn.actionBusy
                           ? null
@@ -1050,6 +1264,7 @@ mixin _VpnTabViewsMixin on _VpnPageStateBase {
                     ),
                     IconButton(
                       tooltip: '删除',
+                      visualDensity: VisualDensity.compact,
                       icon: const Icon(
                         Icons.delete_outline,
                         size: 18,

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/state/connection_controller.dart';
+import '../../core/widgets/u30_ui.dart';
 import '../more/device_ops_controller.dart';
 import 'wifi_controller.dart';
 
@@ -195,12 +196,17 @@ class _WifiHotspotPageState extends ConsumerState<WifiHotspotPage> {
                       padding: const EdgeInsets.all(14),
                       child: Row(
                         children: [
-                          Icon(
-                            enabled ? Icons.wifi_tethering_rounded : Icons.wifi_tethering_off_rounded,
+                          U30IconBadge(
+                            icon: enabled
+                                ? Icons.wifi_tethering_rounded
+                                : Icons.wifi_tethering_off_rounded,
                             color: !st.wifiKnown
-                                ? const Color(0xFFF59E0B)
-                                : (enabled ? const Color(0xFF10B981) : Colors.grey),
-                            size: 28,
+                                ? const Color(0xFFFBBF24)
+                                : (enabled
+                                    ? const Color(0xFF34D399)
+                                    : const Color(0xFF94A3B8)),
+                            size: 38,
+                            iconSize: 21,
                           ),
                           const SizedBox(width: 12),
                           Expanded(
@@ -449,15 +455,10 @@ class _WifiHotspotPageState extends ConsumerState<WifiHotspotPage> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(res.message)));
   }
 
-  Widget _sectionTitle(String text) => Padding(
-        padding: const EdgeInsets.fromLTRB(4, 6, 4, 6),
-        child: Text(
-          text,
-          style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                fontWeight: FontWeight.bold,
-                color: const Color(0xFF06B6D4),
-              ),
-        ),
+  Widget _sectionTitle(String text) => U30SectionHeader(
+        title: text,
+        accentColor: const Color(0xFF22D3EE),
+        padding: const EdgeInsets.fromLTRB(4, 10, 4, 8),
       );
 
   Widget _banner(
@@ -467,22 +468,12 @@ class _WifiHotspotPageState extends ConsumerState<WifiHotspotPage> {
     String? actionLabel,
     VoidCallback? onAction,
   }) =>
-      Container(
-        margin: const EdgeInsets.only(bottom: 8),
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        decoration: BoxDecoration(
-          color: color.withValues(alpha: 0.12),
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: color.withValues(alpha: 0.35)),
-        ),
-        child: Row(
-          children: [
-            Icon(icon, size: 18, color: color),
-            const SizedBox(width: 8),
-            Expanded(child: Text(text, style: const TextStyle(fontSize: 12))),
-            if (actionLabel != null && onAction != null)
-              TextButton(onPressed: onAction, child: Text(actionLabel, style: const TextStyle(fontSize: 12))),
-          ],
-        ),
+      U30Banner(
+        color: color,
+        icon: icon,
+        text: text,
+        actionLabel: actionLabel,
+        onAction: onAction,
+        margin: const EdgeInsets.only(bottom: 10),
       );
 }

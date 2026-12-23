@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/models/overview_models.dart';
 import '../../core/state/connection_controller.dart';
+import '../../core/widgets/u30_ui.dart';
 import 'traffic_controller.dart';
 
 class TrafficLedgerPage extends ConsumerStatefulWidget {
@@ -229,9 +230,10 @@ class _TrafficLedgerPageState extends ConsumerState<TrafficLedgerPage> {
                                   runSpacing: 4,
                                   children: [
                                     for (final f in c.retryablePending)
-                                      Chip(
-                                        visualDensity: VisualDensity.compact,
-                                        label: Text('待同步: $f', style: const TextStyle(fontSize: 11)),
+                                      U30StatusPill(
+                                        text: '待同步: $f',
+                                        color: const Color(0xFFFBBF24),
+                                        fontSize: 10.5,
                                       ),
                                   ],
                                 ),
@@ -243,9 +245,10 @@ class _TrafficLedgerPageState extends ConsumerState<TrafficLedgerPage> {
                                   runSpacing: 4,
                                   children: [
                                     for (final f in c.unsupportedPending)
-                                      Chip(
-                                        visualDensity: VisualDensity.compact,
-                                        label: Text('需核对(Web): $f', style: const TextStyle(fontSize: 11)),
+                                      U30StatusPill(
+                                        text: '需核对(Web): $f',
+                                        color: const Color(0xFFFB7185),
+                                        fontSize: 10.5,
                                       ),
                                   ],
                                 ),
@@ -445,31 +448,16 @@ class _TrafficLedgerPageState extends ConsumerState<TrafficLedgerPage> {
     );
   }
 
-  Widget _sectionTitle(String text) => Padding(
-        padding: const EdgeInsets.fromLTRB(4, 6, 4, 6),
-        child: Text(
-          text,
-          style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                fontWeight: FontWeight.bold,
-                color: const Color(0xFF06B6D4),
-              ),
-        ),
+  Widget _sectionTitle(String text) => U30SectionHeader(
+        title: text,
+        accentColor: const Color(0xFF22D3EE),
+        padding: const EdgeInsets.fromLTRB(4, 10, 4, 8),
       );
 
-  Widget _banner(Color color, IconData icon, String text) => Container(
-        margin: const EdgeInsets.only(bottom: 8),
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        decoration: BoxDecoration(
-          color: color.withValues(alpha: 0.12),
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: color.withValues(alpha: 0.35)),
-        ),
-        child: Row(
-          children: [
-            Icon(icon, size: 18, color: color),
-            const SizedBox(width: 8),
-            Expanded(child: Text(text, style: const TextStyle(fontSize: 12))),
-          ],
-        ),
+  Widget _banner(Color color, IconData icon, String text) => U30Banner(
+        color: color,
+        icon: icon,
+        text: text,
+        margin: const EdgeInsets.only(bottom: 10),
       );
 }

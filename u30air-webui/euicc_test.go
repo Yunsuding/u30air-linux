@@ -593,6 +593,11 @@ func TestEUCacheDynamicOverlayAndInvalidationHooks(t *testing.T) {
 		if err := writeAtomic("/run/mu300-api/job/started", []byte("2\n"), 0600); err != nil {
 			return "", err
 		}
+		// Both writes can land in one filesystem timestamp tick; real jobs are far apart.
+		later := time.Now().Add(time.Second)
+		if err := os.Chtimes(pathFor("/run/mu300-api/job/started"), later, later); err != nil {
+			return "", err
+		}
 		return `{"ok":1,"job":"backup-import"}`, nil
 	}
 	_ = muAPI("backup.import", M{"file": "fixture"})

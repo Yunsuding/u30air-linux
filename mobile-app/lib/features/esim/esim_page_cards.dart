@@ -161,6 +161,11 @@ mixin _EsimPageCardsMixin on _EsimPageStateBase {
     final cacheTag = ov.refreshing
         ? '刷新中'
         : (ov.stale ? '过期缓存' : (ov.cached ? '缓存' : '实时'));
+    final tagColor = ov.refreshing
+        ? const Color(0xFF22D3EE)
+        : (ov.stale
+            ? const Color(0xFFFBBF24)
+            : (ov.cached ? const Color(0xFF94A3B8) : const Color(0xFF34D399)));
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
       child: Padding(
@@ -170,54 +175,60 @@ mixin _EsimPageCardsMixin on _EsimPageStateBase {
           children: [
             Row(
               children: [
-                const Icon(Icons.memory_rounded, color: Color(0xFF06B6D4)),
-                const SizedBox(width: 8),
+                const U30IconBadge(
+                  icon: Icons.memory_rounded,
+                  color: Color(0xFF22D3EE),
+                  size: 34,
+                  iconSize: 18,
+                  radius: 10,
+                ),
+                const SizedBox(width: 10),
                 Expanded(
-                  child: Text(
-                    cap.tierLabel,
-                    style: const TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.bold,
-                    ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        cap.tierLabel,
+                        style: const TextStyle(
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 1),
+                      Text(
+                        'EID: ${chip.eidMasked.isNotEmpty ? chip.eidMasked : maskEuiccEid(chip.eid)}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                              fontFamily: 'monospace',
+                              fontSize: 11,
+                            ),
+                      ),
+                    ],
                   ),
                 ),
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF06B6D4).withValues(alpha: 0.14),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Text(
-                    cacheTag,
-                    style: const TextStyle(
-                      fontSize: 11,
-                      color: Color(0xFF22D3EE),
-                    ),
-                  ),
-                ),
+                const SizedBox(width: 8),
+                U30StatusPill(text: cacheTag, color: tagColor, fontSize: 10.5),
               ],
             ),
-            const SizedBox(height: 6),
-            Text(
-              'EID：${chip.eidMasked.isNotEmpty ? chip.eidMasked : maskEuiccEid(chip.eid)}',
-              style: Theme.of(context)
-                  .textTheme
-                  .bodySmall
-                  ?.copyWith(fontFamily: 'monospace'),
+            const SizedBox(height: 10),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(999),
+              child: LinearProgressIndicator(value: ratio, minHeight: 6),
             ),
-            const SizedBox(height: 8),
-            LinearProgressIndicator(value: ratio, minHeight: 7),
-            const SizedBox(height: 6),
+            const SizedBox(height: 7),
             Text(
               '可用 ${cap.freeKb.toStringAsFixed(1)} KB / 估总 ${cap.totalKbEst.toStringAsFixed(1)} KB · 约可再写 ${cap.estProfilesRemaining} 个号',
-              style: Theme.of(context).textTheme.bodySmall,
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(fontSize: 11.5),
             ),
             if (chip.defaultSmdp.isNotEmpty) ...[
               const SizedBox(height: 4),
               Text(
                 '默认 SM-DP+：${chip.defaultSmdp}',
-                style: Theme.of(context).textTheme.bodySmall,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      fontFamily: 'monospace',
+                      fontSize: 11,
+                    ),
               ),
             ],
           ],
@@ -240,11 +251,17 @@ mixin _EsimPageCardsMixin on _EsimPageStateBase {
             : (job.ok == true
                 ? const Color(0xFF10B981)
                 : const Color(0xFFFB7185)));
+    final canDismiss = !job.running && !job.needsConfirmation;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
-      color: color.withValues(alpha: 0.1),
+      color: color.withValues(alpha: isDark ? 0.1 : 0.08),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(color: color.withValues(alpha: 0.35)),
+      ),
       child: Padding(
-        padding: const EdgeInsets.all(14),
+        padding: const EdgeInsets.fromLTRB(13, 11, 10, 12),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -252,25 +269,61 @@ mixin _EsimPageCardsMixin on _EsimPageStateBase {
               children: [
                 if (job.running)
                   const SizedBox(
-                    width: 16,
-                    height: 16,
+                    width: 15,
+                    height: 15,
                     child: CircularProgressIndicator(strokeWidth: 2),
                   )
                 else
-                  Icon(Icons.info_outline_rounded, size: 18, color: color),
+                  Icon(
+                    job.ok == true
+                        ? Icons.check_circle_outline_rounded
+                        : Icons.info_outline_rounded,
+                    size: 17,
+                    color: color,
+                  ),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
                     job.needsConfirmation
                         ? '写卡结果待人工核实（SIM ${job.slot}）'
                         : '写卡任务 · ${job.phase}（SIM ${job.slot}）',
-                    style: const TextStyle(fontWeight: FontWeight.bold),
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w700,
+                      color: isDark ? null : const Color(0xFF0F172A),
+                    ),
                   ),
                 ),
                 Text(
                   '${job.apduCount} APDU · ${job.elapsedSec}s',
-                  style: const TextStyle(fontSize: 11),
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        fontSize: 10.5,
+                        fontFamily: 'monospace',
+                      ),
                 ),
+                if (canDismiss) ...[
+                  const SizedBox(width: 2),
+                  Tooltip(
+                    message: '关闭任务卡片',
+                    child: InkWell(
+                      key: const Key('esim_download_job_close_btn'),
+                      borderRadius: BorderRadius.circular(8),
+                      onTap: ctrl.dismissDownloadJob,
+                      child: SizedBox(
+                        width: 44,
+                        height: 44,
+                        child: Center(
+                          child: Icon(
+                            Icons.close_rounded,
+                            size: 16,
+                            color:
+                                Theme.of(context).colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
               ],
             ),
             const SizedBox(height: 6),
@@ -438,6 +491,11 @@ mixin _EsimPageCardsMixin on _EsimPageStateBase {
       profileIccid: p.iccid,
     );
 
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final statusColor = p.enabledExplicit == null
+        ? const Color(0xFFFBBF24)
+        : (p.enabled ? const Color(0xFF34D399) : const Color(0xFF94A3B8));
+
     return Card(
       margin: const EdgeInsets.only(bottom: 8),
       child: Padding(
@@ -447,66 +505,114 @@ mixin _EsimPageCardsMixin on _EsimPageStateBase {
           children: [
             Row(
               children: [
-                Text(
-                  p.regionFlag.isNotEmpty ? p.regionFlag : '📶',
-                  style: const TextStyle(fontSize: 20),
+                Container(
+                  width: 34,
+                  height: 34,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: isDark
+                        ? const Color(0xFF0C1322)
+                        : const Color(0xFFF1F5F9),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: isDark
+                          ? const Color(0xFF1F2B44)
+                          : const Color(0xFFE2E8F0),
+                    ),
+                  ),
+                  child: Text(
+                    p.regionFlag.isNotEmpty ? p.regionFlag : '📶',
+                    style: const TextStyle(fontSize: 18),
+                  ),
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: 10),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
                         p.displayTitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.bold,
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w700,
                         ),
                       ),
-                      Text(
-                        '${p.provider} · ${p.iccidMasked}',
-                        style: Theme.of(context).textTheme.bodySmall,
+                      const SizedBox(height: 1),
+                      Wrap(
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 4,
+                        runSpacing: 1,
+                        children: [
+                          if (p.provider.trim().isNotEmpty)
+                            Text(
+                              p.provider.trim(),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .bodySmall
+                                  ?.copyWith(fontSize: 11),
+                            ),
+                          if (p.provider.trim().isNotEmpty &&
+                              p.iccidMasked.trim().isNotEmpty)
+                            Text(
+                              '·',
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .bodySmall
+                                  ?.copyWith(fontSize: 11),
+                            ),
+                          if (p.iccidMasked.trim().isNotEmpty)
+                            FittedBox(
+                              fit: BoxFit.scaleDown,
+                              alignment: Alignment.centerLeft,
+                              child: Text(
+                                p.iccidMasked.trim(),
+                                maxLines: 1,
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .bodySmall
+                                    ?.copyWith(
+                                      fontSize: 10.5,
+                                      fontFamily: 'monospace',
+                                    ),
+                              ),
+                            ),
+                        ],
                       ),
                     ],
                   ),
                 ),
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: (p.enabledExplicit == null
-                            ? const Color(0xFFF59E0B)
-                            : (p.enabled
-                                ? const Color(0xFF10B981)
-                                : const Color(0xFF94A3B8)))
-                        .withValues(alpha: 0.16),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Text(
-                    p.enabledExplicit == null
-                        ? '状态未知'
-                        : (p.enabled ? '已启用' : '未启用'),
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                      color: p.enabledExplicit == null
-                          ? const Color(0xFFF59E0B)
-                          : (p.enabled
-                              ? const Color(0xFF34D399)
-                              : const Color(0xFF94A3B8)),
-                    ),
-                  ),
+                const SizedBox(width: 8),
+                U30StatusPill(
+                  text: p.enabledExplicit == null
+                      ? '状态未知'
+                      : (p.enabled ? '已启用' : '未启用'),
+                  color: statusColor,
+                  fontSize: 10.5,
                 ),
               ],
             ),
             if (p.phone.isNotEmpty) ...[
-              const SizedBox(height: 4),
-              Text(
-                '手机号：${p.phone}',
-                style: Theme.of(context)
-                    .textTheme
-                    .bodySmall
-                    ?.copyWith(fontFamily: 'monospace'),
+              const SizedBox(height: 7),
+              Row(
+                children: [
+                  Icon(
+                    Icons.phone_outlined,
+                    size: 13,
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 5),
+                  Text(
+                    p.phone,
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          fontFamily: 'monospace',
+                          fontSize: 11.5,
+                        ),
+                  ),
+                ],
               ),
             ],
             Builder(
@@ -522,12 +628,12 @@ mixin _EsimPageCardsMixin on _EsimPageStateBase {
                 final soon = rule.daysLeft <= 15;
                 final badgeColor = expired
                     ? const Color(0xFFFB7185)
-                    : (soon ? const Color(0xFFF59E0B) : const Color(0xFF10B981));
+                    : (soon ? const Color(0xFFFBBF24) : const Color(0xFF34D399));
                 final label = expired ? '保号已到期' : '保号剩 ${rule.daysLeft} 天';
                 return Padding(
                   padding: const EdgeInsets.only(top: 6),
                   child: InkWell(
-                    borderRadius: BorderRadius.circular(999),
+                    borderRadius: BorderRadius.circular(6),
                     onTap: () => showVoWifiKeepaliveSheet(context),
                     child: Container(
                       padding: const EdgeInsets.symmetric(
@@ -536,7 +642,7 @@ mixin _EsimPageCardsMixin on _EsimPageStateBase {
                       ),
                       decoration: BoxDecoration(
                         color: badgeColor.withValues(alpha: 0.12),
-                        borderRadius: BorderRadius.circular(999),
+                        borderRadius: BorderRadius.circular(6),
                         border: Border.all(
                           color: badgeColor.withValues(alpha: 0.35),
                         ),
@@ -565,37 +671,44 @@ mixin _EsimPageCardsMixin on _EsimPageStateBase {
                 );
               },
             ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 6,
+            const SizedBox(height: 10),
+            Row(
               children: [
-                if (!p.enabled)
-                  FilledButton.tonal(
-                    onPressed: (locked || !canEnable)
-                        ? null
-                        : () => _confirmMutateProfile('enable', p, ov),
-                    child: const Text('启用'),
-                  )
-                else
-                  OutlinedButton(
-                    onPressed: (locked || !canDisable)
-                        ? null
-                        : () => _confirmMutateProfile('disable', p, ov),
-                    child: const Text('停用'),
-                  ),
-                OutlinedButton(
-                  onPressed: locked ? null : () => _editNicknameAndPhone(p, ov),
-                  child: const Text('备注/号码'),
+                Expanded(
+                  child: !p.enabled
+                      ? U30CompactActionButton(
+                          label: '启用',
+                          tone: U30ActionTone.accent,
+                          onTap: (locked || !canEnable)
+                              ? null
+                              : () => _confirmMutateProfile('enable', p, ov),
+                        )
+                      : U30CompactActionButton(
+                          label: '停用',
+                          tone: U30ActionTone.neutral,
+                          onTap: (locked || !canDisable)
+                              ? null
+                              : () => _confirmMutateProfile('disable', p, ov),
+                        ),
                 ),
-                OutlinedButton(
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: const Color(0xFFFB7185),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: U30CompactActionButton(
+                    label: '备注/号码',
+                    tone: U30ActionTone.neutral,
+                    onTap:
+                        locked ? null : () => _editNicknameAndPhone(p, ov),
                   ),
-                  onPressed: (locked || !canDelete)
-                      ? null
-                      : () => _confirmMutateProfile('delete', p, ov),
-                  child: const Text('删除'),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: U30CompactActionButton(
+                    label: '删除',
+                    tone: U30ActionTone.danger,
+                    onTap: (locked || !canDelete)
+                        ? null
+                        : () => _confirmMutateProfile('delete', p, ov),
+                  ),
                 ),
               ],
             ),
@@ -612,26 +725,12 @@ mixin _EsimPageCardsMixin on _EsimPageStateBase {
     String? actionLabel,
     VoidCallback? onAction,
   }) {
-    return Container(
-      margin: const EdgeInsets.only(bottom: 10),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: color.withValues(alpha: 0.35)),
-      ),
-      child: Row(
-        children: [
-          Icon(icon, size: 18, color: color),
-          const SizedBox(width: 8),
-          Expanded(child: Text(text, style: const TextStyle(fontSize: 12))),
-          if (actionLabel != null && onAction != null)
-            TextButton(
-              onPressed: onAction,
-              child: Text(actionLabel, style: const TextStyle(fontSize: 12)),
-            ),
-        ],
-      ),
+    return U30Banner(
+      color: color,
+      icon: icon,
+      text: text,
+      actionLabel: actionLabel,
+      onAction: onAction,
     );
   }
 }

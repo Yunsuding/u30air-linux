@@ -157,7 +157,14 @@ fallback() {  # fallback REASON: see 2. above
     if [[ $STANDBY == 1 ]]; then
         # SIM1 is already the boot slot. The SIM2-as-data recovery below
         # changes the boot choice and can reboot the machine; never run it.
-        [[ $(cat "$STATE" 2>/dev/null || true) == not_cold ]] || atomic "$STATE" primary_failed
+        # The state can be SIM2's own not_cold, left by a run that was cut off.
+        # The recorded reason is SIM1's: only not-cold keeps the dial away.
+        # A repeated run may stop before the start script has judged SIM1 again.
+        if [[ $reason == not-cold || $(cat /run/mu300/sim2-cold-start.reason 2>/dev/null) == not-cold ]]; then
+            atomic "$STATE" not_cold
+        else
+            atomic "$STATE" primary_failed
+        fi
         say "SIM1 radio not verified ($reason); no automatic restart in standby mode"
         exit 1
     fi

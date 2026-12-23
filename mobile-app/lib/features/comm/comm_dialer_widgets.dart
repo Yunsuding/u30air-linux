@@ -332,12 +332,16 @@ class _AdaptiveKeyButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return SizedBox(
       height: height,
       child: Material(
-        color: scheme.surfaceContainerHighest.withValues(alpha: 0.62),
+        color: isDark ? const Color(0xFF131B2B) : const Color(0xFFFFFFFF),
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(height / 2),
+          borderRadius: BorderRadius.circular(14),
+          side: BorderSide(
+            color: isDark ? const Color(0xFF1F2B44) : const Color(0xFFE2E8F0),
+          ),
         ),
         clipBehavior: Clip.antiAlias,
         child: InkWell(

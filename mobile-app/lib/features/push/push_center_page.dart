@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/state/connection_controller.dart';
+import '../../core/widgets/u30_ui.dart';
 import 'call_monitor_controller.dart';
 import 'local_call_alert_card.dart';
 import 'push_controller.dart';
@@ -294,10 +295,38 @@ class _PushCenterPageState extends _PushCenterPageStateBase
                   children: [
                     Row(
                       children: [
-                        const Expanded(
-                          child: Text(
-                            '设备端 24h 转发总控',
-                            style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+                        U30IconBadge(
+                          icon: Icons.notifications_active_outlined,
+                          color: _enabled
+                              ? const Color(0xFF34D399)
+                              : const Color(0xFF818CF8),
+                          size: 34,
+                          iconSize: 18,
+                          radius: 10,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text(
+                                '设备端 24h 转发总控',
+                                style: TextStyle(
+                                  fontSize: 14.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const SizedBox(height: 1),
+                              Text(
+                                cfg == null
+                                    ? '正在读取设备端推送配置...'
+                                    : '已配置 ${cfg.activeChannelCount} / 5 条通道 · 独立路由 ${cfg.cardRouteCount} 张卡',
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .bodySmall
+                                    ?.copyWith(fontSize: 11.5),
+                              ),
+                            ],
                           ),
                         ),
                         Switch(
@@ -308,13 +337,7 @@ class _PushCenterPageState extends _PushCenterPageStateBase
                         ),
                       ],
                     ),
-                    Text(
-                      cfg == null
-                          ? '正在读取设备端推送配置...'
-                          : '已配置 ${cfg.activeChannelCount} / 5 条通道 · 独立路由 ${cfg.cardRouteCount} 张卡',
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                    const SizedBox(height: 8),
+                    const SizedBox(height: 10),
                     Wrap(
                       spacing: 8,
                       runSpacing: 6,

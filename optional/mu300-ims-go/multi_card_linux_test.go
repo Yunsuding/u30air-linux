@@ -278,6 +278,9 @@ func TestProfileReaderEndToEnd(t *testing.T) {
 	}
 }
 
+// The selector compares the raw 16 EID bytes, not their hex form.
+const testRawEID = "\x89\x01\x23\x45\x67\x89\x99\x99\x99\x99\x99\x99\x99\x99\x99\x99"
+
 func TestProfileLinuxZombieLockISDRAndRefreshFallback(t *testing.T) {
 	root := t.TempDir()
 	r := newATFIFOReaderAt(2, root)
@@ -293,7 +296,7 @@ func TestProfileLinuxZombieLockISDRAndRefreshFallback(t *testing.T) {
 	if err != nil || !r.ownsProfileLease() {
 		t.Fatalf("failed to reclaim zombie lock: %v", err)
 	}
-	release()
+	defer release()
 
 	slot := filepath.Join(root, "run", "mu300", "sim-slot")
 	_ = os.MkdirAll(filepath.Dir(slot), 0700)
@@ -345,7 +348,7 @@ func TestProfileLinuxZombieLockISDRAndRefreshFallback(t *testing.T) {
 			_ = os.Rename(parts[1]+".part", parts[1])
 		}
 	}()
-	if err := r.enableProfile(t.Context(), "89012345678999999999999999999999", profileB); err != nil {
+	if err := r.enableProfile(t.Context(), testRawEID, profileB); err != nil {
 		t.Fatalf("expected EF_DIR ISD-R + refresh=0 fallback to succeed: %v", err)
 	}
 	_ = f.Close()
@@ -470,6 +473,12 @@ func TestProfileEnableReplyCodeHandling(t *testing.T) {
 		s := newProfileSelector([]string{profileA, profileB}, &voiceHub{})
 		s.switching.Store(true)
 		r.selector = s
+		// The caller (exclusiveProfile) holds the AT lease in production.
+		release, err := r.profileLease(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
 
 		type step struct{ cmd, reply string }
 		apdu := func(cmd, reply string) step {
@@ -505,7 +514,7 @@ func TestProfileEnableReplyCodeHandling(t *testing.T) {
 			}
 		}()
 
-		err = r.enableProfile(t.Context(), "89012345678999999999999999999999", profileB)
+		err = r.enableProfile(t.Context(), testRawEID, profileB)
 		_ = f.Close()
 		if got := <-done; got != len(steps) {
 			t.Fatalf("ran %d of %d commands", got, len(steps))
@@ -535,16 +544,16 @@ func TestProfileEnableRefreshSkipsCloseAndSettles(t *testing.T) {
 		t.Fatalf("expected default refreshSettle >= 1s, got %v", def)
 	}
 	for _, tc := range []struct {
-		name      string
-		reply     string
-		settle    time.Duration
-		cancelAt  time.Duration
-		wantErr   error
+		name       string
+		reply      string
+		settle     time.Duration
+		cancelAt   time.Duration
+		wantErr    error
 		minElapsed time.Duration
 	}{
 		{name: "sw_9000", reply: "BF31038001009000", settle: 40 * time.Millisecond, minElapsed: 35 * time.Millisecond},
 		{name: "sw_910b", reply: "BF3103800100910B", settle: 40 * time.Millisecond, minElapsed: 35 * time.Millisecond},
-		{name: "ctx_cancelled_during_settle", reply: "BF31038001009000", settle: 200 * time.Millisecond, cancelAt: 25 * time.Millisecond, wantErr: errProfileUncertain},
+		{name: "ctx_cancelled_during_settle", reply: "BF31038001009000", settle: 5 * time.Second, cancelAt: 100 * time.Millisecond, wantErr: errProfileUncertain},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -566,6 +575,12 @@ func TestProfileEnableRefreshSkipsCloseAndSettles(t *testing.T) {
 			s := newProfileSelector([]string{profileA, profileB}, &voiceHub{})
 			s.switching.Store(true)
 			r.selector = s
+			// The caller (exclusiveProfile) holds the AT lease in production.
+			release, err := r.profileLease(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer release()
 
 			type step struct{ cmd, reply string }
 			apdu := func(cmd, reply string) step {
@@ -577,6 +592,8 @@ func TestProfileEnableRefreshSkipsCloseAndSettles(t *testing.T) {
 				apdu("81E2910006BF3E035C015A00", "BF3E125A10890123456789999999999999999999999000"),
 				apdu("81E2910014BF3111A00C5A0A980000000000000200F18101FF00", tc.reply),
 			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
 			done := make(chan int, 1)
 			go func() {
 				i := 0
@@ -593,16 +610,14 @@ func TestProfileEnableRefreshSkipsCloseAndSettles(t *testing.T) {
 					i++
 					_ = os.WriteFile(parts[1]+".part", []byte(reply+"\n"), 0600)
 					_ = os.Rename(parts[1]+".part", parts[1])
+					if i == len(steps) && tc.cancelAt > 0 {
+						time.AfterFunc(tc.cancelAt, cancel)
+					}
 				}
 			}()
 
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			if tc.cancelAt > 0 {
-				time.AfterFunc(tc.cancelAt, cancel)
-			}
 			start := time.Now()
-			err = r.enableProfile(ctx, "89012345678999999999999999999999", profileB)
+			err = r.enableProfile(ctx, testRawEID, profileB)
 			elapsed := time.Since(start)
 			_ = f.Close()
 			if got := <-done; got != len(steps) {

@@ -6,6 +6,7 @@ import '../../core/models/device_profile.dart';
 import '../../core/models/overview_models.dart';
 import '../../core/platform/platform_adapters.dart';
 import '../../core/state/connection_controller.dart';
+import '../../core/widgets/u30_ui.dart';
 import '../overview/overview_controller.dart';
 import '../update/update_controller.dart';
 import '../update/update_sheet.dart';
@@ -333,15 +334,10 @@ class _MorePageState extends ConsumerState<MorePage> {
   }
 
   Widget _groupHeader(String title) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(4, 10, 4, 6),
-      child: Text(
-        title,
-        style: Theme.of(context).textTheme.labelLarge?.copyWith(
-              fontWeight: FontWeight.bold,
-              color: const Color(0xFF06B6D4),
-            ),
-      ),
+    return U30SectionHeader(
+      title: title,
+      accentColor: const Color(0xFF22D3EE),
+      padding: const EdgeInsets.fromLTRB(4, 8, 4, 4),
     );
   }
 
@@ -352,33 +348,25 @@ class _MorePageState extends ConsumerState<MorePage> {
   }) {
     final scheme = Theme.of(context).colorScheme;
     if (summary == null || summary.isEmpty) {
-      return Icon(icon, size: icon == Icons.open_in_new_rounded ? 18 : 24);
+      return Icon(
+        icon,
+        size: icon == Icons.open_in_new_rounded ? 17 : 20,
+        color: scheme.onSurfaceVariant,
+      );
     }
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
         ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 112),
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-            decoration: BoxDecoration(
-              color: scheme.surfaceContainerHighest.withValues(alpha: 0.65),
-              borderRadius: BorderRadius.circular(999),
-            ),
-            child: Text(
-              summary,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 10.5,
-                fontWeight: FontWeight.w500,
-                color: scheme.onSurfaceVariant,
-              ),
-            ),
-          ),
+          constraints: const BoxConstraints(maxWidth: 118),
+          child: U30StatusPill(text: summary, fontSize: 10.5),
         ),
-        const SizedBox(width: 2),
-        Icon(icon, size: icon == Icons.open_in_new_rounded ? 18 : 22),
+        const SizedBox(width: 4),
+        Icon(
+          icon,
+          size: icon == Icons.open_in_new_rounded ? 17 : 20,
+          color: scheme.onSurfaceVariant,
+        ),
       ],
     );
   }
@@ -401,15 +389,21 @@ class _MorePageState extends ConsumerState<MorePage> {
     final batterySummary = (snap != null && snap.battery.capacity != null)
         ? '${snap.battery.capacity}% · 限${snap.battery.chargeLimit}%'
         : null;
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+    return ListTileTheme.merge(
+      visualDensity: const VisualDensity(vertical: -2),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14),
+      child: ListView(
+      padding: const EdgeInsets.fromLTRB(14, 2, 14, 24),
       children: [
         _groupHeader('网络与连接'),
         Card(
           child: Column(
             children: [
               ListTile(
-                leading: const Icon(Icons.wifi_tethering_rounded, color: Color(0xFF06B6D4)),
+                leading: const U30IconBadge(
+                  icon: Icons.wifi_tethering_rounded,
+                  color: Color(0xFF22D3EE),
+                ),
                 title: const Text('Wi-Fi 热点与终端'),
                 subtitle: const Text('SoftAP 频段信道 / 已连接终端踢出与拉黑'),
                 trailing: _trailingSummary(
@@ -418,9 +412,12 @@ class _MorePageState extends ConsumerState<MorePage> {
                 ),
                 onTap: widget.onOpenWifi,
               ),
-              const Divider(height: 1),
+              const Divider(height: 1, indent: 60),
               ListTile(
-                leading: const Icon(Icons.data_usage_rounded, color: Color(0xFF22D3EE)),
+                leading: const U30IconBadge(
+                  icon: Icons.data_usage_rounded,
+                  color: Color(0xFF38BDF8),
+                ),
                 title: const Text('流量账本与配额'),
                 subtitle: const Text('按 ICCID 独立计费 / 月日限额 / 部分同步重试'),
                 trailing: _trailingSummary(
@@ -431,9 +428,12 @@ class _MorePageState extends ConsumerState<MorePage> {
                 ),
                 onTap: widget.onOpenTraffic,
               ),
-              const Divider(height: 1),
+              const Divider(height: 1, indent: 60),
               ListTile(
-                leading: const Icon(Icons.sim_card_outlined, color: Color(0xFF10B981)),
+                leading: const U30IconBadge(
+                  icon: Icons.sim_card_outlined,
+                  color: Color(0xFF34D399),
+                ),
                 title: const Text('蜂窝网络与双卡'),
                 subtitle: const Text('热切闪切 / 双卡双待 / 分槽 APN / 锁频与飞行模式'),
                 trailing: _trailingSummary(context, cellularSummary),
@@ -447,28 +447,37 @@ class _MorePageState extends ConsumerState<MorePage> {
           child: Column(
             children: [
               ListTile(
-                leading: const Icon(Icons.thermostat_rounded, color: Color(0xFFFBBF24)),
+                leading: const U30IconBadge(
+                  icon: Icons.thermostat_rounded,
+                  color: Color(0xFFFBBF24),
+                ),
                 title: const Text('电源、温控与 CPU 调优'),
                 subtitle: const Text('8 路温度矩阵 / 60%·80% 限充 / Eco 档 / RPS / ZRAM'),
                 trailing: _trailingSummary(context, batterySummary),
                 onTap: widget.onOpenPowerCpu,
               ),
               if (widget.onOpenPush != null) ...[
-                const Divider(height: 1),
+                const Divider(height: 1, indent: 60),
                 ListTile(
-                  leading: const Icon(Icons.notifications_active_outlined, color: Color(0xFF818CF8)),
+                  leading: const U30IconBadge(
+                    icon: Icons.notifications_active_outlined,
+                    color: Color(0xFF818CF8),
+                  ),
                   title: const Text('消息转发与推送'),
                   subtitle: const Text('Bark / Webhook / Telegram / PushPlus / SMTP'),
-                  trailing: const Icon(Icons.chevron_right_rounded),
+                  trailing: const Icon(Icons.chevron_right_rounded, size: 20),
                   onTap: widget.onOpenPush,
                 ),
               ],
-              const Divider(height: 1),
+              const Divider(height: 1, indent: 60),
               ListTile(
-                leading: const Icon(Icons.build_circle_outlined, color: Color(0xFF34D399)),
+                leading: const U30IconBadge(
+                  icon: Icons.build_circle_outlined,
+                  color: Color(0xFF34D399),
+                ),
                 title: const Text('设备维护'),
                 subtitle: const Text('蓝牙服务 / 日志清理 / 释放页缓存 / 终端入口'),
-                trailing: const Icon(Icons.chevron_right_rounded),
+                trailing: const Icon(Icons.chevron_right_rounded, size: 20),
                 onTap: widget.onOpenDeviceOps,
               ),
             ],
@@ -479,7 +488,10 @@ class _MorePageState extends ConsumerState<MorePage> {
           child: Column(
             children: [
               ListTile(
-                leading: const Icon(Icons.hub_outlined, color: Color(0xFF06B6D4)),
+                leading: const U30IconBadge(
+                  icon: Icons.hub_outlined,
+                  color: Color(0xFF22D3EE),
+                ),
                 title: const Text('接口与多设备配置中心'),
                 subtitle: const Text('自有域名 HTTPS / :8443 指纹钉扎 / 自定义反代头'),
                 trailing: _trailingSummary(
@@ -488,9 +500,12 @@ class _MorePageState extends ConsumerState<MorePage> {
                 ),
                 onTap: widget.onOpenConfig,
               ),
-              const Divider(height: 1),
+              const Divider(height: 1, indent: 60),
               ListTile(
-                leading: const Icon(Icons.password_rounded, color: Color(0xFF818CF8)),
+                leading: const U30IconBadge(
+                  icon: Icons.password_rounded,
+                  color: Color(0xFF818CF8),
+                ),
                 title: const Text('修改设备登录密码'),
                 subtitle: Text(
                   _changingPassword
@@ -500,84 +515,82 @@ class _MorePageState extends ConsumerState<MorePage> {
                 enabled: canChangePwd,
                 onTap: canChangePwd ? _showChangePasswordDialog : null,
               ),
-              const Divider(height: 1),
+              const Divider(height: 1, indent: 60),
               if (widget.onSelectThemeMode != null)
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Row(
                         children: [
-                          Icon(
-                            widget.isDark
+                          U30IconBadge(
+                            icon: widget.isDark
                                 ? Icons.dark_mode_outlined
                                 : Icons.light_mode_outlined,
-                            size: 20,
+                            color: const Color(0xFF22D3EE),
+                            size: 32,
+                            iconSize: 17,
                           ),
-                          const SizedBox(width: 12),
+                          const SizedBox(width: 14),
                           const Expanded(
-                            child: Text('外观主题', style: TextStyle(fontSize: 15)),
+                            child: Text(
+                              '外观主题',
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
                           ),
                         ],
                       ),
-                      const SizedBox(height: 8),
-                      SizedBox(
-                        width: double.infinity,
-                        child: SegmentedButton<ThemeMode>(
-                          showSelectedIcon: false,
-                          segments: const [
-                            ButtonSegment(
-                              value: ThemeMode.system,
-                              label: Text('跟随系统'),
-                            ),
-                            ButtonSegment(
-                              value: ThemeMode.light,
-                              label: Text('浅色'),
-                            ),
-                            ButtonSegment(
-                              value: ThemeMode.dark,
-                              label: Text('深色'),
-                            ),
-                          ],
-                          selected: {
-                            widget.themeMode ??
-                                (widget.isDark
-                                    ? ThemeMode.dark
-                                    : ThemeMode.light),
-                          },
-                          onSelectionChanged: (s) =>
-                              widget.onSelectThemeMode!(s.first),
-                        ),
+                      const SizedBox(height: 10),
+                      U30SegmentedBar<ThemeMode>(
+                        dense: true,
+                        items: const [
+                          U30SegmentItem(
+                            value: ThemeMode.system,
+                            label: '跟随系统',
+                          ),
+                          U30SegmentItem(value: ThemeMode.light, label: '浅色'),
+                          U30SegmentItem(value: ThemeMode.dark, label: '深色'),
+                        ],
+                        selected: widget.themeMode ??
+                            (widget.isDark ? ThemeMode.dark : ThemeMode.light),
+                        onChanged: widget.onSelectThemeMode,
                       ),
                     ],
                   ),
                 )
               else
                 SwitchListTile(
-                  secondary: Icon(
-                    widget.isDark
+                  secondary: U30IconBadge(
+                    icon: widget.isDark
                         ? Icons.dark_mode_outlined
                         : Icons.light_mode_outlined,
+                    color: const Color(0xFF22D3EE),
                   ),
                   title: const Text('暗黑主题'),
                   subtitle: const Text('默认深空黑青配色，支持浅色切换'),
                   value: widget.isDark,
                   onChanged: (_) => widget.onToggleTheme(),
                 ),
-              const Divider(height: 1),
+              const Divider(height: 1, indent: 60),
               ListTile(
-                leading: const Icon(Icons.open_in_browser_rounded),
+                leading: const U30IconBadge(
+                  icon: Icons.open_in_browser_rounded,
+                  color: Color(0xFF94A3B8),
+                ),
                 title: const Text('打开完整 Web 控制台（兜底）'),
                 subtitle: const Text('访问 AT 终端、备份导入导出等低频高级功能'),
-                trailing: const Icon(Icons.open_in_new_rounded, size: 18),
+                trailing: const Icon(Icons.open_in_new_rounded, size: 17),
                 onTap: _openWebConsole,
               ),
-              const Divider(height: 1),
+              const Divider(height: 1, indent: 60),
               ListTile(
-                leading: const Icon(
-                  Icons.system_update_rounded,
-                  color: Color(0xFF06B6D4),
+                leading: const U30IconBadge(
+                  icon: Icons.system_update_rounded,
+                  color: Color(0xFF22D3EE),
                 ),
                 title: const Text('检查更新'),
                 subtitle: Text(
@@ -589,27 +602,13 @@ class _MorePageState extends ConsumerState<MorePage> {
                     ? Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 7,
-                              vertical: 2,
-                            ),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFF06B6D4)
-                                  .withValues(alpha: 0.18),
-                              borderRadius: BorderRadius.circular(999),
-                            ),
-                            child: Text(
-                              '新 ${updateState.manifest!.displayVersion}',
-                              style: const TextStyle(
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.w600,
-                                color: Color(0xFF06B6D4),
-                              ),
-                            ),
+                          U30StatusPill(
+                            text: '新 ${updateState.manifest!.displayVersion}',
+                            color: const Color(0xFF22D3EE),
+                            fontSize: 10.5,
                           ),
-                          const SizedBox(width: 2),
-                          const Icon(Icons.chevron_right_rounded, size: 22),
+                          const SizedBox(width: 4),
+                          const Icon(Icons.chevron_right_rounded, size: 20),
                         ],
                       )
                     : _trailingSummary(
@@ -618,9 +617,12 @@ class _MorePageState extends ConsumerState<MorePage> {
                       ),
                 onTap: () => showAppUpdateSheet(context, ref),
               ),
-              const Divider(height: 1),
+              const Divider(height: 1, indent: 60),
               ListTile(
-                leading: const Icon(Icons.info_outline_rounded),
+                leading: const U30IconBadge(
+                  icon: Icons.info_outline_rounded,
+                  color: Color(0xFF94A3B8),
+                ),
                 title: const Text('关于 U30Air'),
                 subtitle: const Text('版本信息与架构说明'),
                 trailing: _trailingSummary(context, AppBuildInfo.displayVersion),
@@ -630,6 +632,7 @@ class _MorePageState extends ConsumerState<MorePage> {
           ),
         ),
       ],
+      ),
     );
   }
 }

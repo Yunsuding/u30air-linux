@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/state/theme_controller.dart';
+import '../core/theme/app_theme.dart';
 import 'navigator_key.dart';
 import 'shell_page.dart';
 
@@ -27,8 +28,6 @@ class _U30AirAppState extends ConsumerState<U30AirApp> {
 
   @override
   Widget build(BuildContext context) {
-    const cyan = Color(0xFF06B6D4);
-    const indigo = Color(0xFF4F46E5);
     final themeMode = ref.watch(appThemeModeProvider);
     final platformBrightness =
         WidgetsBinding.instance.platformDispatcher.platformBrightness;
@@ -41,27 +40,8 @@ class _U30AirAppState extends ConsumerState<U30AirApp> {
       navigatorKey: appNavigatorKey,
       debugShowCheckedModeBanner: false,
       themeMode: themeMode,
-      theme: ThemeData(
-        useMaterial3: true,
-        brightness: Brightness.light,
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: cyan,
-          secondary: indigo,
-          brightness: Brightness.light,
-        ),
-        scaffoldBackgroundColor: const Color(0xFFF8FAFC),
-      ),
-      darkTheme: ThemeData(
-        useMaterial3: true,
-        brightness: Brightness.dark,
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: cyan,
-          secondary: indigo,
-          brightness: Brightness.dark,
-          surface: const Color(0xFF121A2D),
-        ),
-        scaffoldBackgroundColor: const Color(0xFF0B0F19),
-      ),
+      theme: U30AppTheme.light(),
+      darkTheme: U30AppTheme.dark(),
       home: AppShellPage(
         isDark: isDark,
         themeMode: themeMode,

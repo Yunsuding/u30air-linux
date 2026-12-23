@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/models/overview_models.dart';
 import '../../core/state/connection_controller.dart';
+import '../../core/widgets/u30_ui.dart';
 import 'power_controller.dart';
 
 part 'power_policy_cards.dart';
@@ -50,26 +51,15 @@ abstract class _PowerPageStateBase extends ConsumerState<PowerPage> {
     required String text,
     required VoidCallback onClose,
   }) {
-    return Container(
-      margin: const EdgeInsets.only(bottom: 10),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: color.withValues(alpha: 0.35)),
-      ),
-      child: Row(
-        children: [
-          Expanded(
-            child: Text(text, style: TextStyle(fontSize: 12, color: color)),
-          ),
-          IconButton(
-            visualDensity: VisualDensity.compact,
-            onPressed: onClose,
-            icon: Icon(Icons.close_rounded, size: 16, color: color),
-          ),
-        ],
-      ),
+    return U30Banner(
+      color: color,
+      icon: color == const Color(0xFFFB7185)
+          ? Icons.error_outline_rounded
+          : (color == const Color(0xFF10B981)
+              ? Icons.check_circle_outline_rounded
+              : Icons.warning_amber_rounded),
+      text: text,
+      onDismiss: onClose,
     );
   }
 }
@@ -322,26 +312,34 @@ class _PowerPageState extends _PowerPageStateBase
     String sub, {
     Color? valueColor,
   }) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
       decoration: BoxDecoration(
-        color: Colors.grey.withValues(alpha: 0.08),
+        color: isDark ? const Color(0xFF0C1322) : const Color(0xFFF8FAFC),
         borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: isDark ? const Color(0xFF1F2B44) : const Color(0xFFE2E8F0),
+        ),
       ),
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
           Text(
             label,
-            style: const TextStyle(fontSize: 10, color: Colors.grey),
+            style: TextStyle(
+              fontSize: 10,
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
             overflow: TextOverflow.ellipsis,
           ),
           const SizedBox(height: 2),
           Text(
             value,
             style: TextStyle(
-              fontWeight: FontWeight.bold,
+              fontWeight: FontWeight.w700,
               fontSize: 13,
+              fontFamily: 'monospace',
               color: valueColor,
             ),
             overflow: TextOverflow.ellipsis,
@@ -349,7 +347,10 @@ class _PowerPageState extends _PowerPageStateBase
           if (sub.isNotEmpty)
             Text(
               sub,
-              style: const TextStyle(fontSize: 9, color: Colors.grey),
+              style: TextStyle(
+                fontSize: 9,
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
               overflow: TextOverflow.ellipsis,
             ),
         ],

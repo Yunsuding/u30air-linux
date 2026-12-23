@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/state/connection_controller.dart';
+import '../../core/widgets/u30_ui.dart';
 import '../more/device_ops_controller.dart';
 import '../overview/overview_controller.dart';
 import 'cellular_controller.dart';
@@ -298,18 +299,32 @@ class _CellularSimPageState extends ConsumerState<CellularSimPage> {
           children: [
             Row(
               children: [
-                Icon(
-                  s.active ? Icons.sim_card_rounded : Icons.sim_card_outlined,
-                  color: s.active ? const Color(0xFF10B981) : const Color(0xFF94A3B8),
+                U30IconBadge(
+                  icon: s.active
+                      ? Icons.sim_card_rounded
+                      : Icons.sim_card_outlined,
+                  color: s.active
+                      ? const Color(0xFF34D399)
+                      : const Color(0xFF94A3B8),
+                  size: 32,
+                  iconSize: 17,
+                  radius: 9,
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: 10),
                 Expanded(
-                  child: Text(s.title, style: const TextStyle(fontWeight: FontWeight.bold)),
+                  child: Text(
+                    s.title,
+                    style: const TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
                 ),
                 if (s.active)
-                  const Text(
-                    '当前数据卡',
-                    style: TextStyle(fontSize: 11, color: Color(0xFF10B981), fontWeight: FontWeight.w600),
+                  const U30StatusPill(
+                    text: '当前数据卡',
+                    color: Color(0xFF34D399),
+                    fontSize: 10.5,
                   ),
               ],
             ),

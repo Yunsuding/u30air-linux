@@ -435,8 +435,9 @@ case "$cmd" in
                 1) echo '+CMS ERROR: 500'; exit 0 ;;
                 2) echo '+CMGL: 6,0,,17'; echo '000004912143000862101000000000020041'; echo '+CMGL: 7,0,,17'; echo '000004912143000862101000000000020042'; echo OK; exit 0 ;;
                 3) echo '+CMGL: 6,0,,17'; echo '000004912143000862101000000000020041'; echo '+CMGL: 8,0,,17'; echo '000004912143000862101000000000020043'; echo OK; exit 0 ;;
-                *)
-                    [ -f watch.pid ] && kill -KILL "$(cat watch.pid)" 2>/dev/null || true
+                4)
+                    # 下一次 CMGL 只会在第三轮输出和 seen 更新都完成后发出。
+                    kill -TERM "$WATCH_PID"
                     echo '+CMS ERROR: 500'; exit 0 ;;
             esac
         fi
@@ -448,11 +449,14 @@ esac
 			t.Fatal(err)
 		}
 		state := filepath.Join(dir, "state")
-		runSMS := func(extraEnv []string, args ...string) ([]byte, error) {
-			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+		runSMS := func(extraEnv []string, mode string) ([]byte, error) {
+			t.Helper()
+			// 只限制测试卡死的时间，给高负载下的 shell 子进程留出调度余量。
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 			defer cancel()
-			cmdArgs := append([]string{"-c", `PATH="$PWD:$PATH" MU300_AT_DIR="$PWD" MU300_SMS_STATE="$PWD/state" "$1" "$2" "${@:3}" & p=$!; echo "$p" > watch.pid; wait "$p"`, "_", shell, filepath.ToSlash(smsBin)}, args...)
-			cmd := exec.CommandContext(ctx, shell, cmdArgs...)
+			cmd := exec.CommandContext(ctx, shell, "-c",
+				`export PATH="$PWD:$PATH" MU300_AT_DIR="$PWD" MU300_SMS_STATE="$PWD/state" WATCH_PID=$$; exec "$@"`,
+				"sms-test", filepath.ToSlash(shell), filepath.ToSlash(smsBin), mode)
 			cmd.Dir = dir
 			cmd.WaitDelay = 500 * time.Millisecond
 			cmd.Env = append([]string{
@@ -460,7 +464,12 @@ esac
 				"MU300_SIM_SLOT=1",
 				"MU300_SMS_AWK=" + filepath.ToSlash(filepath.Join(runtimeDir, "lib", "sms-pdu.awk")),
 			}, extraEnv...)
-			return cmd.CombinedOutput()
+			out, err := cmd.CombinedOutput()
+			if ctx.Err() != nil {
+				log, _ := os.ReadFile(filepath.Join(dir, "at.log"))
+				t.Fatalf("sms %s: %v (command error: %v), AT log:\n%s\noutput:\n%s", mode, ctx.Err(), err, log, out)
+			}
+			return out, err
 		}
 
 		// 1) Standby mode with 18-digit ICCID (+CCID: "894450123456789012FF").
@@ -507,7 +516,12 @@ esac
 			fmt.Fprintf(&seed, "k%04d\n", i)
 		}
 		_ = os.WriteFile(filepath.Join(state, "seen"), []byte(seed.String()), 0600)
-		out, _ = runSMS([]string{"MU300_SMS_WATCH_FROM_NOW=1", "WATCH_SCRIPTED=1", "MU300_SMS_POLL=0"}, "watch")
+		out, err = runSMS([]string{"MU300_SMS_WATCH_FROM_NOW=1", "WATCH_SCRIPTED=1", "MU300_SMS_POLL=0"}, "watch")
+		// at_lock 安装的 TERM trap 以 143 退出，桩在第四次请求发出信号。
+		round, roundErr := os.ReadFile(filepath.Join(dir, "cmgl.round"))
+		if exitErr, ok := err.(*exec.ExitError); !ok || exitErr.ExitCode() != 143 || roundErr != nil || strings.TrimSpace(string(round)) != "4" {
+			t.Fatalf("watch did not stop at the fourth CMGL: err=%v round=%q readErr=%v out=%s", err, round, roundErr, out)
+		}
 		// Index 6 ("A") was pre-seeded as active; index 7 ("B") was suppressed during quiet round 2; index 8 ("C") printed in round 3.
 		if strings.Contains(string(out), "\n    A\n") || strings.Contains(string(out), "\n    B\n") || !strings.Contains(string(out), "from ") || !strings.Contains(string(out), "    C") {
 			t.Fatalf("unexpected watch quiet transition output: %s", out)

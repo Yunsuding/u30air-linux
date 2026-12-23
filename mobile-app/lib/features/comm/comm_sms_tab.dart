@@ -8,39 +8,33 @@ mixin _CommSmsTabMixin on _CommPageStateBase {
     int? pushBadgeCount,
   ) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(14, 4, 8, 4),
+      padding: const EdgeInsets.fromLTRB(14, 4, 14, 4),
       child: Row(
         children: [
           Expanded(
-            child: SegmentedButton<_CommTab>(
-              showSelectedIcon: false,
-              style: const ButtonStyle(
-                visualDensity: VisualDensity(horizontal: -1, vertical: -2),
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              ),
-              segments: [
-                ButtonSegment(
+            child: U30SegmentedBar<_CommTab>(
+              dense: true,
+              items: [
+                U30SegmentItem(
                   value: _CommTab.sms,
-                  label: Text(totalUnread > 0 ? '短信 ($totalUnread)' : '短信'),
+                  label: '短信',
+                  badgeText: totalUnread > 0 ? '$totalUnread' : null,
                 ),
-                const ButtonSegment(value: _CommTab.dialer, label: Text('拨号盘')),
-                const ButtonSegment(value: _CommTab.vowifi, label: Text('VoWiFi')),
+                const U30SegmentItem(value: _CommTab.dialer, label: '拨号盘'),
+                const U30SegmentItem(value: _CommTab.vowifi, label: 'VoWiFi'),
               ],
-              selected: {subTab},
-              onSelectionChanged: (s) => _setSubTab(s.first),
+              selected: subTab,
+              onChanged: _setSubTab,
             ),
           ),
           if (widget.onOpenPush != null) ...[
-            const SizedBox(width: 4),
-            IconButton(
+            const SizedBox(width: 8),
+            U30IconBoxButton(
+              icon: Icons.notifications_outlined,
               tooltip: '消息转发与推送',
+              badgeCount: pushBadgeCount,
+              size: 36,
               onPressed: widget.onOpenPush,
-              icon: pushBadgeCount != null
-                  ? Badge.count(
-                      count: pushBadgeCount,
-                      child: const Icon(Icons.notifications_outlined),
-                    )
-                  : const Icon(Icons.notifications_outlined),
             ),
           ],
         ],
@@ -141,7 +135,14 @@ mixin _CommSmsTabMixin on _CommPageStateBase {
 
           for (final tracker in state.pendingTrackers)
             Card(
+              margin: const EdgeInsets.only(bottom: 8),
               color: const Color(0xFFF59E0B).withValues(alpha: 0.12),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+                side: BorderSide(
+                  color: const Color(0xFFF59E0B).withValues(alpha: 0.35),
+                ),
+              ),
               child: Padding(
                 padding: const EdgeInsets.all(12),
                 child: Column(
@@ -221,122 +222,145 @@ mixin _CommSmsTabMixin on _CommPageStateBase {
                             },
                           )
                         : null,
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
                   ),
                   onChanged: (_) => setState(() {}),
                   onSubmitted: (v) => ctrl.setFilters(query: v),
                 ),
               ),
-              const SizedBox(width: 6),
-              PopupMenuButton<({String action, String devId, int epoch})>(
-                key: ValueKey(
-                  '${conn.isAuthenticated}:${conn.activeDeviceId ?? ''}:${conn.sessionEpoch}',
-                ),
-                tooltip: '更多操作',
-                icon: const Icon(Icons.more_vert_rounded),
-                onSelected: (choice) async {
-                  final live = ref.read(connectionProvider);
-                  if (!live.isAuthenticated ||
-                      live.activeDeviceId != choice.devId ||
-                      live.sessionEpoch != choice.epoch) {
-                    if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('设备会话已变化，请重新打开菜单')),
-                      );
-                    }
-                    return;
-                  }
-                  switch (choice.action) {
-                    case 'read_all':
-                      await ctrl.markAllRead(
-                        expectedDeviceId: choice.devId,
-                        expectedEpoch: choice.epoch,
-                      );
-                    case 'force_cell':
-                      await ctrl.refreshInbox(
-                        forceCellular: true,
-                        resetCursor: true,
-                      );
-                    case 'sim1_del':
-                      await _openRawSimManager(1);
-                    case 'sim2_del':
-                      await _openRawSimManager(2);
-                    case 'export_csv':
-                      await _exportAndCopy('csv');
-                    case 'export_json':
-                      await _exportAndCopy('json');
-                    case 'clear_vo':
-                      await _confirmClearVoWifi();
-                  }
-                },
-                itemBuilder: (_) {
-                  final snapDevId = conn.activeDeviceId ?? '';
-                  final snapEpoch = conn.sessionEpoch;
-                  return [
-                    PopupMenuItem(
-                      value: (
-                        action: 'read_all',
-                        devId: snapDevId,
-                        epoch: snapEpoch,
-                      ),
-                      child: const Text('全部标为已读'),
-                    ),
-                    PopupMenuItem(
-                      value: (
-                        action: 'force_cell',
-                        devId: snapDevId,
-                        epoch: snapEpoch,
-                      ),
-                      child: const Text('强制刷新蜂窝短信'),
-                    ),
-                    const PopupMenuDivider(),
-                    PopupMenuItem(
-                      value: (
-                        action: 'sim1_del',
-                        devId: snapDevId,
-                        epoch: snapEpoch,
-                      ),
-                      child: const Text('SIM 1 实体卡短信管理'),
-                    ),
-                    PopupMenuItem(
-                      value: (
-                        action: 'sim2_del',
-                        devId: snapDevId,
-                        epoch: snapEpoch,
-                      ),
-                      child: const Text('SIM 2 实体卡短信管理'),
-                    ),
-                    const PopupMenuDivider(),
-                    PopupMenuItem(
-                      value: (
-                        action: 'export_csv',
-                        devId: snapDevId,
-                        epoch: snapEpoch,
-                      ),
-                      child: const Text('导出记录（CSV）'),
-                    ),
-                    PopupMenuItem(
-                      value: (
-                        action: 'export_json',
-                        devId: snapDevId,
-                        epoch: snapEpoch,
-                      ),
-                      child: const Text('导出记录（JSON）'),
-                    ),
-                    PopupMenuItem(
-                      value: (
-                        action: 'clear_vo',
-                        devId: snapDevId,
-                        epoch: snapEpoch,
-                      ),
-                      child: const Text(
-                        '清空 VoWiFi 历史',
-                        style: TextStyle(color: Color(0xFFFB7185)),
+              const SizedBox(width: 8),
+              Builder(
+                builder: (btnCtx) {
+                  final isDark = Theme.of(btnCtx).brightness == Brightness.dark;
+                  final scheme = Theme.of(btnCtx).colorScheme;
+                  return Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      color: isDark
+                          ? const Color(0xFF131B2B)
+                          : const Color(0xFFFFFFFF),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: isDark
+                            ? const Color(0xFF263552)
+                            : const Color(0xFFE2E8F0),
                       ),
                     ),
-                  ];
+                    child: PopupMenuButton<({String action, String devId, int epoch})>(
+                      key: ValueKey(
+                        '${conn.isAuthenticated}:${conn.activeDeviceId ?? ''}:${conn.sessionEpoch}',
+                      ),
+                      tooltip: '更多操作',
+                      padding: EdgeInsets.zero,
+                      icon: Icon(
+                        Icons.more_vert_rounded,
+                        size: 19,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                      onSelected: (choice) async {
+                        final live = ref.read(connectionProvider);
+                        if (!live.isAuthenticated ||
+                            live.activeDeviceId != choice.devId ||
+                            live.sessionEpoch != choice.epoch) {
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(content: Text('设备会话已变化，请重新打开菜单')),
+                            );
+                          }
+                          return;
+                        }
+                        switch (choice.action) {
+                          case 'read_all':
+                            await ctrl.markAllRead(
+                              expectedDeviceId: choice.devId,
+                              expectedEpoch: choice.epoch,
+                            );
+                          case 'force_cell':
+                            await ctrl.refreshInbox(
+                              forceCellular: true,
+                              resetCursor: true,
+                            );
+                          case 'sim1_del':
+                            await _openRawSimManager(1);
+                          case 'sim2_del':
+                            await _openRawSimManager(2);
+                          case 'export_csv':
+                            await _exportAndCopy('csv');
+                          case 'export_json':
+                            await _exportAndCopy('json');
+                          case 'clear_vo':
+                            await _confirmClearVoWifi();
+                        }
+                      },
+                      itemBuilder: (_) {
+                        final snapDevId = conn.activeDeviceId ?? '';
+                        final snapEpoch = conn.sessionEpoch;
+                        return [
+                          PopupMenuItem(
+                            value: (
+                              action: 'read_all',
+                              devId: snapDevId,
+                              epoch: snapEpoch,
+                            ),
+                            child: const Text('全部标为已读'),
+                          ),
+                          PopupMenuItem(
+                            value: (
+                              action: 'force_cell',
+                              devId: snapDevId,
+                              epoch: snapEpoch,
+                            ),
+                            child: const Text('强制刷新蜂窝短信'),
+                          ),
+                          const PopupMenuDivider(),
+                          PopupMenuItem(
+                            value: (
+                              action: 'sim1_del',
+                              devId: snapDevId,
+                              epoch: snapEpoch,
+                            ),
+                            child: const Text('SIM 1 实体卡短信管理'),
+                          ),
+                          PopupMenuItem(
+                            value: (
+                              action: 'sim2_del',
+                              devId: snapDevId,
+                              epoch: snapEpoch,
+                            ),
+                            child: const Text('SIM 2 实体卡短信管理'),
+                          ),
+                          const PopupMenuDivider(),
+                          PopupMenuItem(
+                            value: (
+                              action: 'export_csv',
+                              devId: snapDevId,
+                              epoch: snapEpoch,
+                            ),
+                            child: const Text('导出记录（CSV）'),
+                          ),
+                          PopupMenuItem(
+                            value: (
+                              action: 'export_json',
+                              devId: snapDevId,
+                              epoch: snapEpoch,
+                            ),
+                            child: const Text('导出记录（JSON）'),
+                          ),
+                          PopupMenuItem(
+                            value: (
+                              action: 'clear_vo',
+                              devId: snapDevId,
+                              epoch: snapEpoch,
+                            ),
+                            child: const Text(
+                              '清空 VoWiFi 历史',
+                              style: TextStyle(color: Color(0xFFFB7185)),
+                            ),
+                          ),
+                        ];
+                      },
+                    ),
+                  );
                 },
               ),
             ],
@@ -348,42 +372,66 @@ mixin _CommSmsTabMixin on _CommPageStateBase {
             child: Row(
               children: [
                 ChoiceChip(
+                  visualDensity: VisualDensity.compact,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   label: const Text('会话'),
                   selected: state.viewMode == 'threads',
                   onSelected: (_) => ctrl.setFilters(viewMode: 'threads'),
                 ),
                 const SizedBox(width: 6),
                 ChoiceChip(
+                  visualDensity: VisualDensity.compact,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   label: const Text('时间线'),
                   selected: state.viewMode == 'timeline',
                   onSelected: (_) => ctrl.setFilters(viewMode: 'timeline'),
                 ),
-                const SizedBox(width: 10),
+                Container(
+                  width: 1,
+                  height: 18,
+                  margin: const EdgeInsets.symmetric(horizontal: 10),
+                  color: Theme.of(context).dividerColor,
+                ),
                 ChoiceChip(
+                  visualDensity: VisualDensity.compact,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   label: const Text('全部'),
                   selected: state.selectedChannel == 'all',
                   onSelected: (_) => ctrl.setFilters(channel: 'all'),
                 ),
                 const SizedBox(width: 6),
                 ChoiceChip(
+                  visualDensity: VisualDensity.compact,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   label: const Text('蜂窝'),
                   selected: state.selectedChannel == 'cellular',
                   onSelected: (_) => ctrl.setFilters(channel: 'cellular'),
                 ),
                 const SizedBox(width: 6),
                 ChoiceChip(
+                  visualDensity: VisualDensity.compact,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   label: const Text('VoWiFi'),
                   selected: state.selectedChannel == 'vowifi',
                   onSelected: (_) => ctrl.setFilters(channel: 'vowifi'),
                 ),
-                const SizedBox(width: 10),
+                Container(
+                  width: 1,
+                  height: 18,
+                  margin: const EdgeInsets.symmetric(horizontal: 10),
+                  color: Theme.of(context).dividerColor,
+                ),
                 FilterChip(
+                  visualDensity: VisualDensity.compact,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   label: const Text('仅看未读'),
                   selected: state.onlyUnread,
                   onSelected: (v) => ctrl.setQuickFilters(onlyUnread: v),
                 ),
                 const SizedBox(width: 6),
                 FilterChip(
+                  visualDensity: VisualDensity.compact,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   label: const Text('仅看验证码'),
                   selected: state.onlyOtp,
                   onSelected: (v) => ctrl.setQuickFilters(onlyOtp: v),
@@ -391,6 +439,8 @@ mixin _CommSmsTabMixin on _CommPageStateBase {
                 if (state.totalUnread > 0) ...[
                   const SizedBox(width: 6),
                   ActionChip(
+                    visualDensity: VisualDensity.compact,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     avatar: const Icon(Icons.done_all_rounded, size: 15),
                     label: const Text('全部已读'),
                     onPressed: () {
@@ -414,6 +464,8 @@ mixin _CommSmsTabMixin on _CommPageStateBase {
               child: Row(
                 children: [
                   FilterChip(
+                    visualDensity: VisualDensity.compact,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     label: Text('全部卡 (${state.totalCount})'),
                     selected: state.selectedCard.isEmpty,
                     onSelected: (_) => ctrl.setFilters(card: ''),
@@ -421,6 +473,8 @@ mixin _CommSmsTabMixin on _CommPageStateBase {
                   for (final card in state.cards) ...[
                     const SizedBox(width: 6),
                     FilterChip(
+                      visualDensity: VisualDensity.compact,
+                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                       label: Text(
                         card.unread > 0
                             ? '${card.label} · ${card.unread}未读'
@@ -436,7 +490,7 @@ mixin _CommSmsTabMixin on _CommPageStateBase {
               ),
             ),
           ],
-          const SizedBox(height: 8),
+          const SizedBox(height: 10),
 
           if (state.showingCachedSnapshot)
             Padding(

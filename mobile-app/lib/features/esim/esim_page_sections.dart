@@ -10,69 +10,76 @@ mixin _EsimPageSectionsMixin on _EsimPageStateBase {
     required String? dlProxy,
     required bool canWriteSlot,
     required bool scannerSupported,
+    bool embeddedInSheet = false,
     VoidCallback? onLocalStateChanged,
     VoidCallback? onSubmittedSuccess,
   }) {
-    return Card(
-            margin: const EdgeInsets.only(bottom: 12),
-            child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  const Row(
-                    children: [
-                      Icon(
-                        Icons.qr_code_scanner_rounded,
-                        color: Color(0xFF818CF8),
-                      ),
-                      SizedBox(width: 8),
-                      Text(
-                        '扫码写入新 eSIM',
-                        style: TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                    ],
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final formBody = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Row(
+          children: [
+            U30IconBadge(
+              icon: Icons.qr_code_scanner_rounded,
+              color: Color(0xFF818CF8),
+              size: 34,
+              iconSize: 18,
+              radius: 10,
+            ),
+            SizedBox(width: 10),
+            Text(
+              '扫码写入新 eSIM',
+              style: TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            Expanded(
+              child: SizedBox(
+                height: 42,
+                child: FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
                   ),
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: FilledButton.icon(
-                          style: FilledButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(horizontal: 10),
-                          ),
-                          onPressed: (state.scanning || state.busy || _pasting)
-                              ? null
-                              : _onScanPressed,
-                          icon: const Icon(Icons.camera_alt_outlined, size: 18),
-                          label: Text(
-                            scannerSupported ? '原生相机扫码' : '相机不可用',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      OutlinedButton.icon(
-                        style: OutlinedButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(horizontal: 10),
-                        ),
-                        onPressed: (state.busy || state.scanning || _pasting)
-                            ? null
-                            : _pasteFromClipboard,
-                        icon: const Icon(Icons.content_paste_rounded, size: 18),
-                        label: const Text(
-                          '粘贴 LPA',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                    ],
+                  onPressed: (state.scanning || state.busy || _pasting)
+                      ? null
+                      : _onScanPressed,
+                  icon: const Icon(Icons.camera_alt_outlined, size: 18),
+                  label: Text(
+                    scannerSupported ? '原生相机扫码' : '相机不可用',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                   ),
-                  const SizedBox(height: 10),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            SizedBox(
+              height: 42,
+              child: OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                ),
+                onPressed: (state.busy || state.scanning || _pasting)
+                    ? null
+                    : _pasteFromClipboard,
+                icon: const Icon(Icons.content_paste_rounded, size: 17),
+                label: const Text(
+                  '粘贴 LPA',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
                   TextField(
                     controller: _lpaCtrl,
                     enabled: !state.busy,
@@ -230,95 +237,163 @@ mixin _EsimPageSectionsMixin on _EsimPageStateBase {
                             onLocalStateChanged?.call();
                           },
                   ),
-                  const SizedBox(height: 6),
-                  SwitchListTile(
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    value: state.selectedSlot == 2 && _installOnly,
-                    onChanged: (state.selectedSlot == 2 && !state.busy)
-                        ? (v) {
-                            setState(() {
-                              _installOnly = v;
-                              if (v) {
-                                _autoEnable = false;
-                                _attachImei = false;
-                              }
-                            });
-                            onLocalStateChanged?.call();
-                          }
-                        : null,
-                    title: const Text('仅安装模式（install_only）'),
-                    subtitle: const Text('不自动启用、不附带 IMEI；需明确指定代理'),
+                  const SizedBox(height: 12),
+                  Container(
+                    decoration: BoxDecoration(
+                      color: isDark
+                          ? const Color(0xFF0C1322)
+                          : const Color(0xFFF8FAFC),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: isDark
+                            ? const Color(0xFF1F2B44)
+                            : const Color(0xFFE2E8F0),
+                      ),
+                    ),
+                    child: Column(
+                      children: [
+                        SwitchListTile(
+                          dense: true,
+                          contentPadding:
+                              const EdgeInsets.symmetric(horizontal: 12),
+                          value: state.selectedSlot == 2 && _installOnly,
+                          onChanged: (state.selectedSlot == 2 && !state.busy)
+                              ? (v) {
+                                  setState(() {
+                                    _installOnly = v;
+                                    if (v) {
+                                      _autoEnable = false;
+                                      _attachImei = false;
+                                    }
+                                  });
+                                  onLocalStateChanged?.call();
+                                }
+                              : null,
+                          title: const Text(
+                            '仅安装模式（install_only）',
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                          subtitle: const Text(
+                            '不自动启用、不附带 IMEI；需明确指定代理',
+                            style: TextStyle(fontSize: 11),
+                          ),
+                        ),
+                        const Divider(height: 1, indent: 12, endIndent: 12),
+                        SwitchListTile(
+                          dense: true,
+                          contentPadding:
+                              const EdgeInsets.symmetric(horizontal: 12),
+                          value: _autoEnable,
+                          onChanged: (_installOnly || state.busy)
+                              ? null
+                              : (v) {
+                                  setState(() => _autoEnable = v);
+                                  onLocalStateChanged?.call();
+                                },
+                          title: const Text(
+                            '下载完成后自动启用',
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ),
+                        const Divider(height: 1, indent: 12, endIndent: 12),
+                        SwitchListTile(
+                          dense: true,
+                          contentPadding:
+                              const EdgeInsets.symmetric(horizontal: 12),
+                          value: _autoNotify,
+                          onChanged: state.busy
+                              ? null
+                              : (v) {
+                                  setState(() => _autoNotify = v);
+                                  onLocalStateChanged?.call();
+                                },
+                          title: const Text(
+                            '自动上报安装回执',
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                          subtitle: const Text(
+                            '默认关闭，避免过期代理节点阻断写卡',
+                            style: TextStyle(fontSize: 11),
+                          ),
+                        ),
+                        const Divider(height: 1, indent: 12, endIndent: 12),
+                        SwitchListTile(
+                          dense: true,
+                          contentPadding:
+                              const EdgeInsets.symmetric(horizontal: 12),
+                          value: _attachImei,
+                          onChanged: (_installOnly || state.busy)
+                              ? null
+                              : (v) {
+                                  setState(() => _attachImei = v);
+                                  onLocalStateChanged?.call();
+                                },
+                          title: const Text(
+                            '附带设备 IMEI',
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                  SwitchListTile(
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    value: _autoEnable,
-                    onChanged: (_installOnly || state.busy)
-                        ? null
-                        : (v) {
-                            setState(() => _autoEnable = v);
-                            onLocalStateChanged?.call();
-                          },
-                    title: const Text('下载完成后自动启用'),
-                  ),
-                  SwitchListTile(
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    value: _autoNotify,
-                    onChanged: state.busy
-                        ? null
-                        : (v) {
-                            setState(() => _autoNotify = v);
-                            onLocalStateChanged?.call();
-                          },
-                    title: const Text('自动上报安装回执'),
-                    subtitle: const Text('默认关闭，避免过期代理节点阻断写卡'),
-                  ),
-                  SwitchListTile(
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    value: _attachImei,
-                    onChanged: (_installOnly || state.busy)
-                        ? null
-                        : (v) {
-                            setState(() => _attachImei = v);
-                            onLocalStateChanged?.call();
-                          },
-                    title: const Text('附带设备 IMEI'),
-                  ),
-                  const SizedBox(height: 8),
-                  FilledButton.icon(
-                    onPressed: (state.busy ||
-                            state.scanning ||
-                            state.parsing ||
-                            _pasting ||
-                            !dlProxyValid ||
-                            !canWriteSlot ||
-                            state.isDownloadLocked)
-                        ? null
-                        : () async {
-                            final started =
-                                await _submitDownload(state, dlProxy!);
-                            if (started) onSubmittedSuccess?.call();
-                          },
-                    icon: const Icon(Icons.download_rounded, size: 18),
-                    label: Text(
-                      !dlProxyValid
-                          ? '请重新选择下载代理'
-                          : (!canWriteSlot
-                              ? '本槽未就绪或未确认空闲，禁止写卡'
-                              : (state.isDownloadLocked
-                                  ? '请先完成或核对当前任务'
-                                  : '开始写入芯片')),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+                  const SizedBox(height: 14),
+                  SizedBox(
+                    height: 44,
+                    child: FilledButton.icon(
+                      onPressed: (state.busy ||
+                              state.scanning ||
+                              state.parsing ||
+                              _pasting ||
+                              !dlProxyValid ||
+                              !canWriteSlot ||
+                              state.isDownloadLocked)
+                          ? null
+                          : () async {
+                              final started =
+                                  await _submitDownload(state, dlProxy!);
+                              if (started) onSubmittedSuccess?.call();
+                            },
+                      icon: const Icon(Icons.download_rounded, size: 18),
+                      label: Text(
+                        !dlProxyValid
+                            ? '请重新选择下载代理'
+                            : (!canWriteSlot
+                                ? '本槽未就绪或未确认空闲，禁止写卡'
+                                : (state.isDownloadLocked
+                                    ? '请先完成或核对当前任务'
+                                    : '开始写入芯片')),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
                   ),
                 ],
-              ),
-            ),
-          );
+              );
+    if (embeddedInSheet) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(4, 4, 4, 0),
+        child: formBody,
+      );
+    }
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: formBody,
+      ),
+    );
   }
 
   List<Widget> _buildProfilesAndNotifsSection({
@@ -332,14 +407,10 @@ mixin _EsimPageSectionsMixin on _EsimPageStateBase {
     required String? nfProxy,
   }) {
     return [
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 4),
-              child: Text(
-                '已安装号码（${ov.profiles.length}）'
-                '${ov.profilesOk ? '' : ' · 列表未完全校验'}',
-                style:
-                    const TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
-              ),
+            U30SectionHeader(
+              title: '已安装号码（${ov.profiles.length}）',
+              subtitle: ov.profilesOk ? null : '列表未完全校验',
+              padding: const EdgeInsets.fromLTRB(2, 4, 2, 8),
             ),
             if (ov.profiles.isEmpty)
               Card(
@@ -369,16 +440,19 @@ mixin _EsimPageSectionsMixin on _EsimPageStateBase {
                   children: [
                     Row(
                       children: [
-                        const Icon(
-                          Icons.notifications_active_outlined,
-                          size: 18,
+                        const U30IconBadge(
+                          icon: Icons.notifications_active_outlined,
+                          color: Color(0xFF22D3EE),
+                          size: 30,
+                          iconSize: 16,
+                          radius: 8,
                         ),
-                        const SizedBox(width: 6),
+                        const SizedBox(width: 8),
                         Text(
                           '待处理运营商回执（${ov.notifications.length}）',
                           style: const TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.bold,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
                           ),
                         ),
                       ],

@@ -75,6 +75,7 @@ if [[ $(cat /run/mu300/sim2-standby-mode 2>/dev/null || true) == 1 ]]; then
     if [[ $MODE == cold ]]; then
         [[ ! -e /run/mu300/sim2-cold-start.attempted ]] || exit 2
         if ! cold_owner || [[ -e /run/mu300-ril-handshake ]]; then
+            printf 'not-cold\n' > "$REASON"
             standby_state not_cold
             exit 2
         fi
@@ -85,11 +86,13 @@ elif [[ $MODE != cold ]]; then
     exit 0
 fi
 # stop REASON TEXT [RC]: the word for the page, the line for the log
+# The reason comes first: the warm-up goes by it if this run is cut off here.
 stop() {
+    printf '%s\n' "$1" > "$REASON"
     if [[ $STANDBY == 1 ]]; then
         if [[ $1 == not-cold ]]; then standby_state not_cold; else standby_state primary_failed; fi
     fi
-    printf '%s\n' "$1" > "$REASON"; say "$2"; exit "${3:-1}"
+    say "$2"; exit "${3:-1}"
 }
 trap 'result=$?; say "EXIT rc=$result; no further radio commands will be sent"' EXIT
 pid_alive() {
@@ -212,6 +215,8 @@ primary_verified() { [[ $(rf_level 0) == 1 && $(route_read) == 0 ]]; }
 # attempted marker also covers read-only failures. Never clear it or sent.
 if [[ $MODE == recover_primary ]]; then
     cold_owner && "$SIM_RADIO" allowed 0 || exit 1
+    # Holds until a new cold start gets past its own checks and clears it.
+    [[ $(cat "$REASON" 2>/dev/null) != not-cold ]] || exit 1
     case $(cat "$STATE" 2>/dev/null) in starting|primary_failed) ;; *) exit 1 ;; esac
     if [[ ! -e /run/mu300/sim2-cold-start.sent ]]; then
         if [[ ! -e /run/mu300-ril-handshake ]]; then
@@ -521,7 +526,11 @@ if [[ $dual == 1 ]]; then
         elif ! cold_owner; then stop not-cold 'Boot ownership changed before secondary deferral'
         elif [[ $(rf_level 1) != 0 ]]; then skip_standby not_cold
         elif ! "$SIM_RADIO" allowed 1 2>/dev/null; then skip_standby radio_disabled
-        else
+        fi
+        # Starting SIM1 may have changed its route or woken SIM2. Never publish
+        # a primary that does not read back as the one with the data route.
+        primary_verified || stop no-radio 'SIM1 radio or data route not confirmed'
+        if [[ $dual == 1 ]]; then
             : > /run/mu300/sim-radio-ready
             standby_state deferred
             say 'SIM1 native RF ready; SIM2 RF deferred until SIM1 data attach'

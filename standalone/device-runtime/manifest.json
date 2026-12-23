@@ -2055,8 +2055,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 26464,
-      "sha256": "8517fa795594cada5154081b9ab4f5c8addf91f729cd27644c60ca25bf0c5ff0"
+      "size": 26996,
+      "sha256": "0e5d5cc5156cb357822d9ae5d16937b3191b1510107ef7895724b68ff0459a1c"
     },
     {
       "device_path": "/opt/mu300/bin/mu300-sim2-warmup",
@@ -2065,8 +2065,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 13792,
-      "sha256": "517f8b8a0f80c74fc3cb101908ad32c6db222206236a44fe4cddc6a23b8863ff"
+      "size": 14148,
+      "sha256": "3778240e11035d85ab966cc46b284918cb3322cbe8b76e899e0ee749353926ac"
     },
     {
       "device_path": "/opt/mu300/bin/mu300-sms-forward",
