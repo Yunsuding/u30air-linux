@@ -307,6 +307,44 @@ export class VoiceAudioBridgePlugin implements FlutterPlugin {
   }
 
   private async handleBrowserCall(call: MethodCall, result: MethodResult): Promise<void> {
+    if (call.method === 'openEnterpriseManifest') {
+      const raw = String(call.argument('manifestUrl') ?? '').trim();
+      if (!raw || !this.context) {
+        result.success(false);
+        return;
+      }
+      let parsed: url.URL;
+      try {
+        parsed = url.URL.parseURL(raw);
+      } catch (_err) {
+        result.success(false);
+        return;
+      }
+      const proto = (parsed.protocol ?? '').toLowerCase();
+      const host = (parsed.hostname ?? '').trim();
+      const path = (parsed.pathname ?? '').toLowerCase();
+      if (proto !== 'https:' || host.length === 0 ||
+          (parsed.username ?? '').length > 0 || (parsed.password ?? '').length > 0 ||
+          !path.endsWith('.json5')) {
+        result.success(false);
+        return;
+      }
+      const deepLink = 'store://enterprise/manifest?url=' + encodeURIComponent(parsed.toString());
+      const myAttach = this.attachSeq;
+      try {
+        await this.context.openLink(deepLink, { appLinkingOnly: false });
+        if (this.attachSeq !== myAttach) {
+          return;
+        }
+        result.success(true);
+      } catch (_err) {
+        if (this.attachSeq !== myAttach) {
+          return;
+        }
+        result.success(false);
+      }
+      return;
+    }
     if (call.method !== 'openUrl') {
       result.notImplemented();
       return;

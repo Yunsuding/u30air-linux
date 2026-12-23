@@ -235,6 +235,7 @@ abstract class TransportTunnelAdapter {
 abstract class ExternalBrowserBridge {
   bool get isSupported;
   Future<bool> openUrl(Uri uri);
+  Future<bool> openOhosEnterpriseManifest(Uri manifestHttpsUri);
 }
 
 class UnsupportedExternalBrowserBridge implements ExternalBrowserBridge {
@@ -245,6 +246,9 @@ class UnsupportedExternalBrowserBridge implements ExternalBrowserBridge {
 
   @override
   Future<bool> openUrl(Uri uri) async => false;
+
+  @override
+  Future<bool> openOhosEnterpriseManifest(Uri manifestHttpsUri) async => false;
 }
 
 class RecordingCapabilities {

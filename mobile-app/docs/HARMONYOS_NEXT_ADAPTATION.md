@@ -59,3 +59,28 @@ flutter build hap --release -t lib/main_ohos.dart
   2. `@kit.ScanKit` 扫 `LPA:1$...` 二维码回传与取消操作。
   3. `@kit.AudioKit` 8kHz / 16kHz 双向通话、硬件回声消除（AEC）、听筒/免提/蓝牙路由切换（当前模板 `applyRoute` 为保守校验骨架，若 SDK 版本提供 `setCommunicationDevice` / `selectOutputDevice` 需在真机联调时补齐切换调用并确认路由回读）。
   4. 外部浏览器仅放行 `http`/`https`，拦截 `file:` / `javascript:` / 自定义 Scheme。
+
+---
+
+## 5. GitHub Release 未签名 `.hap` 自签安装步骤
+
+公开仓库与 GitHub Release **仅提供未签名包 `u30air-v<version>-ohos-unsigned.hap`**（不包含任何私有或企业签名证书）。下载后需自行签名方可安装到 HarmonyOS NEXT 真机：
+
+### 方式一：命令行自签（推荐，使用 DevEco Studio 自带 `hap-sign-tool.jar`）
+1. 在华为开发者联盟 / AppGallery Connect 创建自己的应用与证书（个人实名调试证书有效期 1 年，或企业账号「指定设备发布」证书有效期 3 年），添加目标手机 UDID，获取 `.p12`、`.cer`、`.p7b`。
+2. 执行签名并安装（注意替换为你自己的路径与密码）：
+   ```bash
+   java -jar "<DEVECO_SDK>/default/openharmony/toolchains/lib/hap-sign-tool.jar" sign-app \
+     -keyAlias "<your_alias>" -signAlg SHA256withECDSA -mode localSign \
+     -appCertFile "<your_cert.cer>" -profileFile "<your_profile.p7b>" \
+     -inFile "u30air-v1.2.9-ohos-unsigned.hap" \
+     -keystoreFile "<your_keystore.p12>" \
+     -outFile "u30air-v1.2.9-ohos-selfsigned.hap" \
+     -keyPwd "<key_pwd>" -keystorePwd "<store_pwd>" -signCode 1
+   hdc install -r u30air-v1.2.9-ohos-selfsigned.hap
+   ```
+
+### 方式二：从源码打开 DevEco Studio 自动签名构建
+按上文第 3 节生成 `ohos/` 工程后，在 DevEco Studio 打开 `File -> Project Structure -> Signing Configs` 勾选 `Automatically generate signature`（或手动填入你的发布/内测签名材料），然后执行构建与真机安装。
+
+> 若使用企业账号的「指定设备发布（内部测试）」证书，还可结合 `mobile-app/tool/publish_app_release.py`（通过本地 `.env` 配置 `OHOS_MANIFEST_SIGN_TOOL` 与自有 HTTPS 服务器）启用 App 内 `store://enterprise/manifest` 免电脑一键在线覆盖更新。

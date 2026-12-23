@@ -220,6 +220,31 @@ class MethodChannelExternalBrowserBridge implements ExternalBrowserBridge {
       return false;
     }
   }
+
+  @override
+  Future<bool> openOhosEnterpriseManifest(Uri manifestHttpsUri) async {
+    if (kIsWeb || Platform.operatingSystem != 'ohos') {
+      return false;
+    }
+    if (manifestHttpsUri.scheme.toLowerCase() != 'https' ||
+        !manifestHttpsUri.hasAuthority ||
+        manifestHttpsUri.host.isEmpty ||
+        manifestHttpsUri.userInfo.isNotEmpty ||
+        !manifestHttpsUri.path.toLowerCase().endsWith('.json5')) {
+      return false;
+    }
+    try {
+      final ok = await _channel.invokeMethod<bool>(
+        'openEnterpriseManifest',
+        {'manifestUrl': manifestHttpsUri.toString()},
+      );
+      return ok == true;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
 }
 
 class MethodChannelCallMonitorBridge implements CallMonitorBridge {

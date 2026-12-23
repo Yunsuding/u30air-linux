@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import hashlib
+import html
 import json
 import os
 import pathlib
@@ -23,6 +24,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.parse
+import zipfile
 from typing import Any
 
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
@@ -77,6 +80,371 @@ def parse_pubspec_version(pubspec_path: pathlib.Path) -> tuple[str, int]:
     if not match:
         raise ValueError(f"Could not find semantic version+build in {pubspec_path}")
     return match.group(1), int(match.group(2))
+
+
+def _read_key_value_file(path: pathlib.Path) -> dict[str, str]:
+    values: dict[str, str] = {}
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        values[k.strip()] = v.strip()
+    return values
+
+
+def _redact_secrets(text: str, secrets: tuple[str, ...]) -> str:
+    out = text
+    for secret in secrets:
+        if secret:
+            out = out.replace(secret, "<REDACTED>")
+    return out
+
+
+def load_ohos_signing_config(
+    dotenv: dict[str, str],
+    *,
+    require_manifest_tool: bool = True,
+) -> dict[str, Any] | None:
+    """Load optional HarmonyOS enterprise signing config from env / `.env` / credentials file."""
+    keystore = _cfg_multi("", ("OHOS_SIGN_KEYSTORE",), dotenv)
+    cert = _cfg_multi("", ("OHOS_SIGN_CERT",), dotenv)
+    profile = _cfg_multi("", ("OHOS_SIGN_PROFILE",), dotenv)
+    alias = _cfg_multi("", ("OHOS_SIGN_ALIAS",), dotenv)
+    creds_raw = _cfg_multi("", ("OHOS_SIGN_CREDENTIALS_FILE",), dotenv)
+    manifest_tool = _cfg_multi("", ("OHOS_MANIFEST_SIGN_TOOL",), dotenv)
+    java_bin = _cfg_multi("", ("OHOS_JAVA_BIN",), dotenv, default="java")
+    store_pwd = _cfg_multi("", ("OHOS_SIGN_KEYSTORE_PASSWORD",), dotenv)
+    key_pwd = _cfg_multi("", ("OHOS_SIGN_KEY_PASSWORD",), dotenv)
+
+    if not any((keystore, cert, profile, alias, creds_raw, manifest_tool)):
+        return None
+
+    if creds_raw:
+        creds_path = pathlib.Path(creds_raw)
+        if not creds_path.is_file():
+            raise FileNotFoundError(f"OHOS credentials file not found: {creds_path}")
+        creds = _read_key_value_file(creds_path)
+        keystore = keystore or creds.get("KEYSTORE_FILE", "")
+        alias = alias or creds.get("KEY_ALIAS", "")
+        store_pwd = store_pwd or creds.get("KEYSTORE_PASSWORD", "")
+        key_pwd = key_pwd or creds.get("KEY_PASSWORD", "") or store_pwd
+
+    if not keystore or not alias or not store_pwd or not key_pwd:
+        raise ValueError(
+            "Incomplete OHOS signing config: keystore, alias, keystore password, and key password are required"
+        )
+    if require_manifest_tool and not manifest_tool:
+        return None
+    if require_manifest_tool and not pathlib.Path(manifest_tool).is_file():
+        raise FileNotFoundError(f"OHOS manifest-sign-tool jar not found: {manifest_tool}")
+
+    return {
+        "keystore": keystore,
+        "cert": cert,
+        "profile": profile,
+        "alias": alias,
+        "store_password": store_pwd,
+        "key_password": key_pwd,
+        "manifest_sign_tool": manifest_tool,
+        "java_bin": java_bin or "java",
+    }
+
+
+def decode_ohos_api_version(raw: int | str) -> str:
+    """Decode HAP `module.json` API version integer to HarmonyOS `manifest.json5` string format."""
+    if isinstance(raw, str):
+        return raw.strip()
+    val = int(raw)
+    if val >= 1_000_000:
+        major = val // 10_000_000
+        rem = val % 10_000_000
+        minor = rem // 100_000
+        rem = rem % 100_000
+        patch = rem // 1_000
+        api = rem % 1_000
+        if major >= 26:
+            return f"{major}.{minor}.{patch}"
+        return f"{major}.{minor}.{patch}({api})"
+    return str(val)
+
+
+def parse_hap_metadata(hap_path: pathlib.Path) -> dict[str, Any]:
+    """Extract bundle and module metadata from a signed/unsigned HarmonyOS `.hap` archive."""
+    if not hap_path.is_file():
+        raise FileNotFoundError(f"HAP file not found: {hap_path}")
+    with zipfile.ZipFile(hap_path, "r") as zf:
+        names = set(zf.namelist())
+        if "module.json" not in names:
+            raise ValueError(f"HAP archive missing module.json: {hap_path}")
+        mod_json = json.loads(zf.read("module.json").decode("utf-8"))
+        pack_info = (
+            json.loads(zf.read("pack.info").decode("utf-8"))
+            if "pack.info" in names
+            else {}
+        )
+
+    app_info = mod_json.get("app") if isinstance(mod_json.get("app"), dict) else {}
+    mod_info = mod_json.get("module") if isinstance(mod_json.get("module"), dict) else {}
+    pack_app = (
+        pack_info.get("summary", {}).get("app", {})
+        if isinstance(pack_info.get("summary"), dict)
+        else {}
+    )
+    pack_mods = (
+        pack_info.get("summary", {}).get("modules", [])
+        if isinstance(pack_info.get("summary"), dict)
+        else []
+    )
+    pack_mod0 = pack_mods[0] if pack_mods and isinstance(pack_mods[0], dict) else {}
+
+    bundle_name = str(app_info.get("bundleName") or pack_app.get("bundleName") or "").strip()
+    if not bundle_name:
+        raise ValueError(f"HAP missing bundleName: {hap_path}")
+    bundle_type = str(app_info.get("bundleType") or pack_app.get("bundleType") or "app").strip()
+    pack_ver = pack_app.get("version") if isinstance(pack_app.get("version"), dict) else {}
+    version_code = int(app_info.get("versionCode") or pack_ver.get("code") or 0)
+    version_name = str(app_info.get("versionName") or pack_ver.get("name") or "").strip()
+    if version_code < 1 or not version_name:
+        raise ValueError(f"HAP missing valid versionCode/versionName: {hap_path}")
+
+    raw_min = app_info.get("minAPIVersion")
+    if raw_min is None:
+        raw_min = pack_mod0.get("apiVersion", {}).get("compatible", 0)
+    raw_target = app_info.get("targetAPIVersion")
+    if raw_target is None:
+        raw_target = pack_mod0.get("apiVersion", {}).get("target", raw_min)
+
+    mod_name = str(
+        mod_info.get("name")
+        or pack_mod0.get("distro", {}).get("moduleName")
+        or "entry"
+    ).strip()
+    mod_type = str(
+        mod_info.get("type")
+        or pack_mod0.get("distro", {}).get("moduleType")
+        or "entry"
+    ).strip()
+    device_types = mod_info.get("deviceTypes") or pack_mod0.get("deviceType") or ["phone"]
+    if not isinstance(device_types, list) or not device_types:
+        device_types = ["phone"]
+
+    return {
+        "bundleName": bundle_name,
+        "bundleType": bundle_type,
+        "versionCode": version_code,
+        "versionName": version_name,
+        "minAPIVersion": decode_ohos_api_version(raw_min),
+        "targetAPIVersion": decode_ohos_api_version(raw_target),
+        "modules": [
+            {
+                "name": mod_name,
+                "type": mod_type,
+                "deviceTypes": [str(d) for d in device_types],
+            }
+        ],
+    }
+
+
+def build_ohos_enterprise_manifest_dict(
+    *,
+    hap_meta: dict[str, Any],
+    base_url: str,
+    hap_filename: str,
+    hap_sha256: str,
+    icon_filename: str = "u30air-icon.png",
+    app_label: str = "U30Air",
+) -> dict[str, Any]:
+    """Build unsigned HarmonyOS enterprise/designated-device `manifest.json5` payload."""
+    clean_base = base_url.strip().rstrip("/")
+    parsed = urllib.parse.urlparse(clean_base)
+    deploy_domain = (parsed.hostname or "").strip()
+    if not deploy_domain:
+        raise ValueError(f"Could not extract deployDomain hostname from base_url: {base_url!r}")
+    icon_url = f"{clean_base}/{icon_filename}"
+    pkg_url = f"{clean_base}/{hap_filename}"
+    modules_out = [
+        {
+            "name": str(m["name"]),
+            "type": str(m["type"]),
+            "deviceTypes": list(m["deviceTypes"]),
+            "packageUrl": pkg_url,
+            "packageHash": hap_sha256.lower(),
+        }
+        for m in hap_meta["modules"]
+    ]
+    return {
+        "app": {
+            "bundleName": str(hap_meta["bundleName"]),
+            "bundleType": str(hap_meta["bundleType"]),
+            "versionCode": int(hap_meta["versionCode"]),
+            "versionName": str(hap_meta["versionName"]),
+            "label": app_label,
+            "deployDomain": deploy_domain,
+            "icons": {
+                "normal": icon_url,
+                "large": icon_url,
+            },
+            "minAPIVersion": str(hap_meta["minAPIVersion"]),
+            "targetAPIVersion": str(hap_meta["targetAPIVersion"]),
+            "modules": modules_out,
+        }
+    }
+
+
+def sign_and_verify_ohos_manifest(
+    *,
+    unsigned_manifest: dict[str, Any],
+    output_path: pathlib.Path,
+    signing_cfg: dict[str, Any],
+) -> None:
+    """Sign and locally verify a HarmonyOS `ohos-manifest.json5` using `manifest-sign-tool`."""
+    java_bin = str(signing_cfg.get("java_bin") or "java")
+    tool_jar = str(signing_cfg["manifest_sign_tool"])
+    keystore = str(signing_cfg["keystore"])
+    alias = str(signing_cfg["alias"])
+    store_pwd = str(signing_cfg["store_password"])
+    key_pwd = str(signing_cfg["key_password"])
+    secrets = (store_pwd, key_pwd)
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    unsigned_path = output_path.with_name(f".{output_path.stem}.unsigned.json5")
+    try:
+        unsigned_path.write_text(
+            json.dumps(unsigned_manifest, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        sign_cmd = [
+            java_bin, "-jar", tool_jar,
+            "-operation", "sign",
+            "-mode", "localjks",
+            "-inputFile", str(unsigned_path),
+            "-outputFile", str(output_path),
+            "-keystore", keystore,
+            "-keystorepasswd", store_pwd,
+            "-keyaliaspasswd", key_pwd,
+            "-privatekey", alias,
+        ]
+        r_sign = subprocess.run(sign_cmd, capture_output=True, timeout=60)
+        sign_out = _redact_secrets(
+            (r_sign.stdout + r_sign.stderr).decode("utf-8", errors="replace"),
+            secrets,
+        ).strip()
+        if r_sign.returncode != 0 or not output_path.is_file():
+            raise RuntimeError(f"manifest-sign-tool sign failed (rc={r_sign.returncode}): {sign_out}")
+
+        verify_cmd = [
+            java_bin, "-jar", tool_jar,
+            "-operation", "verify",
+            "-inputFile", str(output_path),
+            "-keystore", keystore,
+            "-keystorepasswd", store_pwd,
+        ]
+        r_ver = subprocess.run(verify_cmd, capture_output=True, timeout=60)
+        ver_out = _redact_secrets(
+            (r_ver.stdout + r_ver.stderr).decode("utf-8", errors="replace"),
+            secrets,
+        ).strip()
+        if r_ver.returncode != 0:
+            raise RuntimeError(f"manifest-sign-tool verify failed (rc={r_ver.returncode}): {ver_out}")
+
+        signed_raw = output_path.read_text(encoding="utf-8")
+        has_sign = False
+        try:
+            parsed = json.loads(signed_raw)
+            has_sign = isinstance(parsed, dict) and isinstance(parsed.get("sign"), str) and bool(parsed["sign"].strip())
+        except json.JSONDecodeError:
+            m = re.search(r'"sign"\s*:\s*"([^"]+)"', signed_raw)
+            has_sign = bool(m and m.group(1).strip())
+        if not has_sign:
+            raise RuntimeError("Signed ohos-manifest.json5 is missing a non-empty 'sign' field")
+    finally:
+        if unsigned_path.exists():
+            unsigned_path.unlink()
+
+
+def _fmt_size_bytes(num_bytes: int) -> str:
+    if num_bytes < 1024:
+        return f"{num_bytes} B"
+    if num_bytes < 1024 * 1024:
+        return f"{num_bytes / 1024:.1f} KB"
+    return f"{num_bytes / (1024 * 1024):.1f} MB"
+
+
+def build_ohos_install_html(
+    *,
+    app_name: str,
+    version: str,
+    build_number: int,
+    hap_size_bytes: int,
+    hap_sha256: str,
+    release_notes: str,
+    published_at: str,
+    icon_url: str,
+    enterprise_manifest_url: str,
+    hap_url: str,
+) -> str:
+    """Render a self-contained dark-themed landing page for HarmonyOS enterprise OTA install."""
+    deeplink = "store://enterprise/manifest?url=" + urllib.parse.quote(enterprise_manifest_url, safe="")
+    esc = html.escape
+    notes_html = esc(release_notes.strip() or "常规优化与问题修复。").replace("\n", "<br>")
+    short_sha = esc(hap_sha256[:16])
+    size_str = esc(_fmt_size_bytes(hap_size_bytes))
+    ver_display = version if version.startswith("v") else f"v{version}"
+    return (
+        "<!DOCTYPE html>\n"
+        '<html lang="zh-CN">\n'
+        "<head>\n"
+        '  <meta charset="UTF-8">\n'
+        '  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">\n'
+        f"  <title>{esc(app_name)} · 鸿蒙在线安装</title>\n"
+        "  <style>\n"
+        "    *{box-sizing:border-box;margin:0;padding:0}\n"
+        "    body{background:#0b1220;color:#e2e8f0;font-family:-apple-system,BlinkMacSystemFont,'HarmonyOS Sans',system-ui,sans-serif;"
+        "min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px}\n"
+        "    .card{width:100%;max-width:400px;background:#111a2e;border:1px solid #24324f;border-radius:20px;"
+        "padding:26px 22px;box-shadow:0 20px 50px rgba(0,0,0,.45)}\n"
+        "    .head{display:flex;align-items:center;gap:14px;margin-bottom:18px}\n"
+        "    .icon{width:64px;height:64px;border-radius:16px;background:#0b1220;border:1px solid #2a3a5c;object-fit:cover}\n"
+        "    h1{font-size:20px;font-weight:700;color:#f8fafc}\n"
+        "    .meta{margin-top:4px;font-size:12.5px;color:#94a3b8}\n"
+        "    .badge{display:inline-block;margin-top:6px;padding:2px 8px;border-radius:999px;font-size:11px;"
+        "background:rgba(6,182,212,.16);color:#22d3ee;border:1px solid rgba(6,182,212,.35)}\n"
+        "    .notes{background:#0b1220;border:1px solid #1f2b44;border-radius:12px;padding:12px 14px;"
+        "font-size:13px;line-height:1.55;color:#cbd5e1;margin-bottom:18px}\n"
+        "    .btn{display:block;width:100%;padding:14px 18px;border:none;border-radius:12px;cursor:pointer;"
+        "font-size:15px;font-weight:600;color:#082f49;background:#22d3ee;text-align:center;text-decoration:none}\n"
+        "    .btn:active{opacity:.88}\n"
+        "    .sub{margin-top:14px;font-size:11.5px;line-height:1.5;color:#94a3b8}\n"
+        "    .sha{margin-top:8px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;color:#64748b;word-break:break-all}\n"
+        "    a.link{color:#38bdf8;text-decoration:none}\n"
+        "  </style>\n"
+        "</head>\n"
+        "<body>\n"
+        '  <main class="card">\n'
+        '    <div class="head">\n'
+        f'      <img class="icon" src="{esc(icon_url, quote=True)}" alt="{esc(app_name, quote=True)}">\n'
+        "      <div>\n"
+        f"        <h1>{esc(app_name)}</h1>\n"
+        f'        <div class="meta">{esc(ver_display)} (Build {int(build_number)}) · {size_str}</div>\n'
+        '        <span class="badge">HarmonyOS 指定设备在线安装</span>\n'
+        "      </div>\n"
+        "    </div>\n"
+        f'    <div class="notes">{notes_html}</div>\n'
+        f'    <button type="button" class="btn" id="install-btn" data-deeplink="{esc(deeplink, quote=True)}">立即安装 / 覆盖更新</button>\n'
+        '    <p class="sub">请使用华为浏览器打开本页面并点击上方按钮，系统将自动校验签名并安装（保留本地配置与数据）。'
+        f'如无法拉起，可确认设备已加入内部测试列表。发布时间：{esc(published_at)}。'
+        f' <a class="link" href="{esc(hap_url, quote=True)}">下载 HAP</a></p>\n'
+        f'    <div class="sha">SHA-256: {short_sha}…</div>\n'
+        "  </main>\n"
+        "  <script>\n"
+        "    document.getElementById('install-btn').addEventListener('click', function () {\n"
+        "      window.location.href = this.getAttribute('data-deeplink');\n"
+        "    });\n"
+        "  </script>\n"
+        "</body>\n"
+        "</html>\n"
+    )
 
 
 def sha256_file(path: pathlib.Path) -> tuple[int, str]:
@@ -175,6 +543,7 @@ def build_release_bundle(
     published_at: str | None = None,
     allow_http: bool = False,
     signing_seed: bytes | None = None,
+    ohos_enterprise_signing: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any] | None, list[str]]:
     """Stage renamed artifacts and generate `manifest.json` (plus optional `source.json`)."""
     clean_base = validate_base_url(base_url, allow_http=allow_http)
@@ -186,6 +555,7 @@ def build_release_bundle(
 
     stage_dir.mkdir(parents=True, exist_ok=True)
     binary_files: list[str] = []
+    icon_staged = False
     platforms: dict[str, Any] = {}
 
     if android_apks:
@@ -228,7 +598,9 @@ def build_release_bundle(
             dst_icon = stage_dir / icon_filename
             if icon_path.resolve() != dst_icon.resolve():
                 shutil.copy2(icon_path, dst_icon)
-            binary_files.append(icon_filename)
+            if icon_filename not in binary_files:
+                binary_files.append(icon_filename)
+            icon_staged = True
             ipa_meta = parse_ipa_metadata(dst_path)
             source_data = build_source_json(
                 meta=ipa_meta,
@@ -252,7 +624,7 @@ def build_release_bundle(
         if ohos_hap.resolve() != dst_path.resolve():
             shutil.copy2(ohos_hap, dst_path)
         size, digest = sha256_file(dst_path)
-        platforms["ohos"] = {
+        ohos_entry: dict[str, Any] = {
             "hap": {
                 "url": f"{clean_base}/{fname}",
                 "sha256": digest,
@@ -260,6 +632,54 @@ def build_release_bundle(
             }
         }
         binary_files.append(fname)
+
+        if ohos_enterprise_signing is not None and ohos_enterprise_signing.get("manifest_sign_tool"):
+            if icon_path is None or not icon_path.is_file():
+                raise ValueError(
+                    "OHOS enterprise manifest generation requires a valid app icon PNG (--icon)"
+                )
+            icon_filename = "u30air-icon.png"
+            if not icon_staged:
+                dst_icon = stage_dir / icon_filename
+                if icon_path.resolve() != dst_icon.resolve():
+                    shutil.copy2(icon_path, dst_icon)
+                if icon_filename not in binary_files:
+                    binary_files.append(icon_filename)
+                icon_staged = True
+            hap_meta = parse_hap_metadata(dst_path)
+            unsigned_ent = build_ohos_enterprise_manifest_dict(
+                hap_meta=hap_meta,
+                base_url=clean_base,
+                hap_filename=fname,
+                hap_sha256=digest,
+                icon_filename=icon_filename,
+                app_label="U30Air",
+            )
+            ent_path = stage_dir / "ohos-manifest.json5"
+            sign_and_verify_ohos_manifest(
+                unsigned_manifest=unsigned_ent,
+                output_path=ent_path,
+                signing_cfg=ohos_enterprise_signing,
+            )
+            ent_url = f"{clean_base}/ohos-manifest.json5"
+            install_url = f"{clean_base}/ohos-install.html"
+            install_html = build_ohos_install_html(
+                app_name="U30Air",
+                version=version,
+                build_number=bld_num,
+                hap_size_bytes=size,
+                hap_sha256=digest,
+                release_notes=release_notes,
+                published_at=iso_date,
+                icon_url=f"{clean_base}/{icon_filename}",
+                enterprise_manifest_url=ent_url,
+                hap_url=f"{clean_base}/{fname}",
+            )
+            (stage_dir / "ohos-install.html").write_text(install_html, encoding="utf-8")
+            ohos_entry["enterpriseManifestUrl"] = ent_url
+            ohos_entry["installPageUrl"] = install_url
+
+        platforms["ohos"] = ohos_entry
 
     manifest: dict[str, Any] = {
         "schemaVersion": 1,
@@ -364,7 +784,17 @@ def _upload_release_bundle(
             remote_name=fname,
         )
 
-    # 2. Atomically replace source.json (if present) and manifest.json last.
+    # 2. Atomically replace OHOS enterprise descriptor/landing page, source.json, and manifest.json last.
+    for extra_name in ("ohos-manifest.json5", "ohos-install.html"):
+        if (stage_dir / extra_name).is_file():
+            _atomic_upload_file(
+                base_ssh=base_ssh,
+                base_scp=base_scp,
+                remote_target=remote_target,
+                remote_clean=remote_clean,
+                local_file=stage_dir / extra_name,
+                remote_name=extra_name,
+            )
     if source_data is not None and (stage_dir / "source.json").is_file():
         _atomic_upload_file(
             base_ssh=base_ssh,
@@ -495,6 +925,8 @@ def main(argv: list[str] | None = None) -> int:
         signing_seed = load_seed_hex_file(key_path)
         signing_pubkey = derive_public_key(signing_seed).hex()
 
+    ohos_enterprise_signing = load_ohos_signing_config(dotenv, require_manifest_tool=True)
+
     android_apks, ios_ipa, ohos_hap = _discover_artifacts(
         dist_dir=dist_dir,
         version=version,
@@ -528,6 +960,7 @@ def main(argv: list[str] | None = None) -> int:
             existing_source=existing_source,
             allow_http=args.allow_http,
             signing_seed=signing_seed,
+            ohos_enterprise_signing=ohos_enterprise_signing,
         )
         removed: list[str] = []
         if args.upload:
@@ -547,6 +980,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"RELEASE_MANIFEST_URL={clean_base}/manifest.json")
         if source_data is not None:
             print(f"RELEASE_SIDESTORE_URL={clean_base}/source.json")
+        ohos_meta = manifest.get("platforms", {}).get("ohos", {})
+        if isinstance(ohos_meta, dict) and ohos_meta.get("enterpriseManifestUrl"):
+            print(f"RELEASE_OHOS_ENTERPRISE_MANIFEST_URL={ohos_meta['enterpriseManifestUrl']}")
+        if isinstance(ohos_meta, dict) and ohos_meta.get("installPageUrl"):
+            print(f"RELEASE_OHOS_INSTALL_PAGE_URL={ohos_meta['installPageUrl']}")
         print(f"RELEASE_FILES={','.join(binary_files)}")
         if signing_pubkey:
             print(f"RELEASE_SIGNING_PUBKEY={signing_pubkey}")

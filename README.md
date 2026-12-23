@@ -4,12 +4,12 @@
 
 [![Offline CI](https://github.com/Yunsuding/u30air-linux/actions/workflows/ci.yml/badge.svg)](https://github.com/Yunsuding/u30air-linux/actions/workflows/ci.yml)
 [![Version](https://img.shields.io/badge/Version-v1.1.0-06B6D4)](./VERSION)
-[![Mobile App](https://img.shields.io/badge/Mobile_App-v1.2.8-4F46E5)](./mobile-app/README.md)
+[![Mobile App](https://img.shields.io/badge/Mobile_App-v1.2.9-4F46E5)](./mobile-app/README.md)
 [![Project license](https://img.shields.io/badge/License-MIT-emerald.svg)](./LICENSE)
 [![Ubuntu 24.04 LTS](https://img.shields.io/badge/Ubuntu-24.04.5_LTS_ARM64-E95420)](https://github.com/Yunsuding/u30air-linux/releases/tag/baseline-v2026.10.27.2)
 [![Go](https://img.shields.io/badge/Go-1.26.3%2B-00ADD8?logo=go&logoColor=white)](standalone/GO.md)
 
-**U30Air Linux** brings Ubuntu 24.04 LTS ARM64 to the ZTE U30 Air 5G hotspot. Use the **Go web console** (`:8080` local HTTP and `:8443` native HTTPS) or the **Flutter mobile companion app** (`v1.2.8+11`) to manage cellular data, dual SIMs, eSIM profiles, Wi-Fi Calling, SMS, Mihomo routing and charging. The **`u30ctl`** command-line tool installs and updates the services from Windows, Linux or macOS.
+**U30Air Linux** brings Ubuntu 24.04 LTS ARM64 to the ZTE U30 Air 5G hotspot. Use the **Go web console** (`:8080` local HTTP and `:8443` native HTTPS) or the **Flutter mobile companion app** (`v1.2.9+12`) to manage cellular data, dual SIMs, eSIM profiles, Wi-Fi Calling, SMS, Mihomo routing and charging. The **`u30ctl`** command-line tool installs and updates the services from Windows, Linux or macOS.
 
 ## How the Go release works
 
@@ -18,7 +18,7 @@
 | [`u30air-panel`](u30air-webui/) | Serves the embedded web interface (11 tabs, 10 lazy-loaded immutable-cached `web/panels/*.html` partials + URL Hash routing to preserve the active tab across reloads) and API (`:8080` local + `:8443` native HTTPS with hot-reloaded cert / self-signed `tls-fingerprint`, `U30_ALLOWED_HOSTS` and Bearer Token auth) with unified `v1.1.0` versioning (`u30air-panel version`, header pill, and unified System/Version card), manages network and power settings, handles notifications and runs subscription updates. Browser assets load locally. |
 | [`mu300-ims-go`](optional/mu300-ims-go/) | Manages SMS and calls on the selected SIM, with optional independent IMS clients for multiple profiles. The console and mobile app use a local socket bridge, with no engine selector or separate plugin to install. |
 | [`u30ctl`](standalone/u30ctl/) | Checks the device and SSH host key, backs up network settings, deploys the runtime, verifies the console, handles Android partition backup and installation checks, and provides offline `u30ctl version` reporting. |
-| [`mobile-app`](mobile-app/) | Cross-platform Flutter companion client (`v1.2.8+11`) for Android, iOS (unsigned IPA for self-signing) and HarmonyOS NEXT (`-t lib/main_ohos.dart`) covering monitoring, VPN, dual-SIM/eSIM, SMS, VoWiFi voice, local recording/bilingual translation, `u30air://` deep links, `U30CFG2:` encrypted config migration and optional self-hosted HTTPS Ed25519-signed updates. |
+| [`mobile-app`](mobile-app/) | Cross-platform Flutter companion client (`v1.2.9+12`) for Android (direct-install APKs), iOS (**unsigned IPA**, self-signing required) and HarmonyOS NEXT (**unsigned HAP**, self-signing required, `-t lib/main_ohos.dart`) covering monitoring, compact VPN dashboard, dual-SIM/eSIM, SMS, VoWiFi voice, local recording/bilingual translation, `u30air://` deep links, `U30CFG2:` encrypted config migration and optional self-hosted HTTPS Ed25519-signed updates. |
 
 The console and IMS daemon run as separate systemd services. A console update skips the IMS daemon when its executable and unit are unchanged. Updating IMS itself may require re-registration. End any call and close temporary answer windows before deploying.
 

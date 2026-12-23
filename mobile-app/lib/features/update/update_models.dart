@@ -53,6 +53,20 @@ bool isSafeArtifactUrl(Uri manifestUri, String rawUrl) {
   return isSameOriginHttps(manifestUri, uri);
 }
 
+Uri? buildOhosEnterpriseDeepLink({
+  required Uri manifestUri,
+  required String enterpriseManifestUrl,
+}) {
+  final trimmed = enterpriseManifestUrl.trim();
+  if (!isSafeArtifactUrl(manifestUri, trimmed)) return null;
+  final target = Uri.tryParse(trimmed);
+  if (target == null || !target.path.toLowerCase().endsWith('.json5')) {
+    return null;
+  }
+  final encoded = Uri.encodeQueryComponent(trimmed);
+  return Uri.parse('store://enterprise/manifest?url=$encoded');
+}
+
 int compareSemver(String a, String b) {
   final ma = _semverCoreRe.firstMatch(a.trim());
   final mb = _semverCoreRe.firstMatch(b.trim());
@@ -131,6 +145,8 @@ class UpdateManifest {
     this.iosIpa,
     this.iosSidestoreSourceUrl,
     this.ohosHap,
+    this.ohosEnterpriseManifestUrl,
+    this.ohosInstallPageUrl,
   });
 
   final int schemaVersion;
@@ -144,6 +160,8 @@ class UpdateManifest {
   final UpdateArtifact? iosIpa;
   final String? iosSidestoreSourceUrl;
   final UpdateArtifact? ohosHap;
+  final String? ohosEnterpriseManifestUrl;
+  final String? ohosInstallPageUrl;
 
   String get versionKey => '$version+$buildNumber';
   String get displayVersion => version.startsWith('v') ? version : 'v$version';
@@ -186,9 +204,19 @@ class UpdateManifest {
     }
 
     UpdateArtifact? ohosHap;
+    String? ohosEnterpriseManifestUrl;
+    String? ohosInstallPageUrl;
     final ohosRaw = platforms['ohos'];
     if (ohosRaw is Map) {
       ohosHap = UpdateArtifact.fromJson(ohosRaw['hap']);
+      final ent = ohosRaw['enterpriseManifestUrl']?.toString().trim() ?? '';
+      if (ent.isNotEmpty) {
+        ohosEnterpriseManifestUrl = ent;
+      }
+      final inst = ohosRaw['installPageUrl']?.toString().trim() ?? '';
+      if (inst.isNotEmpty) {
+        ohosInstallPageUrl = inst;
+      }
     }
 
     return UpdateManifest(
@@ -204,6 +232,8 @@ class UpdateManifest {
       iosIpa: iosIpa,
       iosSidestoreSourceUrl: sidestoreUrl,
       ohosHap: ohosHap,
+      ohosEnterpriseManifestUrl: ohosEnterpriseManifestUrl,
+      ohosInstallPageUrl: ohosInstallPageUrl,
     );
   }
 }

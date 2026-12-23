@@ -1,12 +1,20 @@
 # U30Air Linux Mobile App (`mobile-app/`)
 
-Cross-platform Flutter companion client (current version **`v1.2.8+11`**, with Ed25519-signed update manifest verification) targeting **Android**, **iOS (unsigned IPA for self-signing)**, and **HarmonyOS NEXT (`-t lib/main_ohos.dart`)**.
+Cross-platform Flutter companion client (current version **`v1.2.9+12`**, with Ed25519-signed update manifest verification) targeting **Android** (ready-to-install APK), **iOS** (unsigned IPA for self-signing), and **HarmonyOS NEXT** (unsigned HAP for self-signing via `-t lib/main_ohos.dart`).
 
 Zero personal domains, IP addresses, Wi-Fi SSIDs, proxy node names, or signing keys are hardcoded or published in this directory.
 
+## GitHub Release Package Signing Status
+
+| Platform | GitHub Release Asset | Signing Status & Install Method |
+|---|---|---|
+| **Android** | `u30air-v*-arm64-v8a.apk` / `armeabi-v7a.apk` / `x86_64.apk` | Ready-to-install APK (choose `arm64-v8a` for modern phones). |
+| **HarmonyOS NEXT** | `u30air-v*-ohos-unsigned.hap` | **Unsigned — self-signing required.** Sign with your own Huawei developer debug or enterprise internal-testing certificate (`.p12` + `.cer` + `.p7b`) before installing; no private or enterprise signature is uploaded to GitHub. See [HarmonyOS self-signing guide](docs/HARMONYOS_NEXT_ADAPTATION.md). |
+| **iOS** | `u30air-v*-ios-unsigned.ipa` | **Unsigned — self-signing required.** Install via AltStore, SideStore, Sideloadly, or TrollStore using your own Apple ID / certificate. |
+
 ## Key Capabilities
 
-- **Multi-device & offline-first UX**: Multi-endpoint probing/failover with `sessionEpoch` isolation, device-scoped SWR local snapshots (Overview, VPN, eSIM), and persistent 3-way theme (`system` / `light` / `dark`).
+- **Multi-device & offline-first UX**: Multi-endpoint probing/failover with `sessionEpoch` isolation, device-scoped SWR local snapshots (Overview, VPN, eSIM), compact unified VPN dashboard header (single-row action strip & integrated group tabs), and persistent 3-way theme (`system` / `light` / `dark`).
 - **Network, power & operations**: Overview dashboard, VPN node switching & service restart, Tailscale status, dual-SIM / cellular controls, eUICC QR provisioning, SMS inbox with local keyword filtering, mark-all-read, and push retry/diagnostics.
 - **VoWiFi voice, recording & bilingual translation**: Full-duplex VoWiFi calls resilient to transient `AppLifecycleState.inactive` focus loss (permission dialogs, notification shade), keep-screen-on during voice sessions (Android/iOS), Android/iOS audio interruption auto-disconnect & cleanup, local WAV recording/playback/re-transcribe/share, and real-time bilingual translation with PTT speaking & summary copy.
 - **Links, migration & updates**: `u30air://` deep-link routing (`flutter_deeplinking_enabled="false"` / `FlutterDeepLinkingEnabled=False` so Flutter does not push duplicate shells), `U30CFG1` encrypted cross-phone config backup (PBKDF2-HMAC-SHA256 + HMAC-CTR + Encrypt-then-MAC, excluding passwords/tokens), and an optional self-hosted HTTPS update center & SideStore source configured at build time via `--dart-define=U30_UPDATE_MANIFEST_URL=...`.
@@ -63,8 +71,9 @@ Platform capabilities are isolated behind abstract Dart interfaces in `lib/core/
 Keep a dedicated OHOS staging directory with `flutter_secure_storage_ohos` (and without `mobile_scanner`), and build with the OpenHarmony SIG Flutter SDK using `-t lib/main_ohos.dart`.
 
 ### Multi-Platform Release & Update Feed Helpers
-- `tool/release_all.py`: Orchestrates version updates (`pubspec.yaml` + `lib/core/config/app_build_info.dart`), tests, `patch_platforms.py --android`, Android/OHOS/remote-macOS-iOS builds, and optional upload.
-- `tool/publish_app_release.py`: Generates `manifest.json` + SideStore `source.json` with SHA-256 digests and uploads atomically. All hosts, paths, and URLs are supplied exclusively via CLI flags, environment variables, or a local gitignored `.env`.
+- `tool/release_all.py`: Orchestrates version updates (`pubspec.yaml` + `lib/core/config/app_build_info.dart`), tests, `patch_platforms.py --android`, Android/OHOS (emitting both `*-ohos-unsigned.hap` and optional local enterprise-signed HAP)/remote-macOS-iOS builds, and optional private OTA upload.
+- `tool/publish_app_release.py`: Generates `manifest.json`, SideStore `source.json`, and optional HarmonyOS enterprise `ohos-manifest.json5` + `ohos-install.html` with SHA-256 digests and uploads atomically to your private HTTPS server.
+- `tool/publish_github_app_release.py`: Publishes public GitHub Release assets containing **Android APKs, unsigned `*-ohos-unsigned.hap`, and unsigned `*-ios-unsigned.ipa` only** (explicitly refusing any signed HAP). All hosts, paths, and URLs are supplied exclusively via CLI flags, environment variables, or a local gitignored `.env`.
 
 ## Verification
 

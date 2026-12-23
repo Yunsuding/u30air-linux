@@ -160,6 +160,76 @@ class PublishAppReleaseTest(unittest.TestCase):
         )
         self.assertEqual(stale, ["u30air-v1.2.2-b5-arm64-v8a.apk"])
 
+    def test_decode_ohos_api_version(self) -> None:
+        self.assertEqual(pub.decode_ohos_api_version(50005017), "5.0.5(17)")
+        self.assertEqual(pub.decode_ohos_api_version(260000026), "26.0.0")
+        self.assertEqual(pub.decode_ohos_api_version("5.0.5(17)"), "5.0.5(17)")
+
+    def test_parse_hap_metadata_and_enterprise_manifest_and_html(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            hap = pathlib.Path(tmp) / "entry-signed.hap"
+            mod_json = {
+                "app": {
+                    "bundleName": "com.example.demo",
+                    "bundleType": "app",
+                    "versionCode": 11,
+                    "versionName": "1.2.8",
+                    "minAPIVersion": 50005017,
+                    "targetAPIVersion": 260000026,
+                },
+                "module": {
+                    "name": "entry",
+                    "type": "entry",
+                    "deviceTypes": ["phone"],
+                },
+            }
+            with zipfile.ZipFile(hap, "w") as zf:
+                zf.writestr("module.json", json.dumps(mod_json))
+
+            meta = pub.parse_hap_metadata(hap)
+            self.assertEqual(meta["bundleName"], "com.example.demo")
+            self.assertEqual(meta["versionCode"], 11)
+            self.assertEqual(meta["minAPIVersion"], "5.0.5(17)")
+            self.assertEqual(meta["targetAPIVersion"], "26.0.0")
+            self.assertEqual(meta["modules"][0]["deviceTypes"], ["phone"])
+
+            digest = "a" * 64
+            ent = pub.build_ohos_enterprise_manifest_dict(
+                hap_meta=meta,
+                base_url="https://updates.example.test:8443/app-updates/",
+                hap_filename="u30air-v1.2.8-b11-ohos-signed.hap",
+                hap_sha256=digest,
+            )
+            self.assertEqual(ent["app"]["deployDomain"], "updates.example.test")
+            self.assertEqual(
+                ent["app"]["icons"]["normal"],
+                "https://updates.example.test:8443/app-updates/u30air-icon.png",
+            )
+            self.assertEqual(
+                ent["app"]["modules"][0]["packageUrl"],
+                "https://updates.example.test:8443/app-updates/u30air-v1.2.8-b11-ohos-signed.hap",
+            )
+            self.assertEqual(ent["app"]["modules"][0]["packageHash"], digest)
+
+            page = pub.build_ohos_install_html(
+                app_name="U30Air",
+                version="1.2.8",
+                build_number=11,
+                hap_size_bytes=28_000_000,
+                hap_sha256=digest,
+                release_notes="修复问题\n<script>alert(1)</script>",
+                published_at="2026-12-23T00:00:00Z",
+                icon_url="https://updates.example.test/app-updates/u30air-icon.png",
+                enterprise_manifest_url="https://updates.example.test/app-updates/ohos-manifest.json5",
+                hap_url="https://updates.example.test/app-updates/u30air-v1.2.8-b11-ohos-signed.hap",
+            )
+            self.assertIn(
+                "store://enterprise/manifest?url=https%3A%2F%2Fupdates.example.test%2Fapp-updates%2Fohos-manifest.json5",
+                page,
+            )
+            self.assertNotIn("<script>alert(1)</script>", page)
+            self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", page)
+
 
 if __name__ == "__main__":
     unittest.main()

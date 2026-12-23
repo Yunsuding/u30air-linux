@@ -78,6 +78,39 @@ class _AppUpdateSheetState extends ConsumerState<_AppUpdateSheet> {
     );
   }
 
+  Future<void> _openOhosEnterpriseUpdate(
+    String enterpriseManifestUrl,
+    String? installPageUrl,
+    String fallbackUrl,
+  ) async {
+    final entUri = Uri.tryParse(enterpriseManifestUrl.trim());
+    final browser = ref.read(externalBrowserBridgeProvider);
+    if (entUri != null &&
+        entUri.scheme.toLowerCase() == 'https' &&
+        entUri.host.isNotEmpty) {
+      final launched = await browser.openOhosEnterpriseManifest(entUri);
+      if (!mounted || launched) return;
+    }
+    if (installPageUrl != null && installPageUrl.isNotEmpty) {
+      final pageUri = Uri.tryParse(installPageUrl.trim());
+      if (pageUri != null &&
+          pageUri.scheme.toLowerCase() == 'https' &&
+          pageUri.host.isNotEmpty) {
+        final opened = await browser.openUrl(pageUri);
+        if (!mounted || opened) return;
+      }
+    }
+    if (!mounted) return;
+    final copyTarget = (installPageUrl != null && installPageUrl.isNotEmpty)
+        ? installPageUrl
+        : fallbackUrl;
+    await Clipboard.setData(ClipboardData(text: copyTarget.trim()));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('未能直接拉起安装器，已复制安装链接')),
+    );
+  }
+
   Future<void> _saveSourceUrl() async {
     final res = await ref
         .read(appUpdateProvider.notifier)
@@ -327,6 +360,24 @@ class _AppUpdateSheetState extends ConsumerState<_AppUpdateSheet> {
     }
 
     if (st.platformKind == UpdatePlatformKind.ohos) {
+      final manifestUri = validateUpdateManifestUrl(st.effectiveManifestUrl);
+      final rawEntUrl = m.ohosEnterpriseManifestUrl;
+      final entUrl = (manifestUri != null &&
+              rawEntUrl != null &&
+              buildOhosEnterpriseDeepLink(
+                    manifestUri: manifestUri,
+                    enterpriseManifestUrl: rawEntUrl,
+                  ) !=
+                  null)
+          ? rawEntUrl
+          : null;
+      final rawInstallPage = m.ohosInstallPageUrl;
+      final installPageUrl = (manifestUri != null &&
+              rawInstallPage != null &&
+              isSafeArtifactUrl(manifestUri, rawInstallPage))
+          ? rawInstallPage
+          : null;
+
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -338,7 +389,9 @@ class _AppUpdateSheetState extends ConsumerState<_AppUpdateSheet> {
             ),
             child: Text(
               art != null
-                  ? '鸿蒙调试签名 HAP 需通过电脑无线调试 `hdc install -r` 覆盖安装。包大小 ${formatUpdateSize(art.sizeBytes)}（SHA-256: ${art.shortSha256}…）。'
+                  ? (entUrl != null
+                      ? '支持鸿蒙企业/指定设备在线覆盖安装，无需电脑且保留本地配置与数据。包大小 ${formatUpdateSize(art.sizeBytes)}（SHA-256: ${art.shortSha256}…）。'
+                      : '鸿蒙调试签名 HAP 需通过电脑无线调试 `hdc install -r` 覆盖安装。包大小 ${formatUpdateSize(art.sizeBytes)}（SHA-256: ${art.shortSha256}…）。')
                   : '当前清单尚未包含鸿蒙 HAP 产物。',
               style: const TextStyle(fontSize: 12),
             ),
@@ -349,16 +402,39 @@ class _AppUpdateSheetState extends ConsumerState<_AppUpdateSheet> {
               spacing: 8,
               runSpacing: 8,
               children: [
-                FilledButton.icon(
-                  onPressed: () => _copyText(art.url, ' HAP 下载链接'),
-                  icon: const Icon(Icons.copy_rounded, size: 18),
-                  label: const Text('复制 HAP 链接'),
-                ),
-                OutlinedButton.icon(
-                  onPressed: () => _openUrl(art.url),
-                  icon: const Icon(Icons.open_in_browser_rounded, size: 16),
-                  label: const Text('浏览器打开'),
-                ),
+                if (entUrl != null) ...[
+                  FilledButton.icon(
+                    onPressed: () => _openOhosEnterpriseUpdate(
+                      entUrl,
+                      installPageUrl,
+                      art.url,
+                    ),
+                    icon: const Icon(Icons.system_update_rounded, size: 18),
+                    label: const Text('立即在线安装更新'),
+                  ),
+                  if (installPageUrl != null)
+                    OutlinedButton.icon(
+                      onPressed: () => _openUrl(installPageUrl),
+                      icon: const Icon(Icons.open_in_browser_rounded, size: 16),
+                      label: const Text('浏览器安装页'),
+                    ),
+                  OutlinedButton.icon(
+                    onPressed: () => _copyText(art.url, ' HAP 下载链接'),
+                    icon: const Icon(Icons.copy_rounded, size: 16),
+                    label: const Text('复制 HAP 链接'),
+                  ),
+                ] else ...[
+                  FilledButton.icon(
+                    onPressed: () => _copyText(art.url, ' HAP 下载链接'),
+                    icon: const Icon(Icons.copy_rounded, size: 18),
+                    label: const Text('复制 HAP 链接'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () => _openUrl(art.url),
+                    icon: const Icon(Icons.open_in_browser_rounded, size: 16),
+                    label: const Text('浏览器打开'),
+                  ),
+                ],
               ],
             ),
           ],

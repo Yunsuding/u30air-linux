@@ -758,6 +758,23 @@ func launchProbeCommand(id string) string {
 }
 
 func (d *device) deploy(root string, files release, full, restoring, keepIMS, confirmReprovision bool) error {
+	// The running AT keepers are not restarted: closing their tty would lose
+	// the channel. New conditions apply from the next boot.
+	if restoring && hasAtdUnits(files) {
+		known, skipped, err := d.replaceableAtdUnits()
+		if err != nil {
+			return err
+		}
+		for _, s := range skipped {
+			fmt.Println(s)
+		}
+		files = keepAtdUnits(files, known)
+	} else if !full && !restoring {
+		var err error
+		if files, err = d.addAtdUnits(root, files); err != nil {
+			return err
+		}
+	}
 	runtimeFiles := files
 	confirmation := ""
 	if full {
@@ -827,6 +844,15 @@ func (d *device) deploy(root string, files release, full, restoring, keepIMS, co
 	local, e := d.backup(dir, root)
 	if e != nil {
 		return e
+	}
+	if !full && hasAtdUnits(files) {
+		known, _, err := d.replaceableAtdUnits()
+		if err != nil {
+			return err
+		}
+		if err = atdUnitsUnchanged(files, known); err != nil {
+			return err
+		}
 	}
 	if !full && !restoring {
 		if _, err := rollbackRelease(root, local); err != nil {

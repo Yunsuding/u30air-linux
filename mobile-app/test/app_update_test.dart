@@ -79,6 +79,30 @@ class _FakeUpdateBridge implements AppUpdateBridge {
   Future<void> clearUpdateCache() async {}
 }
 
+class _FakeBrowserBridge implements ExternalBrowserBridge {
+  _FakeBrowserBridge({this.enterpriseResult = true});
+
+  bool enterpriseResult;
+  final bool openUrlResult = true;
+  final List<Uri> enterpriseCalls = [];
+  final List<Uri> openUrlCalls = [];
+
+  @override
+  bool get isSupported => true;
+
+  @override
+  Future<bool> openUrl(Uri uri) async {
+    openUrlCalls.add(uri);
+    return openUrlResult;
+  }
+
+  @override
+  Future<bool> openOhosEnterpriseManifest(Uri manifestHttpsUri) async {
+    enterpriseCalls.add(manifestHttpsUri);
+    return enterpriseResult;
+  }
+}
+
 class _FakeConn extends ConnectionController {
   @override
   U30ConnectionState build() => const U30ConnectionState(initialized: true);
@@ -454,6 +478,162 @@ void main() {
 
     expect(find.textContaining('hdc install -r'), findsOneWidget);
     expect(find.text('复制 HAP 链接'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  test('UpdateManifest parses OHOS enterprise URLs and validates deep link', () {
+    final base = Uri.parse('https://updates.example.test/app-updates/manifest.json');
+    final parsed = UpdateManifest.fromJson({
+      'schemaVersion': 1,
+      'appName': 'U30Air',
+      'version': '1.2.9',
+      'buildNumber': 12,
+      'minSupportedBuild': 1,
+      'publishedAt': '2026-12-23T00:00:00Z',
+      'releaseNotes': 'OTA test',
+      'platforms': {
+        'ohos': {
+          'hap': {
+            'url': 'https://updates.example.test/app-updates/u30air.hap',
+            'sha256': sha256.convert(utf8.encode('hap')).toString(),
+            'size': 2048,
+          },
+          'enterpriseManifestUrl':
+              'https://updates.example.test/app-updates/ohos-manifest.json5',
+          'installPageUrl':
+              'https://updates.example.test/app-updates/ohos-install.html',
+        },
+      },
+    });
+    expect(
+      parsed.ohosEnterpriseManifestUrl,
+      'https://updates.example.test/app-updates/ohos-manifest.json5',
+    );
+    expect(
+      parsed.ohosInstallPageUrl,
+      'https://updates.example.test/app-updates/ohos-install.html',
+    );
+    final dl = buildOhosEnterpriseDeepLink(
+      manifestUri: base,
+      enterpriseManifestUrl: parsed.ohosEnterpriseManifestUrl!,
+    );
+    expect(dl, isNotNull);
+    expect(dl!.scheme, 'store');
+    expect(dl.host, 'enterprise');
+    expect(dl.path, '/manifest');
+    expect(
+      dl.queryParameters['url'],
+      'https://updates.example.test/app-updates/ohos-manifest.json5',
+    );
+    expect(
+      buildOhosEnterpriseDeepLink(
+        manifestUri: base,
+        enterpriseManifestUrl: 'https://evil.example.test/ohos-manifest.json5',
+      ),
+      isNull,
+    );
+    expect(
+      buildOhosEnterpriseDeepLink(
+        manifestUri: base,
+        enterpriseManifestUrl: 'http://updates.example.test/ohos-manifest.json5',
+      ),
+      isNull,
+    );
+    expect(
+      buildOhosEnterpriseDeepLink(
+        manifestUri: base,
+        enterpriseManifestUrl: 'https://updates.example.test/app-updates/not-json5.txt',
+      ),
+      isNull,
+    );
+  });
+
+  testWidgets(
+      'OHOS update sheet launches enterprise manifest and falls back to install page',
+      (tester) async {
+    final m = _sampleManifest();
+    final browser = _FakeBrowserBridge(enterpriseResult: true);
+    final dio = Dio()
+      ..httpClientAdapter = _FakeAdapter(
+        (_) async => ResponseBody.fromString(
+          jsonEncode({
+            'schemaVersion': 1,
+            'appName': 'U30Air',
+            'version': m.version,
+            'buildNumber': m.buildNumber,
+            'minSupportedBuild': 1,
+            'publishedAt': m.publishedAt,
+            'releaseNotes': m.releaseNotes,
+            'platforms': {
+              'ohos': {
+                'hap': {
+                  'url': m.ohosHap!.url,
+                  'sha256': m.ohosHap!.sha256,
+                  'size': m.ohosHap!.sizeBytes,
+                },
+                'enterpriseManifestUrl':
+                    'https://updates.example.test/app-updates/ohos-manifest.json5',
+                'installPageUrl':
+                    'https://updates.example.test/app-updates/ohos-install.html',
+              },
+            },
+          }),
+          200,
+        ),
+      );
+    final vault = InMemorySecureVault();
+    await vault.writeMetadata(
+      'u30_upd_url',
+      'https://updates.example.test/app-updates/manifest.json',
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          secureVaultProvider.overrideWithValue(vault),
+          appUpdateServiceProvider.overrideWithValue(AppUpdateService(dio: dio)),
+          externalBrowserBridgeProvider.overrideWithValue(browser),
+          currentPlatformKindProvider.overrideWithValue(UpdatePlatformKind.ohos),
+        ],
+        child: MaterialApp(
+          home: Scaffold(
+            body: Consumer(
+              builder: (ctx, ref, _) => Center(
+                child: ElevatedButton(
+                  onPressed: () => showAppUpdateSheet(ctx, ref),
+                  child: const Text('打开'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('打开'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('立即在线安装更新'), findsOneWidget);
+    expect(find.text('浏览器安装页'), findsOneWidget);
+
+    await tester.tap(find.text('立即在线安装更新'));
+    await tester.pumpAndSettle();
+    expect(browser.enterpriseCalls.length, 1);
+    expect(
+      browser.enterpriseCalls.first.toString(),
+      'https://updates.example.test/app-updates/ohos-manifest.json5',
+    );
+    expect(browser.openUrlCalls, isEmpty);
+
+    // Simulate deep link failure -> must fall back to opening installPageUrl.
+    browser.enterpriseResult = false;
+    await tester.tap(find.text('立即在线安装更新'));
+    await tester.pumpAndSettle();
+    expect(browser.enterpriseCalls.length, 2);
+    expect(browser.openUrlCalls.length, 1);
+    expect(
+      browser.openUrlCalls.first.toString(),
+      'https://updates.example.test/app-updates/ohos-install.html',
+    );
     expect(tester.takeException(), isNull);
   });
 }

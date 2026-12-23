@@ -4,12 +4,12 @@
 
 [![Offline CI](https://github.com/Yunsuding/u30air-linux/actions/workflows/ci.yml/badge.svg)](https://github.com/Yunsuding/u30air-linux/actions/workflows/ci.yml)
 [![Version](https://img.shields.io/badge/Version-v1.1.0-06B6D4)](./VERSION)
-[![Mobile App](https://img.shields.io/badge/Mobile_App-v1.2.8-4F46E5)](./mobile-app/README.md)
+[![Mobile App](https://img.shields.io/badge/Mobile_App-v1.2.9-4F46E5)](./mobile-app/README.md)
 [![Project license](https://img.shields.io/badge/License-MIT-emerald.svg)](./LICENSE)
 [![Ubuntu 24.04 LTS](https://img.shields.io/badge/Ubuntu-24.04.5_LTS_ARM64-E95420)](https://github.com/Yunsuding/u30air-linux/releases/tag/baseline-v2026.10.27.2)
 [![Go](https://img.shields.io/badge/Go-1.26.3%2B-00ADD8?logo=go&logoColor=white)](standalone/GO.md)
 
-**U30Air Linux** 为中兴 ZTE U30 Air 5G 随身 Wi-Fi 提供 Ubuntu 24.04 LTS ARM64 系统和配套管理工具。在浏览器打开 **Go 面板**（`:8080` 本地 HTTP 与 `:8443` 原生 HTTPS）或使用 **Flutter 移动伴侣 App**（`v1.2.8+11`）即可管理双卡、eSIM、短信、Wi-Fi 通话、Mihomo 分流和电源。电脑端使用 **`u30ctl`** 完成巡检、安装、升级和验收。
+**U30Air Linux** 为中兴 ZTE U30 Air 5G 随身 Wi-Fi 提供 Ubuntu 24.04 LTS ARM64 系统和配套管理工具。在浏览器打开 **Go 面板**（`:8080` 本地 HTTP 与 `:8443` 原生 HTTPS）或使用 **Flutter 移动伴侣 App**（`v1.2.9+12`）即可管理双卡、eSIM、短信、Wi-Fi 通话、Mihomo 分流和电源。电脑端使用 **`u30ctl`** 完成巡检、安装、升级和验收。
 
 ## 核心组件
 
@@ -18,7 +18,7 @@
 | [`u30air-panel`](u30air-webui/) | 在设备的 `8080`（本地管理）与 `8443`（原生 HTTPS，支持证书热重载、自签 `tls-fingerprint`、`U30_ALLOWED_HOSTS` 及移动端 Bearer Token 鉴权）端口提供内嵌网页与 API（11 个标签页，非首屏采用 10 个 `web/panels/*.html` 强缓存按需懒加载 + URL Hash 路由，刷新后自动停留在当前页），统一提供 `v1.1.0` 版本查询（`u30air-panel version`、顶栏徽标与「系统」统一版本维护卡），处理网络配置、电源、通知与订阅定时更新。网页资源全部本地交付 |
 | [`mu300-ims-go`](optional/mu300-ims-go/) | 由系统直接启动，为所选 SIM 维护 IMS 注册。每个号码的短信和通话共用该号码的会话，面板与 App 通过本机套接字桥接控制，无需另装插件或切换引擎 |
 | [`u30ctl`](standalone/u30ctl/) | 运行于 Windows、Linux 或 macOS，核对设备和 SSH 指纹，备份网络策略，部署并验证服务，支持 Android 分区备份、刷机预检及离线 `u30ctl version` 版本查看 |
-| [`mobile-app`](mobile-app/) | 面向 Android、iOS（未签名自签 IPA）与 HarmonyOS NEXT（`-t lib/main_ohos.dart`）的 Flutter 跨端伴侣 App（`v1.2.8+11`），覆盖设备监控、VPN、双卡/eSIM、短信、VoWiFi 双向语音、本地录音/双语同传、`u30air://` 深链、`U30CFG2:` 加密配置迁移与可选自托管 HTTPS Ed25519 签名更新中心 |
+| [`mobile-app`](mobile-app/) | 面向 Android（直接可装 APK）、iOS（**未签名** IPA，需自签）与 HarmonyOS NEXT（**未签名** HAP，需自签，`-t lib/main_ohos.dart`）的 Flutter 跨端伴侣 App（`v1.2.9+12`），覆盖设备监控、紧凑 VPN 仪表盘、双卡/eSIM、短信、VoWiFi 双向语音、本地录音/双语同传、`u30air://` 深链、`U30CFG2:` 加密配置迁移与可选自托管 HTTPS Ed25519 签名更新中心 |
 
 面板和通信核心是两个独立的 systemd 服务。如果 IMS 程序及服务文件未变，面板更新会跳过通信服务。更新 IMS 本身可能触发重新注册。升级前请先结束通话并关闭临时接听窗口。
 
@@ -131,7 +131,7 @@ test -f .env || cp .env.example .env
 
 ## 移动伴侣 App（`mobile-app/`）
 
-仓库内置轻量 Flutter 跨端伴侣客户端（当前 **`v1.2.8+11`**，更新清单已启用 Ed25519 签名与端侧 fail-closed 验签），面向 **Android**（分 ABI 签名 APK）、**iOS**（未签名 IPA，供 AltStore / SideStore / Sideloadly 自签安装）与 **HarmonyOS NEXT**（独立入口 `-t lib/main_ohos.dart` 与 ArkTS 原生桥接）。
+仓库内置轻量 Flutter 跨端伴侣客户端（当前 **`v1.2.9+12`**，更新清单已启用 Ed25519 签名与端侧 fail-closed 验签），**GitHub Release 仅 Android 提供可直接安装的分 ABI APK；iOS（`*-ios-unsigned.ipa`）与 HarmonyOS NEXT（`*-ohos-unsigned.hap`）均为未签名包，需使用自己的个人或企业证书自行签名安装**。
 
 - **免手机端 Tailscale 直连**　支持自有域名 HTTPS（配合设备侧 `U30_ALLOWED_HOSTS`）、局域网 `:8443` 原生 HTTPS 证书 SHA-256 指纹固定（SSH 执行 `/opt/mu300/bin/u30air-panel tls-fingerprint` 获取），以及反向代理自定义请求头。
 - **核心功能**　多设备管理与 SWR 本地快照、三态主题（跟随系统/浅色/深色）、概览/VPN 节点切换与重启、双卡/eUICC 扫码管理、短信本地筛选/一键已读/推送测试、VoWiFi 双向语音（`inactive` 瞬时失焦保持、通话期间屏幕常亮、Android/iOS 音频中断自动断连与清理）、本地 WAV 录音播放/重转写/分享、实时双语同传与 PTT 发声、`u30air://` 深链、`U30CFG1` 加密跨机配置迁移，以及构建期通过 `--dart-define=U30_UPDATE_MANIFEST_URL=...` 启用的可选自托管 HTTPS 更新中心与 SideStore 源。

@@ -69,14 +69,6 @@ one_request() {
     case $_p in ''|*[!0-9A-Fa-f]*) return 1 ;; esac
 }
 
-_wait=${MU300_AT_DEV_WAIT:-60}
-_waited=0
-while [ ! -c "$DEV" ] && [ "$_waited" -lt "$_wait" ]; do
-    [ "$_waited" -eq 0 ] && echo "mu300-atd: waiting up to ${_wait}s for $DEV" >&2
-    sleep 1
-    _waited=$((_waited + 1))
-done
-[ -c "$DEV" ] || { echo "mu300-atd: $DEV is not a character device" >&2; exit 1; }
 # $DIR is ours alone, or it is made so: /run takes files from every user on these images, and in a directory
 # somebody else made first (or behind his symlink) the command fifo would be his to write - AT commands, to the
 # modem, as us - and every answer his to read. Recovered from, not refused: without this daemon there is no
@@ -129,6 +121,22 @@ trap 'kill $drainers 2>/dev/null; rm -f "$CMD"; [ "$(cat "$LOCK/pid" 2>/dev/null
 
 rm -f "$CMD"
 mkfifo -m 600 "$CMD"
+
+# At a cold boot the node itself can come late. Waited for here, with the lock and the fifo in place: clients queue,
+# and none of them takes the direct path to a tty that has just appeared (closing it would wedge the channel).
+DEV_WAIT=${MU300_AT_DEV_WAIT:-60}
+case $DEV_WAIT in ''|*[!0-9]*) DEV_WAIT=60 ;; esac
+dev_waited=0
+while [ ! -c "$DEV" ] && [ "$dev_waited" -lt "$DEV_WAIT" ]; do
+    [ "$dev_waited" -eq 0 ] && echo "mu300-atd: waiting up to ${DEV_WAIT} s for $DEV" >&2
+    sleep 1
+    dev_waited=$((dev_waited + 1))
+done
+[ -c "$DEV" ] || {
+    echo "mu300-atd: $DEV is not a character device" >&2
+    rm -f "$CMD"; [ "$(cat "$LOCK/pid" 2>/dev/null)" = $$ ] && rm -rf "$LOCK"
+    exit 1
+}
 
 # the one open that everything else borrows
 open_tty() {

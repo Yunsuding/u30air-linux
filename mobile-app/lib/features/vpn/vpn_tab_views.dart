@@ -48,111 +48,284 @@ part of 'vpn_page.dart';
 }
 
 mixin _VpnTabViewsMixin on _VpnPageStateBase {
+  Widget _compactStatusAction({
+    required Key key,
+    required Widget leading,
+    required String label,
+    required VoidCallback? onTap,
+    required Color bg,
+    required Color border,
+    required Color fg,
+  }) {
+    final disabled = onTap == null;
+    return Expanded(
+      child: Opacity(
+        opacity: disabled ? 0.5 : 1.0,
+        child: Material(
+          color: bg,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(9),
+            side: BorderSide(color: border),
+          ),
+          child: InkWell(
+            key: key,
+            borderRadius: BorderRadius.circular(9),
+            onTap: onTap,
+            child: SizedBox(
+              height: 34,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    leading,
+                    const SizedBox(width: 4),
+                    Flexible(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          label,
+                          maxLines: 1,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                            color: fg,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildStatusCard(BuildContext context, VpnState vpn) {
     final s = vpn.status;
     final statusReady = s != null;
     final running = s?.running == true;
     final enabled = s?.enabled == true;
     final ks = s?.killSwitchEnabled == true;
+    final scheme = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final statusColor = !statusReady
         ? Colors.grey
         : (running
             ? const Color(0xFF34D399)
             : (enabled ? const Color(0xFFFBBF24) : Colors.grey));
+    final tunUp = s?.tunnelUp == true;
+    final neutralBg = isDark
+        ? const Color(0xFF182235)
+        : scheme.surfaceContainerHighest.withValues(alpha: 0.65);
+    final neutralBorder = isDark
+        ? const Color(0xFF24324D)
+        : scheme.outlineVariant.withValues(alpha: 0.7);
+    final neutralFg = isDark ? const Color(0xFFE2E8F0) : scheme.onSurface;
+    final dividerColor = isDark
+        ? const Color(0xFF1E2A42)
+        : scheme.outlineVariant.withValues(alpha: 0.5);
 
     return Card(
+      margin: EdgeInsets.zero,
       child: Padding(
-        padding: const EdgeInsets.all(14),
+        padding: const EdgeInsets.all(12),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
               children: [
-                Icon(Icons.shield_rounded, color: statusColor, size: 22),
-                const SizedBox(width: 8),
+                Container(
+                  width: 34,
+                  height: 34,
+                  decoration: BoxDecoration(
+                    color: statusColor.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Icon(Icons.shield_rounded, color: statusColor, size: 20),
+                ),
+                const SizedBox(width: 10),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        !statusReady
-                            ? '状态未读取'
-                            : (running
-                                ? 'Mihomo 运行中'
-                                : (enabled ? '正在连接...' : 'VPN 已停止')),
-                        style: const TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.bold,
-                        ),
+                      Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              !statusReady
+                                  ? '状态未读取'
+                                  : (running
+                                      ? 'Mihomo 运行中'
+                                      : (enabled ? '正在连接...' : 'VPN 已停止')),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 14.5,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 5,
+                              vertical: 1.5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: tunUp
+                                  ? const Color(0xFF10B981)
+                                      .withValues(alpha: 0.18)
+                                  : scheme.surfaceContainerHighest,
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            child: Text(
+                              tunUp ? 'TUN' : 'OFF',
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                                fontFamily: 'monospace',
+                                color: tunUp
+                                    ? const Color(0xFF34D399)
+                                    : scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
+                      const SizedBox(height: 1),
                       Text(
-                        '${s?.displayProfileLabel ?? 'mihomo'} · ${s?.tunnelIface ?? 'tun'}'
-                        '${s?.tunnelUp == true ? ' (UP)' : ''}',
-                        style: Theme.of(context).textTheme.bodySmall,
+                        s?.displayProfileLabel ?? 'mihomo',
+                        maxLines: 1,
                         overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                              fontSize: 11.5,
+                            ),
                       ),
                     ],
                   ),
                 ),
-                Switch(
-                  value: enabled,
-                  onChanged: (vpn.actionBusy || !statusReady)
-                      ? null
-                      : (v) =>
-                          ref.read(vpnProvider.notifier).toggleVpnService(v),
+                const SizedBox(width: 4),
+                Transform.scale(
+                  scale: 0.9,
+                  child: Switch(
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    value: enabled,
+                    onChanged: (vpn.actionBusy || !statusReady)
+                        ? null
+                        : (v) => ref
+                            .read(vpnProvider.notifier)
+                            .toggleVpnService(v),
+                  ),
                 ),
               ],
             ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 6,
+            const SizedBox(height: 10),
+            Container(height: 1, color: dividerColor),
+            const SizedBox(height: 10),
+            Row(
               children: [
-                FilterChip(
-                  label: Text(!statusReady ? '断网保护: 未知' : '断网保护: ${ks ? '开' : '关'}'),
-                  selected: ks,
-                  onSelected: (vpn.actionBusy || !statusReady)
+                _compactStatusAction(
+                  key: const Key('vpn_killswitch_btn'),
+                  leading: Container(
+                    width: 6,
+                    height: 6,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: !statusReady
+                          ? Colors.grey
+                          : (ks
+                              ? const Color(0xFF2DD4BF)
+                              : scheme.onSurfaceVariant.withValues(alpha: 0.55)),
+                    ),
+                  ),
+                  label: !statusReady ? '断网·未知' : (ks ? '断网·开' : '断网·关'),
+                  onTap: (vpn.actionBusy || !statusReady)
                       ? null
-                      : (v) =>
-                          ref.read(vpnProvider.notifier).toggleKillSwitch(v),
+                      : () =>
+                          ref.read(vpnProvider.notifier).toggleKillSwitch(!ks),
+                  bg: ks
+                      ? (isDark
+                          ? const Color(0xFF0C3A40)
+                          : const Color(0xFFCCFBF1))
+                      : neutralBg,
+                  border: ks
+                      ? const Color(0xFF14B8A6).withValues(alpha: 0.45)
+                      : neutralBorder,
+                  fg: ks
+                      ? (isDark
+                          ? const Color(0xFF5EEAD4)
+                          : const Color(0xFF0F766E))
+                      : neutralFg,
                 ),
-                ActionChip(
-                  avatar: vpn.probingExitIps
+                const SizedBox(width: 6),
+                _compactStatusAction(
+                  key: const Key('vpn_probe_exit_btn'),
+                  leading: vpn.probingExitIps
                       ? const SizedBox(
-                          width: 14,
-                          height: 14,
-                          child: CircularProgressIndicator(strokeWidth: 2),
+                          width: 12,
+                          height: 12,
+                          child: CircularProgressIndicator(strokeWidth: 1.8),
                         )
-                      : const Icon(Icons.public_rounded, size: 16),
-                  label: const Text('出口探测'),
-                  onPressed: (vpn.probingExitIps || !running)
+                      : Icon(Icons.public_rounded, size: 14, color: neutralFg),
+                  label: vpn.probingExitIps ? '探测中' : '出口探测',
+                  onTap: (vpn.probingExitIps || !running)
                       ? null
                       : () => ref.read(vpnProvider.notifier).probeExitIps(),
+                  bg: neutralBg,
+                  border: neutralBorder,
+                  fg: neutralFg,
                 ),
-                ActionChip(
-                  avatar: const Icon(Icons.troubleshoot_rounded, size: 16),
-                  label: const Text('网络诊断'),
-                  onPressed: () => _openDiagnosticsSheet(context),
+                const SizedBox(width: 6),
+                _compactStatusAction(
+                  key: const Key('vpn_diag_btn'),
+                  leading:
+                      Icon(Icons.troubleshoot_rounded, size: 14, color: neutralFg),
+                  label: '网络诊断',
+                  onTap: () => _openDiagnosticsSheet(context),
+                  bg: neutralBg,
+                  border: neutralBorder,
+                  fg: neutralFg,
                 ),
               ],
             ),
             if (vpn.exitIps.isNotEmpty) ...[
               const SizedBox(height: 8),
-              for (final entry in vpn.exitIps.values)
-                Padding(
-                  padding: const EdgeInsets.only(top: 3),
-                  child: Text(
-                    entry.ip.isNotEmpty
-                        ? '${entry.group}: ${entry.ip} '
-                            '(${entry.country}${entry.isp.isNotEmpty ? ' · ${entry.isp}' : ''}'
-                            '${entry.isResidential == true ? ' · 住宅ISP' : ''})'
-                        : '${entry.group}: 探测超时',
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          fontFamily: 'monospace',
-                          fontSize: 11,
-                        ),
-                  ),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(
+                  color: isDark
+                      ? const Color(0xFF0B1220)
+                      : scheme.surfaceContainerHighest.withValues(alpha: 0.5),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: dividerColor),
                 ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    for (final entry in vpn.exitIps.values)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 1.5),
+                        child: Text(
+                          entry.ip.isNotEmpty
+                              ? '${entry.group}: ${entry.ip} '
+                                  '(${entry.country}${entry.isp.isNotEmpty ? ' · ${entry.isp}' : ''}'
+                                  '${entry.isResidential == true ? ' · 住宅ISP' : ''})'
+                              : '${entry.group}: 探测超时',
+                          style:
+                              Theme.of(context).textTheme.bodySmall?.copyWith(
+                                    fontFamily: 'monospace',
+                                    fontSize: 11,
+                                  ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
             ],
           ],
         ),
@@ -165,6 +338,7 @@ mixin _VpnTabViewsMixin on _VpnPageStateBase {
     final groups = data?.groups ?? const [];
     if (groups.isEmpty) {
       return Card(
+        margin: EdgeInsets.zero,
         child: Padding(
           padding: const EdgeInsets.all(20),
           child: Text(
@@ -177,6 +351,8 @@ mixin _VpnTabViewsMixin on _VpnPageStateBase {
       );
     }
 
+    final scheme = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final activeGroup = vpn.selectedGroup ?? groups.first;
     final uiMeta = data?.uiMeta ?? const VpnUiMeta();
     final partitioned = sortAndPartitionVpnNodes(
@@ -184,108 +360,267 @@ mixin _VpnTabViewsMixin on _VpnPageStateBase {
       selectedName: activeGroup.selected,
       sortByDelay: _sortNodesByDelay,
     );
+    final dividerColor = isDark
+        ? const Color(0xFF1E293B)
+        : scheme.outlineVariant.withValues(alpha: 0.5);
+    final accentCyan = isDark ? const Color(0xFF22D3EE) : scheme.primary;
+    final accentBg = isDark
+        ? const Color(0xFF183847)
+        : scheme.primaryContainer.withValues(alpha: 0.8);
+    final accentFg =
+        isDark ? const Color(0xFF67E8F9) : scheme.onPrimaryContainer;
+    final idleBtnBg = isDark
+        ? const Color(0xFF151E30)
+        : scheme.surfaceContainerHighest.withValues(alpha: 0.7);
+    final idleBtnBorder = isDark
+        ? const Color(0xFF24324D)
+        : scheme.outlineVariant.withValues(alpha: 0.7);
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        // Dynamic group selector chips
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: Row(
-            children: [
-              for (final g in groups) ...[
-                ChoiceChip(
-                  selected: g.name == activeGroup.name,
-                  label: Text('${uiMeta.iconFor(g.name)} ${g.name}'),
-                  onSelected: (_) {
-                    if (_showFailedNodes) {
-                      setState(() => _showFailedNodes = false);
-                    }
-                    ref.read(vpnProvider.notifier).selectGroup(g.name);
-                  },
+    return Card(
+      margin: EdgeInsets.zero,
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Integrated group tab bar (no duplicate header title, zero checkmarks)
+          Container(
+            width: double.infinity,
+            decoration: BoxDecoration(
+              border: Border(bottom: BorderSide(color: dividerColor)),
+            ),
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.fromLTRB(8, 6, 8, 0),
+              child: Row(
+                children: [
+                  for (final g in groups) ...[
+                    Builder(
+                      builder: (_) {
+                        final selected = g.name == activeGroup.name;
+                        return InkWell(
+                          key: Key('vpn_group_tab_${g.name}'),
+                          borderRadius: const BorderRadius.vertical(
+                            top: Radius.circular(8),
+                          ),
+                          onTap: () {
+                            if (_showFailedNodes) {
+                              setState(() => _showFailedNodes = false);
+                            }
+                            ref.read(vpnProvider.notifier).selectGroup(g.name);
+                          },
+                          child: Container(
+                            padding: const EdgeInsets.fromLTRB(10, 6, 10, 8),
+                            decoration: BoxDecoration(
+                              border: Border(
+                                bottom: BorderSide(
+                                  color: selected
+                                      ? accentCyan
+                                      : Colors.transparent,
+                                  width: 2,
+                                ),
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  '${uiMeta.iconFor(g.name)} ${g.name}',
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: selected
+                                        ? FontWeight.w600
+                                        : FontWeight.w500,
+                                    color: selected
+                                        ? (isDark
+                                            ? Colors.white
+                                            : scheme.onSurface)
+                                        : scheme.onSurfaceVariant,
+                                  ),
+                                ),
+                                const SizedBox(width: 5),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 5,
+                                    vertical: 1,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: selected
+                                        ? accentCyan.withValues(alpha: 0.2)
+                                        : scheme.surfaceContainerHighest,
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                  child: Text(
+                                    '${g.nodes.length}',
+                                    style: TextStyle(
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: selected
+                                          ? accentFg
+                                          : scheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                    const SizedBox(width: 2),
+                  ],
+                ],
+              ),
+            ),
+          ),
+
+          // Single compact toolbar row (current node + speedtest + sort/layout icons)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 10, 6),
+            child: Row(
+              children: [
+                Container(
+                  width: 6,
+                  height: 6,
+                  decoration: const BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: Color(0xFF34D399),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    activeGroup.selected.isNotEmpty
+                        ? activeGroup.selected
+                        : '未选择节点',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: isDark
+                          ? const Color(0xFFCBD5E1)
+                          : scheme.onSurfaceVariant,
+                    ),
+                  ),
                 ),
                 const SizedBox(width: 8),
+                Material(
+                  color: accentBg,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(8),
+                    side: BorderSide(color: accentCyan.withValues(alpha: 0.35)),
+                  ),
+                  child: InkWell(
+                    key: const Key('vpn_speedtest_btn'),
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: vpn.testingGroupDelay
+                        ? null
+                        : () => ref
+                            .read(vpnProvider.notifier)
+                            .testGroupNodesDelay(activeGroup.name),
+                    child: SizedBox(
+                      height: 30,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            vpn.testingGroupDelay
+                                ? SizedBox(
+                                    width: 12,
+                                    height: 12,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 1.8,
+                                      color: accentFg,
+                                    ),
+                                  )
+                                : Icon(Icons.bolt_rounded,
+                                    size: 14, color: accentFg),
+                            const SizedBox(width: 3),
+                            Text(
+                              vpn.testingGroupDelay ? '测速中' : '测速',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: accentFg,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 5),
+                Tooltip(
+                  message: _sortNodesByDelay ? '按延迟排序：开' : '按延迟排序：关',
+                  child: Material(
+                    color: _sortNodesByDelay ? accentBg : idleBtnBg,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                      side: BorderSide(
+                        color: _sortNodesByDelay
+                            ? accentCyan.withValues(alpha: 0.35)
+                            : idleBtnBorder,
+                      ),
+                    ),
+                    child: InkWell(
+                      key: const Key('vpn_sort_toggle'),
+                      borderRadius: BorderRadius.circular(8),
+                      onTap: () => setState(
+                          () => _sortNodesByDelay = !_sortNodesByDelay),
+                      child: SizedBox(
+                        width: 30,
+                        height: 30,
+                        child: Icon(
+                          Icons.swap_vert_rounded,
+                          size: 17,
+                          color: _sortNodesByDelay
+                              ? accentFg
+                              : scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 5),
+                Tooltip(
+                  message: _gridNodeView ? '切换为单列列表' : '切换为双列网格',
+                  child: Material(
+                    color: idleBtnBg,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                      side: BorderSide(color: idleBtnBorder),
+                    ),
+                    child: InkWell(
+                      key: const Key('vpn_layout_toggle'),
+                      borderRadius: BorderRadius.circular(8),
+                      onTap: () =>
+                          setState(() => _gridNodeView = !_gridNodeView),
+                      child: SizedBox(
+                        width: 30,
+                        height: 30,
+                        child: Icon(
+                          _gridNodeView
+                              ? Icons.grid_view_rounded
+                              : Icons.view_list_rounded,
+                          size: 16,
+                          color: isDark
+                              ? const Color(0xFFCBD5E1)
+                              : scheme.onSurface,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
               ],
-            ],
+            ),
           ),
-        ),
-        const SizedBox(height: 10),
 
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(10, 2, 10, 10),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            '${activeGroup.name}（${activeGroup.nodes.length}）',
-                            style: const TextStyle(fontWeight: FontWeight.bold),
-                          ),
-                          Text(
-                            '当前: ${activeGroup.selected.isNotEmpty ? activeGroup.selected : '--'}',
-                            style: Theme.of(context).textTheme.bodySmall,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ],
-                      ),
-                    ),
-                    FilledButton.tonalIcon(
-                      onPressed: vpn.testingGroupDelay
-                          ? null
-                          : () => ref
-                              .read(vpnProvider.notifier)
-                              .testGroupNodesDelay(activeGroup.name),
-                      icon: vpn.testingGroupDelay
-                          ? const SizedBox(
-                              width: 14,
-                              height: 14,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.speed_rounded, size: 16),
-                      label: Text(
-                        vpn.testingGroupDelay ? '测速中...' : '一键测速',
-                        style: const TextStyle(fontSize: 12),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 4,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    FilterChip(
-                      visualDensity: VisualDensity.compact,
-                      label: const Text('按延迟排序', style: TextStyle(fontSize: 11.5)),
-                      selected: _sortNodesByDelay,
-                      onSelected: (v) => setState(() => _sortNodesByDelay = v),
-                    ),
-                    FilterChip(
-                      visualDensity: VisualDensity.compact,
-                      label: Text(
-                        _gridNodeView ? '双列网格' : '单列列表',
-                        style: const TextStyle(fontSize: 11.5),
-                      ),
-                      selected: _gridNodeView,
-                      onSelected: (v) => setState(() => _gridNodeView = v),
-                    ),
-                    if (partitioned.failed.isNotEmpty)
-                      Text(
-                        '${partitioned.primary.length} 可用/待测 · ${partitioned.failed.length} 超时',
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                              fontSize: 11,
-                            ),
-                      ),
-                  ],
-                ),
-                const Divider(height: 14),
                 if (_gridNodeView)
                   _buildNodeGrid(
                     context,
@@ -314,7 +649,7 @@ mixin _VpnTabViewsMixin on _VpnPageStateBase {
                                 ? Icons.expand_less_rounded
                                 : Icons.expand_more_rounded,
                             size: 18,
-                            color: Theme.of(context).colorScheme.onSurfaceVariant,
+                            color: scheme.onSurfaceVariant,
                           ),
                           const SizedBox(width: 4),
                           Text(
@@ -354,8 +689,8 @@ mixin _VpnTabViewsMixin on _VpnPageStateBase {
               ],
             ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 

@@ -29,7 +29,11 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from ed25519_util import derive_public_key, load_seed_hex_file  # noqa: E402
-from publish_app_release import parse_pubspec_version  # noqa: E402
+from publish_app_release import (  # noqa: E402
+    _redact_secrets,
+    load_ohos_signing_config,
+    parse_pubspec_version,
+)
 from publish_sidestore_source import _load_dotenv  # noqa: E402
 
 PUBSPEC_VER_RE = re.compile(r"^version:\s*[^\r\n]+$", re.MULTILINE)
@@ -157,6 +161,24 @@ def build_ohos(
         raise RuntimeError("Failed to patch version in OHOS pubspec.yaml")
     ohos_pubspec.write_text(p_new, encoding="utf-8")
 
+    # Sync optional enterprise bundleName into ohos/AppScope/app.json5.
+    bundle_name = _cfg("", "OHOS_BUNDLE_NAME", dotenv)
+    if bundle_name:
+        app_json5 = ohos_dir / "ohos" / "AppScope" / "app.json5"
+        if app_json5.is_file():
+            a_text = app_json5.read_text(encoding="utf-8")
+            a_new, a_cnt = re.subn(
+                r'("bundleName"\s*:\s*")[^"]*(")',
+                rf"\g<1>{bundle_name}\g<2>",
+                a_text,
+                count=1,
+            )
+            if a_cnt != 1:
+                raise RuntimeError(f"Expected 1 bundleName field in {app_json5}, found {a_cnt}")
+            if a_new != a_text:
+                app_json5.write_text(a_new, encoding="utf-8")
+            print(f"OHOS_BUNDLE_NAME={bundle_name}")
+
     # Sync OHOS native bridge plugins when present.
     native_ohos = app_root / "tool" / "native" / "ohos"
     dst_plugins = ohos_dir / "ohos" / "entry" / "src" / "main" / "ets" / "plugins"
@@ -185,8 +207,14 @@ def build_ohos(
     if extra:
         env["PATH"] = os.pathsep.join([*extra, env.get("PATH", "")])
 
+    signing = load_ohos_signing_config(dotenv, require_manifest_tool=False)
+    use_external_sign = bool(signing and signing.get("cert") and signing.get("profile"))
+
     cmd = ["cmd", "/c", "flutter"] if sys.platform == "win32" else ["flutter"]
-    cmd += ["build", "hap", "--release", "-t", "lib/main_ohos.dart"]
+    cmd += ["build", "hap", "--release"]
+    if use_external_sign:
+        cmd.append("--no-codesign")
+    cmd += ["-t", "lib/main_ohos.dart"]
     if manifest_url:
         cmd.append(f"--dart-define=U30_UPDATE_MANIFEST_URL={manifest_url}")
     if manifest_pubkey:
@@ -198,7 +226,63 @@ def build_ohos(
         raise RuntimeError("GeneratedPluginRegistrant.ets missing FlutterSecureStorageOhosPlugin!")
     print("OHOS_REGISTRANT_CHECK=OK")
 
-    hap_src = ohos_dir / "ohos/entry/build/default/outputs/default/entry-default-signed.hap"
+    out_dir = ohos_dir / "ohos/entry/build/default/outputs/default"
+    unsigned_hap = out_dir / "entry-default-unsigned.hap"
+    dist_dir.mkdir(parents=True, exist_ok=True)
+    if unsigned_hap.is_file():
+        unsigned_dst = dist_dir / f"u30air-v{version}-ohos-unsigned.hap"
+        shutil.copy2(unsigned_hap, unsigned_dst)
+        print(
+            f"OHOS_HAP_UNSIGNED={unsigned_dst.stat().st_size} "
+            f"sha256={sha256_file(unsigned_dst)}"
+        )
+
+    hap_src = out_dir / "entry-default-signed.hap"
+    if use_external_sign and signing is not None:
+        if not unsigned_hap.is_file():
+            raise FileNotFoundError(f"Unsigned HAP not found for signing: {unsigned_hap}")
+        if not sdk_home:
+            raise ValueError("DEVECO_SDK_HOME must be set to locate hap-sign-tool.jar")
+        hap_sign_tool = (
+            pathlib.Path(sdk_home)
+            / "default"
+            / "openharmony"
+            / "toolchains"
+            / "lib"
+            / "hap-sign-tool.jar"
+        )
+        if not hap_sign_tool.is_file():
+            raise FileNotFoundError(f"hap-sign-tool.jar not found: {hap_sign_tool}")
+        java_bin = signing.get("java_bin") or "java"
+        if java_bin == "java" and deveco:
+            cand_java = pathlib.Path(deveco) / "jbr" / "bin" / ("java.exe" if sys.platform == "win32" else "java")
+            if cand_java.is_file():
+                java_bin = str(cand_java)
+        secrets = (str(signing["store_password"]), str(signing["key_password"]))
+        sign_cmd = [
+            java_bin, "-jar", str(hap_sign_tool),
+            "sign-app",
+            "-keyAlias", str(signing["alias"]),
+            "-signAlg", "SHA256withECDSA",
+            "-mode", "localSign",
+            "-appCertFile", str(signing["cert"]),
+            "-profileFile", str(signing["profile"]),
+            "-inFile", str(unsigned_hap),
+            "-keystoreFile", str(signing["keystore"]),
+            "-outFile", str(hap_src),
+            "-keyPwd", str(signing["key_password"]),
+            "-keystorePwd", str(signing["store_password"]),
+            "-signCode", "1",
+        ]
+        r_sign = subprocess.run(sign_cmd, capture_output=True, timeout=120)
+        sign_out = _redact_secrets(
+            (r_sign.stdout + r_sign.stderr).decode("utf-8", errors="replace"),
+            secrets,
+        ).strip()
+        if r_sign.returncode != 0 or not hap_src.is_file() or hap_src.stat().st_size == 0:
+            raise RuntimeError(f"hap-sign-tool sign-app failed (rc={r_sign.returncode}): {sign_out}")
+        print("OHOS_ENTERPRISE_SIGN=OK")
+
     if not hap_src.is_file():
         raise FileNotFoundError(f"Signed HAP not found: {hap_src}")
     dist_dir.mkdir(parents=True, exist_ok=True)

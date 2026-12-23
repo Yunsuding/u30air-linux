@@ -202,8 +202,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 359,
-      "sha256": "0b72888f1f4b37b8f3ac81fdd80f1d64b0fd80866e5eba9e432dbeee84646710"
+      "size": 506,
+      "sha256": "021063f7f83a4b394294a9ae7b8e6e370699986edf02ccfbc6f99f22957f20f8"
     },
     {
       "device_path": "/etc/systemd/system/mu300-atd.service.d/u30air-slot0.conf",
@@ -222,8 +222,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 563,
-      "sha256": "ce6c089fc539f8a17ddb9e1636d7f31655e4f880a6352d8e2442b26e28232e18"
+      "size": 710,
+      "sha256": "76867714972965aa21282539edfc55fd94b3eecc0d391325fbb3509b692f7207"
     },
     {
       "device_path": "/etc/systemd/system/mu300-atd2.service.d/u30air-slot0.conf",
@@ -242,8 +242,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 535,
-      "sha256": "3f8ccd1dfa6e2109654bafe418477abdd5c46bd6c47a8cf821059a7a2546f541"
+      "size": 770,
+      "sha256": "9fffd39ada08b359147aa01ff89381d1d4a4df920795bc55132c9d146e3603e5"
     },
     {
       "device_path": "/etc/systemd/system/mu300-atd5.service",
@@ -252,8 +252,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 562,
-      "sha256": "510b7e4f3897ba8258853e2361805d564c4bf4f5e19eb69dd9adf202dd2fa915"
+      "size": 797,
+      "sha256": "674f15a990a1015520937574f28b80a1d378b8fc63f668786140a2866e325331"
     },
     {
       "device_path": "/etc/systemd/system/mu300-bluetooth.service",
@@ -1795,8 +1795,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 25943,
-      "sha256": "dab31291c1d9e97788981a00ef1a471ee09a3482ee099e755cde8a79a978835e"
+      "size": 26332,
+      "sha256": "ffe08e6dc92cbfdbc8c326ed3cf4d046a1cd243b9b46fb025144c91eac1646a6"
     },
     {
       "device_path": "/opt/mu300/bin/mu300-backup",

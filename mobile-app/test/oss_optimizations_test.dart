@@ -569,15 +569,26 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(tester.takeException(), isNull);
-      expect(find.text('双列网格'), findsOneWidget);
-      final fastPos = tester.getTopLeft(find.text('NodeFast'));
-      final slowPos = tester.getTopLeft(find.text('NodeSlow'));
+      final ksPos = tester.getTopLeft(find.byKey(const Key('vpn_killswitch_btn')));
+      final probePos = tester.getTopLeft(find.byKey(const Key('vpn_probe_exit_btn')));
+      final diagPos = tester.getTopLeft(find.byKey(const Key('vpn_diag_btn')));
+      expect(ksPos.dy, closeTo(probePos.dy, 1.0));
+      expect(probePos.dy, closeTo(diagPos.dy, 1.0));
+
+      final fastPos = tester.getTopLeft(find.text('NodeFast').last);
+      final slowPos = tester.getTopLeft(find.text('NodeSlow').last);
       expect(fastPos.dy, closeTo(slowPos.dy, 2.0));
       expect(fastPos.dx, lessThan(slowPos.dx));
 
-      await tester.tap(find.text('双列网格'));
+      await tester.tap(find.byKey(const Key('vpn_sort_toggle')));
       await tester.pumpAndSettle();
-      expect(find.text('单列列表'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      await tester.tap(find.byKey(const Key('vpn_layout_toggle')));
+      await tester.pumpAndSettle();
+      final fastPos2 = tester.getTopLeft(find.text('NodeFast').last);
+      final slowPos2 = tester.getTopLeft(find.text('NodeSlow').last);
+      expect(fastPos2.dy, isNot(closeTo(slowPos2.dy, 2.0)));
       expect(tester.takeException(), isNull);
     });
 

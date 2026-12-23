@@ -138,13 +138,16 @@ func TestTransactionInTemporaryRoot(t *testing.T) {
   esac
   return 0
  }
- mkdir -p live/opt/mu300/bin new/opt/mu300/bin
+ atd=etc/systemd/system/mu300-atd.service
+ mkdir -p live/opt/mu300/bin new/opt/mu300/bin live/etc/systemd/system new/etc/systemd/system
  echo old > live/opt/mu300/bin/mu300-ims-go
  echo new > new/opt/mu300/bin/mu300-ims-go
- echo opt/mu300/bin/mu300-ims-go > existing
+ echo old > live/$atd
+ echo new > new/$atd
+ printf '%s\n' opt/mu300/bin/mu300-ims-go $atd > existing
  echo opt/mu300/bin/u30air-panel > missing
  cat existing missing > paths
- tar -czf previous.tar.gz -C live opt/mu300/bin/mu300-ims-go
+ tar -czf previous.tar.gz -C live opt/mu300/bin/mu300-ims-go $atd
  cat > new/opt/mu300/bin/u30air-panel <<'EOF'
 #!/bin/sh
 if test "$2" = guard; then
@@ -196,7 +199,16 @@ EOF
 			if strings.TrimSpace(string(b)) != want {
 				t.Fatalf("%s want %s", b, want)
 			}
+			if want == "concurrent" {
+				want = "old"
+			}
+			if b, e = os.ReadFile(filepath.Join(dir, "live/etc/systemd/system/mu300-atd.service")); e != nil || strings.TrimSpace(string(b)) != want {
+				t.Fatalf("AT unit %s want %s %v", b, want, e)
+			}
 			calls, _ := os.ReadFile(filepath.Join(dir, "calls"))
+			if reloads := strings.Count(string(calls), "daemon-reload"); success && reloads != 1 || strings.HasSuffix(scenario, "reject") && reloads != 2 {
+				t.Fatalf("%d reloads %s", reloads, calls)
+			}
 			if strings.Contains(string(calls), "mu300-atd") || strings.Contains(string(calls), "mu300-power") || strings.Contains(string(calls), "mu300-vpn") {
 				t.Fatal("ordinary update touched provision services")
 			}

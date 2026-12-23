@@ -115,6 +115,9 @@ func run() error {
 		if err != nil {
 			return err
 		}
+		if files, err = d.addAtdUnits(projectRoot, files); err != nil {
+			return err
+		}
 		if err := d.verifyRuntime(files); err != nil {
 			return err
 		}

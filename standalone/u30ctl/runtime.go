@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"path"
 	"sort"
 	"strings"
 )
@@ -16,6 +17,11 @@ func runtimeScript(files release) string {
   if test "$3" = executable; then test -x "$1" || { echo "not executable $1"; exit 1; }; fi
   sum=$(sha256sum "$1")
   test "$2" = "${sum%% *}" || { echo "SHA256 $1"; exit 1; }
+}
+check_unit(){
+  test "$(systemctl show -p LoadState --value "$1")" = loaded &&
+  test "$(systemctl show -p FragmentPath --value "$1")" = "$2" &&
+  test "$(systemctl show -p NeedDaemonReload --value "$1")" = no || { echo "$1 定义未加载"; exit 1; }
 }
 check_process(){
   state=$(systemctl show -p ActiveState --value "$1")
@@ -33,8 +39,8 @@ check_process(){
 }
 `)
 	paths := make([]string, 0, len(files))
-	for path := range files {
-		paths = append(paths, path)
+	for p := range files {
+		paths = append(paths, p)
 	}
 	sort.Strings(paths)
 	for _, p := range paths {
@@ -52,6 +58,11 @@ check_process(){
 		b.WriteString(`test "$(systemctl show -p LoadState --value u30air-uplink-ready.service)" = loaded || { echo '缺少启动联网服务'; exit 1; }
 test "$(systemctl show -p NeedDaemonReload --value mu300-vowifi.service)" = no || { echo 'IMS 服务定义未加载'; exit 1; }
 `)
+	}
+	for _, p := range atdUnitPaths() {
+		if files[p] != nil {
+			fmt.Fprintf(&b, "check_unit %s %s\n", path.Base(p), p)
+		}
 	}
 	return b.String()
 }

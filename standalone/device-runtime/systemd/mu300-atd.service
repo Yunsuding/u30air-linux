@@ -1,6 +1,9 @@
 [Unit]
 Description=MU300 modem AT channel keeper (see /opt/mu300/bin/mu300-atd)
-# the SIPC tty only exists once the vendor modem stack is up; mu300-atd waits in-script
+# the modem driver, not the tty: the driver is loaded in the initramfs, the tty can come later (mu300-atd waits for it)
+ConditionPathExists=|/sys/module/sprd_modem_loader
+ConditionPathExists=|/dev/modem
+ConditionPathExists=|/dev/pmsys
 After=mu300-vendor.service
 Wants=mu300-vendor.service
 StartLimitIntervalSec=0

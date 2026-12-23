@@ -5,7 +5,7 @@
   "/etc/systemd/system/u30air-webui.service": "7d7acdc63b226445464db4944f4d752838530d63571323d44f1ce598973c02f1",
   "/etc/systemd/system/mu300-vpn-subscriptions.service.d/u30air-merge.conf": "428c5f0059114f49df9effcc3e1ca856f08a6b81b333a67f7eb6b7e50213e6e0",
   "/opt/mu300/bin/mobile-data": "b05b9befd3917e689667a9884b8b36140d95bd02442af09b730a504158170aa1",
-  "/opt/mu300/bin/mu300-atd": "dab31291c1d9e97788981a00ef1a471ee09a3482ee099e755cde8a79a978835e",
+  "/opt/mu300/bin/mu300-atd": "ffe08e6dc92cbfdbc8c326ed3cf4d046a1cd243b9b46fb025144c91eac1646a6",
   "/opt/mu300/bin/mu300-sim": "1a7c448ead814da1e3547cfc4b05d11adf810a2dd556744023225d1cdca7e0f7",
   "/opt/mu300/bin/mu300-sim-boot-prep": "7713548266f8fedcf469cab0681917c41230486f17ebeea8a21834b99c2a7826",
   "/opt/mu300/bin/mu300-sim-radio": "ed6ac003d6c099538838e086fd56e6ef0d64f87a3016ad71d98c251af6377d62",

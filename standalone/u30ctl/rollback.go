@@ -9,7 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -106,11 +108,25 @@ var preAtdWaitStandby = map[string]string{
 	"/opt/mu300/bin/sms":                 "4410f357147e17e17c34eb20cc65d41eea74d52fc9a2ae3f2dc4a6801d1b54f6",
 }
 
+// Audited standby baseline of App release d72390b: mu300-atd waited for the TTY before it made its command fifo.
+var atdWaitStandby = map[string]string{
+	"/opt/mu300/bin/mobile-data":         "b05b9befd3917e689667a9884b8b36140d95bd02442af09b730a504158170aa1",
+	"/opt/mu300/bin/mu300-atd":           "dab31291c1d9e97788981a00ef1a471ee09a3482ee099e755cde8a79a978835e",
+	"/opt/mu300/bin/mu300-sim":           "1a7c448ead814da1e3547cfc4b05d11adf810a2dd556744023225d1cdca7e0f7",
+	"/opt/mu300/bin/mu300-sim-boot-prep": "7713548266f8fedcf469cab0681917c41230486f17ebeea8a21834b99c2a7826",
+	"/opt/mu300/bin/mu300-sim-radio":     "ed6ac003d6c099538838e086fd56e6ef0d64f87a3016ad71d98c251af6377d62",
+	"/opt/mu300/bin/mu300-sim-u30":       "8fe4371d8e5f95d631dd0aea47883f482ad1d87df31f62a184b45979ea62fd55",
+	"/opt/mu300/bin/mu300-sim2-start":    "8517fa795594cada5154081b9ab4f5c8addf91f729cd27644c60ca25bf0c5ff0",
+	"/opt/mu300/bin/mu300-sim2-warmup":   "517f8b8a0f80c74fc3cb101908ad32c6db222206236a44fe4cddc6a23b8863ff",
+	"/opt/mu300/bin/mu300-ussd":          "a11842989581c1474fdf938cf73d44b06c83365e972983bd94da2e137f33c5af",
+	"/opt/mu300/bin/sms":                 "4410f357147e17e17c34eb20cc65d41eea74d52fc9a2ae3f2dc4a6801d1b54f6",
+}
+
 // Audited 128M panel systemd unit prior to MemoryMax expansion.
 const priorPanelUnit = "b69e415789791a4b624bf76ffaf854e48541e3b1364dbe601be4167bc0bb74ba"
 
 func auditedStandbySet(files release) bool {
-	for _, set := range []map[string]string{priorStandby, prevStandby, deferredStandby, ebdcStandby, preAtdWaitStandby} {
+	for _, set := range []map[string]string{priorStandby, prevStandby, deferredStandby, ebdcStandby, preAtdWaitStandby, atdWaitStandby} {
 		if len(set) == 0 {
 			continue
 		}
@@ -134,6 +150,10 @@ func auditedStandbySet(files release) bool {
 // an ordinary deploy omits the IMS program and unit if both are unchanged.
 // A tar digest cannot be used here: owner and timestamp metadata vary.
 func firstStandbyRuntime(files release) bool {
+	files = maps.Clone(files)
+	for p := range atdUnits {
+		delete(files, p) // Not part of those fingerprints.
+	}
 	switch len(files) {
 	case 23:
 		return runtimeSetDigest(files) == "65bab227e83b765692a7fb54dded8570f8402bc7b796bb501578db3346ee6529"
@@ -179,7 +199,7 @@ func rollbackRelease(root, name string) (release, error) {
 	var size int64
 	err = provisionReadTar(f, func(key string, h *tar.Header, r io.Reader) error {
 		dest := "/" + key
-		if h.Name != key || (key != "paths" && key != "missing" && allowed[dest] == nil) || h.Typeflag != tar.TypeReg || h.Linkname != "" {
+		if h.Name != key || (key != "paths" && key != "missing" && allowed[dest] == nil && atdUnits[dest] == nil) || h.Typeflag != tar.TypeReg || h.Linkname != "" {
 			return errors.New("仅支持完整的 Go 升级原件，含意外路径、链接或文件类型")
 		}
 		size += h.Size
@@ -195,6 +215,17 @@ func rollbackRelease(root, name string) (release, error) {
 	missing, hasMissing := files["/missing"]
 	delete(files, "/paths")
 	delete(files, "/missing")
+	// Archives from before the units were part of an update carry none of them;
+	// others carry those the device had. The current units also suit the older
+	// scripts, which exit and are restarted until the tty is there.
+	for p, sums := range atdUnits {
+		if data, ok := files[p]; ok {
+			if !slices.Contains(sums, digest(data)) {
+				return nil, fmt.Errorf("不兼容的命令或服务原件 %s", p)
+			}
+			allowed[p] = data
+		}
+	}
 	if files[imsBin] == nil && files[imsUnit] == nil {
 		delete(allowed, imsBin)
 		delete(allowed, imsUnit)
@@ -253,6 +284,9 @@ func rollbackRelease(root, name string) (release, error) {
 func (d *device) snapshot(root string) error {
 	files, err := loadRelease(root, false, false, false, "")
 	if err != nil {
+		return err
+	}
+	if files, err = d.addAtdUnits(root, files); err != nil {
 		return err
 	}
 	dir, err := d.stage()

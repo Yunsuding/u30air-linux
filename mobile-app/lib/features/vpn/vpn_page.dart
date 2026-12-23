@@ -162,6 +162,74 @@ abstract class _VpnPageStateBase extends ConsumerState<VpnPage> {
 
   Future<void> _openDiagnosticsSheet(BuildContext context);
 
+  Widget _buildSubViewBar(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    const labels = ['代理节点', '局域网分流', '订阅管理'];
+    return Container(
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: isDark
+            ? const Color(0xFF111928)
+            : scheme.surfaceContainerHighest.withValues(alpha: 0.65),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: isDark
+              ? const Color(0xFF1F2B44)
+              : scheme.outlineVariant.withValues(alpha: 0.65),
+        ),
+      ),
+      child: Row(
+        children: [
+          for (var i = 0; i < labels.length; i++) ...[
+            if (i > 0) const SizedBox(width: 4),
+            Expanded(
+              child: Material(
+                color: Colors.transparent,
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(8),
+                  onTap: () => setState(() => _subView = i),
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 160),
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    decoration: BoxDecoration(
+                      color: _subView == i
+                          ? (isDark
+                              ? const Color(0xFF1D3447)
+                              : scheme.primaryContainer)
+                          : Colors.transparent,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Center(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          labels[i],
+                          maxLines: 1,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: _subView == i
+                                ? FontWeight.w600
+                                : FontWeight.w500,
+                            color: _subView == i
+                                ? (isDark
+                                    ? const Color(0xFF67E8F9)
+                                    : scheme.onPrimaryContainer)
+                                : scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
   Widget _banner({
     required Color color,
     required String text,
@@ -273,17 +341,9 @@ class _VpnPageState extends _VpnPageStateBase
           _buildStatusCard(context, vpn),
           const SizedBox(height: 10),
 
-          // Segmented sub-view switcher (no horizontal swipe conflict with outer PageView)
-          SegmentedButton<int>(
-            segments: const [
-              ButtonSegment(value: 0, label: Text('代理节点')),
-              ButtonSegment(value: 1, label: Text('局域网分流')),
-              ButtonSegment(value: 2, label: Text('订阅管理')),
-            ],
-            selected: {_subView},
-            onSelectionChanged: (set) => setState(() => _subView = set.first),
-          ),
-          const SizedBox(height: 12),
+          // Clean pill sub-view switcher (zero checkmarks, no swipe conflict with outer PageView)
+          _buildSubViewBar(context),
+          const SizedBox(height: 10),
 
           if (vpn.loading && vpn.status == null && vpn.nodesData == null)
             const Padding(
