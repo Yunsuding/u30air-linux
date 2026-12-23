@@ -107,8 +107,10 @@ set_conf() {
 # armed for Linux with the file still saying android, or the reverse.
 PENDING_CONF=
 misc_bc() { dd if="$MISC" bs=1 skip=2048 count=32 2>/dev/null | od -An -tx1 -v | tr -d ' \n'; }
+# One 32-byte write, not 32 of one byte: a dd killed halfway must not leave a block LK rejects.
+dd_bc() { dd if="$1" of="$MISC" bs=32 count=1 seek=64 conv=notrunc,fsync 2>/dev/null; }
 put_bc() {  # put_bc FILE: write and read back; false when either fails
-    dd if="$1" of="$MISC" bs=1 seek=2048 conv=notrunc 2>/dev/null || return 1
+    dd_bc "$1" || return 1
     sync
     [ "$(misc_bc)" = "$(hex_of "$1")" ]
 }
@@ -116,7 +118,8 @@ write_bc() {
     local prev tmp
     [ -s "$1" ] || { echo "no boot control block $1 (initramfs too old for this slot?)" >&2; exit 1; }
     prev=$(misc_bc)
-    dd if="$1" of="$MISC" bs=1 seek=2048 conv=notrunc 2>/dev/null || { echo "writing misc failed" >&2; exit 1; }
+    trap '' HUP INT TERM  # a dropped SSH session must not stop between the write and its check
+    dd_bc "$1" || { echo "writing misc failed" >&2; exit 1; }
     sync
     [ "$(misc_bc)" = "$(hex_of "$1")" ] || { echo "misc verify failed" >&2; exit 1; }
     if [ -n "$PENDING_CONF" ]; then

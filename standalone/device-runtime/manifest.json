@@ -1965,8 +1965,8 @@
       "uid": 0,
       "gid": 0,
       "type": "file",
-      "size": 14020,
-      "sha256": "1de4169dd3535b57d5dd384baecb27c72ad03a5f2c4475ae96912f500c2c75c7"
+      "size": 14198,
+      "sha256": "8224ad3b8ac865940202eb8995a16febd5e859845bab921a1d486a916abf6460"
     },
     {
       "device_path": "/opt/mu300/bin/mu300-nfc",
