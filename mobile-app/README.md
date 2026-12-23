@@ -1,6 +1,6 @@
 # U30Air Linux Mobile App (`mobile-app/`)
 
-Cross-platform Flutter companion client (current version **`v1.2.7+10`**) targeting **Android**, **iOS (unsigned IPA for self-signing)**, and **HarmonyOS NEXT (`-t lib/main_ohos.dart`)**.
+Cross-platform Flutter companion client (current version **`v1.2.8+11`**, with Ed25519-signed update manifest verification) targeting **Android**, **iOS (unsigned IPA for self-signing)**, and **HarmonyOS NEXT (`-t lib/main_ohos.dart`)**.
 
 Zero personal domains, IP addresses, Wi-Fi SSIDs, proxy node names, or signing keys are hardcoded or published in this directory.
 
