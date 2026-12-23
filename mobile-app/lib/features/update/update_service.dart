@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 
+import '../../core/config/app_build_info.dart';
+import 'ed25519_verify.dart';
 import 'update_models.dart';
 
 class UpdateVerificationException implements Exception {
@@ -15,8 +17,13 @@ class UpdateVerificationException implements Exception {
 }
 
 class AppUpdateService {
-  AppUpdateService({Dio? dio})
-      : _dio = dio ??
+  AppUpdateService({
+    Dio? dio,
+    String? expectedManifestPublicKeyHex,
+  })  : _expectedManifestPublicKeyHex = (expectedManifestPublicKeyHex ??
+                AppBuildInfo.defaultUpdateManifestPubKey)
+            .trim(),
+        _dio = dio ??
             Dio(
               BaseOptions(
                 connectTimeout: const Duration(seconds: 12),
@@ -31,6 +38,7 @@ class AppUpdateService {
   static const int maxApkBytes = 256 * 1024 * 1024;
 
   final Dio _dio;
+  final String _expectedManifestPublicKeyHex;
 
   Future<Response<T>> _getSameOrigin<T>(
     Uri initialUri, {
@@ -88,7 +96,17 @@ class AppUpdateService {
     if (decoded is! Map) {
       throw const FormatException('更新清单 JSON 根节点必须是对象');
     }
-    return UpdateManifest.fromJson(Map<String, dynamic>.from(decoded));
+    final map = Map<String, dynamic>.from(decoded);
+    if (_expectedManifestPublicKeyHex.isNotEmpty) {
+      final ok = verifySignedManifestJson(
+        manifest: map,
+        publicKeyHex: _expectedManifestPublicKeyHex,
+      );
+      if (!ok) {
+        throw const UpdateVerificationException('更新清单签名校验失败，已拒绝本次更新');
+      }
+    }
+    return UpdateManifest.fromJson(map);
   }
 
   Future<String> downloadAndVerifyApk({

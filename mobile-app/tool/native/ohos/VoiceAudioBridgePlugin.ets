@@ -7,6 +7,7 @@ import {
 } from '@ohos/flutter_ohos';
 import { audio } from '@kit.AudioKit';
 import { abilityAccessCtrl, common, Permissions } from '@kit.AbilityKit';
+import { window } from '@kit.ArkUI';
 import { url } from '@kit.ArkTS';
 import { BusinessError } from '@kit.BasicServicesKit';
 
@@ -60,6 +61,7 @@ export class VoiceAudioBridgePlugin implements FlutterPlugin {
   private lastIoError: string | null = null;
   private routeCallback: ((devices: audio.AudioDeviceDescriptors) => void) | null = null;
   private rendererRouteCallback: ((devices: audio.AudioDeviceDescriptors) => void) | null = null;
+  private interruptCallback: ((event: audio.InterruptEvent) => void) | null = null;
 
   getUniqueClassName(): string {
     return 'VoiceAudioBridgePlugin';
@@ -110,6 +112,7 @@ export class VoiceAudioBridgePlugin implements FlutterPlugin {
 
   onDetachedFromEngine(_binding: FlutterPluginBinding): void {
     this.attachSeq += 1;
+    this.setKeepScreenOn(false);
     this.closeSessionInternal(false, true).catch((): void => {});
     this.audioChannel?.setMethodCallHandler(null);
     this.browserChannel?.setMethodCallHandler(null);
@@ -118,6 +121,43 @@ export class VoiceAudioBridgePlugin implements FlutterPlugin {
     this.browserChannel = null;
     this.deepLinkChannel = null;
     this.context = null;
+  }
+
+  private setKeepScreenOn(on: boolean, onlyIfInactiveSeq?: number): void {
+    const ctx = this.context;
+    if (!ctx) {
+      return;
+    }
+    const checkAttach = this.attachSeq;
+    window.getLastWindow(ctx).then((win: window.Window): void => {
+      if (onlyIfInactiveSeq !== undefined &&
+          (this.running || this.sessionSeq !== onlyIfInactiveSeq || this.attachSeq !== checkAttach)) {
+        return;
+      }
+      if (!on && onlyIfInactiveSeq === undefined && this.running) {
+        return;
+      }
+      win.setWindowKeepScreenOn(on).catch((): void => {});
+    }).catch((): void => {});
+  }
+
+  private failSession(mySeq: number, myAttach: number, message: string): void {
+    if (!this.running || this.sessionSeq !== mySeq || this.attachSeq !== myAttach) {
+      return;
+    }
+    this.lastIoError = message;
+    this.running = false;
+    this.routeTrusted = false;
+    this.expectedRoute = null;
+    this.playGen += 1;
+    this.micQueue = [];
+    this.playQueue = [];
+    this.playQueueBytes = 0;
+    const ren = this.renderer;
+    if (ren) {
+      ren.pause().catch((): void => {});
+    }
+    this.setKeepScreenOn(false, mySeq);
   }
 
   private async handleAudioCall(call: MethodCall, result: MethodResult): Promise<void> {
@@ -401,18 +441,21 @@ export class VoiceAudioBridgePlugin implements FlutterPlugin {
       let localRouteCb: ((devices: audio.AudioDeviceDescriptors) => void) | null = null;
       let localRenWithCb: audio.AudioRenderer | null = null;
       let localRenRouteCb: ((devices: audio.AudioDeviceDescriptors) => void) | null = null;
+      let localInterruptCb: ((event: audio.InterruptEvent) => void) | null = null;
 
       const cleanupLocalOnly = async (): Promise<void> => {
         const mgr = localMgr;
         const cb = localRouteCb;
         const renWithCb = localRenWithCb;
         const renCb = localRenRouteCb;
+        const intCb = localInterruptCb;
         const cap = localCapturer;
         const ren = localRenderer;
         localMgr = null;
         localRouteCb = null;
         localRenWithCb = null;
         localRenRouteCb = null;
+        localInterruptCb = null;
         localCapturer = null;
         localRenderer = null;
 
@@ -425,6 +468,12 @@ export class VoiceAudioBridgePlugin implements FlutterPlugin {
         if (renWithCb && renCb) {
           try {
             renWithCb.off('outputDeviceChange', renCb);
+          } catch (_err) {
+          }
+        }
+        if (renWithCb && intCb) {
+          try {
+            renWithCb.off('audioInterrupt', intCb);
           } catch (_err) {
           }
         }
@@ -468,6 +517,16 @@ export class VoiceAudioBridgePlugin implements FlutterPlugin {
         localRenderer.on('outputDeviceChange', renRouteCb);
         localRenWithCb = localRenderer;
         localRenRouteCb = renRouteCb;
+
+        const interruptCb = (event: audio.InterruptEvent): void => {
+          if (event.forceType === audio.InterruptForceType.INTERRUPT_FORCE &&
+              (event.hintType === audio.InterruptHint.INTERRUPT_HINT_PAUSE ||
+               event.hintType === audio.InterruptHint.INTERRUPT_HINT_STOP)) {
+            this.failSession(mySeq, myAttach, '系统来电或其他应用占用了音频，手机语音已中断');
+          }
+        };
+        localRenderer.on('audioInterrupt', interruptCb);
+        localInterruptCb = interruptCb;
 
         localCapturer.on('readData', (buf: ArrayBuffer): void => {
           if (!this.running || this.sessionSeq !== mySeq || this.muted || buf.byteLength < 2) {
@@ -538,13 +597,16 @@ export class VoiceAudioBridgePlugin implements FlutterPlugin {
         this.routingManager = localMgr;
         this.routeCallback = localRouteCb;
         this.rendererRouteCallback = localRenRouteCb;
+        this.interruptCallback = localInterruptCb;
         localCapturer = null;
         localRenderer = null;
         localMgr = null;
         localRouteCb = null;
         localRenWithCb = null;
         localRenRouteCb = null;
+        localInterruptCb = null;
         this.running = true;
+        this.setKeepScreenOn(true);
         return true;
       } catch (err) {
         const msg = (err as BusinessError)?.message ?? String(err);
@@ -749,13 +811,16 @@ export class VoiceAudioBridgePlugin implements FlutterPlugin {
     const mgr = this.routingManager;
     const cb = this.routeCallback;
     const renCb = this.rendererRouteCallback;
+    const intCb = this.interruptCallback;
     const cap = this.capturer;
     const ren = this.renderer;
     this.routingManager = null;
     this.routeCallback = null;
     this.rendererRouteCallback = null;
+    this.interruptCallback = null;
     this.capturer = null;
     this.renderer = null;
+    this.setKeepScreenOn(false);
 
     if (mgr && cb) {
       try {
@@ -766,6 +831,12 @@ export class VoiceAudioBridgePlugin implements FlutterPlugin {
     if (ren && renCb) {
       try {
         ren.off('outputDeviceChange', renCb);
+      } catch (_err) {
+      }
+    }
+    if (ren && intCb) {
+      try {
+        ren.off('audioInterrupt', intCb);
       } catch (_err) {
       }
     }

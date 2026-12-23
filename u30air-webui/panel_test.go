@@ -335,3 +335,31 @@ func TestPanelStaticCacheAndGzip(t *testing.T) {
 		t.Fatalf("/ conditional 304 failed code=%d cc=%q etag=%q vary=%q", wIdxCond.Code, wIdxCond.Header().Get("Cache-Control"), wIdxCond.Header().Get("ETag"), wIdxCond.Header().Get("Vary"))
 	}
 }
+
+func TestSecFetchSiteCSRF(t *testing.T) {
+	p := &panel{auth: newAuth(true), workers: make(chan struct{}, 2)}
+	for _, tc := range []struct {
+		name     string
+		sfs      string
+		wantCode int
+	}{
+		{"cross-site blocked", "cross-site", http.StatusForbidden},
+		{"same-site blocked", "same-site", http.StatusForbidden},
+		{"same-origin allowed", "same-origin", http.StatusUnauthorized},
+		{"none allowed", "none", http.StatusUnauthorized},
+		{"absent allowed", "", http.StatusUnauthorized},
+	} {
+		r := httptest.NewRequest("POST", "http://localhost/api/call", strings.NewReader(`{"method":"system.status"}`))
+		if tc.sfs != "" {
+			r.Header.Set("Sec-Fetch-Site", tc.sfs)
+		}
+		w := httptest.NewRecorder()
+		p.ServeHTTP(w, r)
+		if w.Code != tc.wantCode {
+			t.Fatalf("%s: Sec-Fetch-Site=%q code=%d want %d body=%s", tc.name, tc.sfs, w.Code, tc.wantCode, w.Body.String())
+		}
+		if tc.wantCode == http.StatusForbidden && !strings.Contains(w.Body.String(), "csrf_blocked") {
+			t.Fatalf("%s: expected csrf_blocked, got %s", tc.name, w.Body.String())
+		}
+	}
+}

@@ -7,11 +7,15 @@ import 'package:crypto/crypto.dart';
 
 import '../models/device_profile.dart';
 
-const String kConfigBackupPrefix = 'U30CFG1:';
-const int _pbkdf2Iterations = 100000;
+const String kConfigBackupPrefix = 'U30CFG2:';
+const String kLegacyConfigBackupPrefix = 'U30CFG1:';
+const int _pbkdf2Iterations = 200000;
+const int _minIterations = 10000;
+const int _maxIterations = 2000000;
 const int _saltBytes = 16;
 const int _nonceBytes = 16;
 const int _macBytes = 32;
+const int _iterationsHeaderBytes = 4;
 
 class ConfigBackupException implements Exception {
   const ConfigBackupException(this.message);
@@ -151,80 +155,139 @@ void _validatePassphrase(String passphrase) {
   }
 }
 
-/// Encrypts a config payload with PBKDF2-HMAC-SHA256 + HMAC-CTR + Encrypt-then-MAC.
+/// Encrypts a config payload using `U30CFG2:` (PBKDF2-HMAC-SHA256 + HKDF-style
+/// domain-separated HMAC-CTR + Encrypt-then-MAC over magic, version, iterations,
+/// salt, nonce, and ciphertext).
 String encryptConfigBackup(
   EncryptedConfigPayload payload,
   String passphrase, {
   int iterations = _pbkdf2Iterations,
 }) {
   _validatePassphrase(passphrase);
+  if (iterations < 1 || iterations > _maxIterations) {
+    throw ConfigBackupException('迭代次数超出允许范围: $iterations');
+  }
   final rng = Random.secure();
   final salt = Uint8List.fromList(List<int>.generate(_saltBytes, (_) => rng.nextInt(256)));
   final nonce = Uint8List.fromList(List<int>.generate(_nonceBytes, (_) => rng.nextInt(256)));
   final plain = utf8.encode(jsonEncode(payload.toJson()));
   final compressed = gzip.encode(plain);
 
-  final derived = _pbkdf2HmacSha256(
+  final master = _pbkdf2HmacSha256(
     password: utf8.encode(passphrase),
     salt: salt,
     iterations: iterations,
-    dkLen: 64,
+    dkLen: 32,
   );
-  final encKey = derived.sublist(0, 32);
-  final macKey = derived.sublist(32, 64);
+  final encKey = Uint8List.fromList(
+    Hmac(sha256, master).convert(utf8.encode('u30cfg2-enc')).bytes,
+  );
+  final macKey = Uint8List.fromList(
+    Hmac(sha256, master).convert(utf8.encode('u30cfg2-mac')).bytes,
+  );
 
   final cipher = _xorHmacCtr(data: compressed, encKey: encKey, nonce: nonce);
+  final iterBuf = ByteData(_iterationsHeaderBytes)..setUint32(0, iterations, Endian.big);
   final headerAndBody = BytesBuilder(copy: false)
+    ..add(utf8.encode(kConfigBackupPrefix))
+    ..add(iterBuf.buffer.asUint8List())
     ..add(salt)
     ..add(nonce)
     ..add(cipher);
-  final toMac = headerAndBody.toBytes();
-  final mac = Hmac(sha256, macKey).convert(toMac).bytes;
+  final macInput = headerAndBody.toBytes();
+  final mac = Hmac(sha256, macKey).convert(macInput).bytes;
 
   final full = BytesBuilder(copy: false)
-    ..add(toMac)
+    ..add(iterBuf.buffer.asUint8List())
+    ..add(salt)
+    ..add(nonce)
+    ..add(cipher)
     ..add(mac);
   return '$kConfigBackupPrefix${base64UrlEncode(full.toBytes())}';
 }
 
-/// Verifies integrity and decrypts a `U30CFG1:...` backup blob.
+/// Verifies integrity and decrypts a `U30CFG2:...` (AAD-bound) or legacy
+/// `U30CFG1:...` backup blob.
 EncryptedConfigPayload decryptConfigBackup(
   String blob,
   String passphrase, {
-  int iterations = _pbkdf2Iterations,
+  int iterations = 100000,
+  bool allowCustomLowIterations = false,
 }) {
   _validatePassphrase(passphrase);
   final trimmed = blob.trim().replaceAll(RegExp(r'\s+'), '');
-  if (!trimmed.startsWith(kConfigBackupPrefix)) {
-    throw const ConfigBackupException('备份格式无效（应以 U30CFG1: 开头）');
+  final isV2 = trimmed.startsWith(kConfigBackupPrefix);
+  final isV1 = !isV2 && trimmed.startsWith(kLegacyConfigBackupPrefix);
+  if (!isV2 && !isV1) {
+    throw const ConfigBackupException('备份格式无效（应以 U30CFG2: 或 U30CFG1: 开头）');
   }
+  final prefix = isV2 ? kConfigBackupPrefix : kLegacyConfigBackupPrefix;
   final Uint8List raw;
   try {
     raw = Uint8List.fromList(
-      base64Url.decode(trimmed.substring(kConfigBackupPrefix.length)),
+      base64Url.decode(trimmed.substring(prefix.length)),
     );
   } on FormatException {
     throw const ConfigBackupException('备份内容编码已损坏');
   }
-  if (raw.length <= _saltBytes + _nonceBytes + _macBytes) {
+
+  final headerLen = isV2
+      ? (_iterationsHeaderBytes + _saltBytes + _nonceBytes)
+      : (_saltBytes + _nonceBytes);
+  if (raw.length <= headerLen + _macBytes) {
     throw const ConfigBackupException('备份数据长度不足或已截断');
   }
 
-  final salt = raw.sublist(0, _saltBytes);
-  final nonce = raw.sublist(_saltBytes, _saltBytes + _nonceBytes);
-  final macOffset = raw.length - _macBytes;
-  final cipher = raw.sublist(_saltBytes + _nonceBytes, macOffset);
+  final int effectiveIterations;
+  final Uint8List salt;
+  final Uint8List nonce;
+  final int macOffset = raw.length - _macBytes;
+  final cipher = raw.sublist(headerLen, macOffset);
   final expectedMac = raw.sublist(macOffset);
-  final toMac = raw.sublist(0, macOffset);
+  final Uint8List encKey;
+  final Uint8List macKey;
+  final Uint8List toMac;
 
-  final derived = _pbkdf2HmacSha256(
-    password: utf8.encode(passphrase),
-    salt: salt,
-    iterations: iterations,
-    dkLen: 64,
-  );
-  final encKey = derived.sublist(0, 32);
-  final macKey = derived.sublist(32, 64);
+  if (isV2) {
+    effectiveIterations = ByteData.sublistView(raw, 0, _iterationsHeaderBytes)
+        .getUint32(0, Endian.big);
+    final minIter = allowCustomLowIterations ? 1 : _minIterations;
+    if (effectiveIterations < minIter || effectiveIterations > _maxIterations) {
+      throw const ConfigBackupException('备份迭代参数异常或超出安全范围');
+    }
+    salt = raw.sublist(_iterationsHeaderBytes, _iterationsHeaderBytes + _saltBytes);
+    nonce = raw.sublist(_iterationsHeaderBytes + _saltBytes, headerLen);
+    final master = _pbkdf2HmacSha256(
+      password: utf8.encode(passphrase),
+      salt: salt,
+      iterations: effectiveIterations,
+      dkLen: 32,
+    );
+    encKey = Uint8List.fromList(
+      Hmac(sha256, master).convert(utf8.encode('u30cfg2-enc')).bytes,
+    );
+    macKey = Uint8List.fromList(
+      Hmac(sha256, master).convert(utf8.encode('u30cfg2-mac')).bytes,
+    );
+    final aad = BytesBuilder(copy: false)
+      ..add(utf8.encode(kConfigBackupPrefix))
+      ..add(raw.sublist(0, macOffset));
+    toMac = aad.toBytes();
+  } else {
+    effectiveIterations = iterations;
+    salt = raw.sublist(0, _saltBytes);
+    nonce = raw.sublist(_saltBytes, _saltBytes + _nonceBytes);
+    final derived = _pbkdf2HmacSha256(
+      password: utf8.encode(passphrase),
+      salt: salt,
+      iterations: effectiveIterations,
+      dkLen: 64,
+    );
+    encKey = derived.sublist(0, 32);
+    macKey = derived.sublist(32, 64);
+    toMac = raw.sublist(0, macOffset);
+  }
+
   final actualMac = Hmac(sha256, macKey).convert(toMac).bytes;
   if (!_constantTimeEquals(actualMac, expectedMac)) {
     throw const ConfigBackupException('口令错误或备份数据已被篡改');

@@ -77,11 +77,27 @@ abstract class _ConnectionControllerBase extends Notifier<U30ConnectionState> {
   final Set<String> _activeReconcileIds = <String>{};
   final Set<String> _activeWriteIds = <String>{};
   Future<void> _storageTail = Future<void>.value();
+  CancelToken _epochCancelToken = CancelToken();
   bool _disposed = false;
 
   SecureVault get _vault => ref.read(secureVaultProvider);
   U30ApiClient get _api => ref.read(apiClientProvider);
   PendingWriteStore get _writeStore => ref.read(pendingWriteStoreProvider);
+
+  CancelToken _activeEpochCancelToken() {
+    if (_epochCancelToken.isCancelled) {
+      _epochCancelToken = CancelToken();
+    }
+    return _epochCancelToken;
+  }
+
+  void _rotateEpochCancelToken(String reason) {
+    final prev = _epochCancelToken;
+    _epochCancelToken = CancelToken();
+    if (!prev.isCancelled) {
+      prev.cancel(reason);
+    }
+  }
 
   String _nextId(String prefix) =>
       '${prefix}_${DateTime.now().microsecondsSinceEpoch}_${++_idSeq}';
@@ -90,6 +106,7 @@ abstract class _ConnectionControllerBase extends Notifier<U30ConnectionState> {
     final next = ++_sessionGen;
     _credentialVersion++;
     _epochGuard.switchTo(newDeviceId: deviceId, newEpoch: next);
+    _rotateEpochCancelToken('session epoch changed');
     return next;
   }
 
@@ -162,8 +179,19 @@ class ConnectionController extends _ConnectionControllerBase
   @override
   U30ConnectionState build() {
     _disposed = false;
+    _epochCancelToken = CancelToken();
+    listenSelf((prev, next) {
+      if (prev != null &&
+          (prev.sessionEpoch != next.sessionEpoch ||
+              prev.activeDeviceId != next.activeDeviceId)) {
+        _rotateEpochCancelToken('session epoch changed');
+      }
+    });
     ref.onDispose(() {
       _disposed = true;
+      if (!_epochCancelToken.isCancelled) {
+        _epochCancelToken.cancel('disposed');
+      }
     });
     return const U30ConnectionState();
   }

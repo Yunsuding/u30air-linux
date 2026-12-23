@@ -28,6 +28,7 @@ SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+from ed25519_util import derive_public_key, load_seed_hex_file  # noqa: E402
 from publish_app_release import parse_pubspec_version  # noqa: E402
 from publish_sidestore_source import _load_dotenv  # noqa: E402
 
@@ -86,7 +87,13 @@ def sha256_file(path: pathlib.Path) -> str:
     return h.hexdigest()
 
 
-def build_android(app_root: pathlib.Path, dist_dir: pathlib.Path, version: str, manifest_url: str) -> None:
+def build_android(
+    app_root: pathlib.Path,
+    dist_dir: pathlib.Path,
+    version: str,
+    manifest_url: str,
+    manifest_pubkey: str = "",
+) -> None:
     subprocess.run(
         [
             sys.executable,
@@ -102,6 +109,8 @@ def build_android(app_root: pathlib.Path, dist_dir: pathlib.Path, version: str, 
     cmd += ["build", "apk", "--release", "--split-per-abi"]
     if manifest_url:
         cmd.append(f"--dart-define=U30_UPDATE_MANIFEST_URL={manifest_url}")
+    if manifest_pubkey:
+        cmd.append(f"--dart-define=U30_UPDATE_MANIFEST_PUBKEY={manifest_pubkey}")
     subprocess.run(cmd, cwd=app_root, check=True)
     src_dir = app_root / "build" / "app" / "outputs" / "flutter-apk"
     dist_dir.mkdir(parents=True, exist_ok=True)
@@ -120,6 +129,7 @@ def build_ohos(
     manifest_url: str,
     ohos_dir: pathlib.Path,
     dotenv: dict[str, str],
+    manifest_pubkey: str = "",
 ) -> None:
     if not ohos_dir.is_dir():
         raise FileNotFoundError(f"OHOS_BUILD_DIR not found: {ohos_dir}")
@@ -179,6 +189,8 @@ def build_ohos(
     cmd += ["build", "hap", "--release", "-t", "lib/main_ohos.dart"]
     if manifest_url:
         cmd.append(f"--dart-define=U30_UPDATE_MANIFEST_URL={manifest_url}")
+    if manifest_pubkey:
+        cmd.append(f"--dart-define=U30_UPDATE_MANIFEST_PUBKEY={manifest_pubkey}")
     subprocess.run(cmd, cwd=ohos_dir, env=env, check=True)
 
     reg = ohos_dir / "ohos/entry/src/main/ets/plugins/GeneratedPluginRegistrant.ets"
@@ -211,6 +223,7 @@ def build_ios_remote(
     ssh_target: str,
     remote_dir: str,
     desktop_copy: str,
+    manifest_pubkey: str = "",
 ) -> None:
     if not ssh_target or not remote_dir:
         raise ValueError("MAC_BUILD_SSH_TARGET and MAC_BUILD_REMOTE_DIR are required for remote iOS build")
@@ -243,7 +256,12 @@ def build_ios_remote(
     if tar_proc.wait() != 0 or unpack.returncode != 0:
         raise RuntimeError("Failed syncing mobile-app sources to remote macOS host")
 
-    env_prefix = f"U30_UPDATE_MANIFEST_URL={shlex.quote(manifest_url)} " if manifest_url else ""
+    env_parts = []
+    if manifest_url:
+        env_parts.append(f"U30_UPDATE_MANIFEST_URL={shlex.quote(manifest_url)}")
+    if manifest_pubkey:
+        env_parts.append(f"U30_UPDATE_MANIFEST_PUBKEY={shlex.quote(manifest_pubkey)}")
+    env_prefix = (" ".join(env_parts) + " ") if env_parts else ""
     remote_script = (
         "set -euo pipefail\n"
         'export PATH="$HOME/flutter/bin:$HOME/.pub-cache/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"\n'
@@ -299,6 +317,16 @@ def main(argv: list[str] | None = None) -> int:
 
     base_url = _cfg("", "APP_UPDATE_PUBLIC_BASE_URL", dotenv).rstrip("/")
     manifest_url = f"{base_url}/manifest.json" if base_url else ""
+    signing_key_raw = _cfg("", "APP_UPDATE_SIGNING_KEY_PATH", dotenv)
+    manifest_pubkey = _cfg("", "APP_UPDATE_MANIFEST_PUBKEY", dotenv)
+    signing_key_path = ""
+    if signing_key_raw:
+        kp = pathlib.Path(signing_key_raw)
+        if not kp.is_absolute():
+            kp = (repo_root / kp).resolve()
+        signing_key_path = str(kp)
+        if not manifest_pubkey and kp.is_file():
+            manifest_pubkey = derive_public_key(load_seed_hex_file(kp)).hex()
     ohos_dir_str = _cfg("", "OHOS_BUILD_DIR", dotenv)
     mac_target = _cfg("", "MAC_BUILD_SSH_TARGET", dotenv)
     mac_remote_dir = _cfg("", "MAC_BUILD_REMOTE_DIR", dotenv)
@@ -322,6 +350,7 @@ def main(argv: list[str] | None = None) -> int:
         subprocess.run(
             [
                 sys.executable, "-m", "unittest",
+                "mobile-app/tool/test_ed25519_util.py",
                 "mobile-app/tool/test_publish_app_release.py",
                 "mobile-app/tool/test_publish_sidestore_source.py",
                 "mobile-app/tool/test_patch_branding.py",
@@ -333,13 +362,13 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     if "android" in platforms:
-        build_android(app_root, dist_dir, version, manifest_url)
+        build_android(app_root, dist_dir, version, manifest_url, manifest_pubkey)
     if "ohos" in platforms:
         if not ohos_dir_str:
             raise ValueError("OHOS_BUILD_DIR must be set in .env to build ohos")
-        build_ohos(app_root, dist_dir, version, build, manifest_url, pathlib.Path(ohos_dir_str), dotenv)
+        build_ohos(app_root, dist_dir, version, build, manifest_url, pathlib.Path(ohos_dir_str), dotenv, manifest_pubkey)
     if "ios" in platforms:
-        build_ios_remote(app_root, dist_dir, version, manifest_url, mac_target, mac_remote_dir, desktop_copy)
+        build_ios_remote(app_root, dist_dir, version, manifest_url, mac_target, mac_remote_dir, desktop_copy, manifest_pubkey)
 
     if not args.no_upload:
         pub_cmd = [
@@ -349,6 +378,8 @@ def main(argv: list[str] | None = None) -> int:
             "--build", str(build),
             "--upload",
         ]
+        if signing_key_path:
+            pub_cmd += ["--signing-key", signing_key_path]
         if args.notes:
             pub_cmd += ["--notes", args.notes]
         if args.notes_file:

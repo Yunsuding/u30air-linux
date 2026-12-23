@@ -16,6 +16,7 @@ TOOL_DIR = pathlib.Path(__file__).resolve().parent
 if str(TOOL_DIR) not in sys.path:
     sys.path.insert(0, str(TOOL_DIR))
 
+import ed25519_util as ed  # noqa: E402
 import publish_app_release as pub  # noqa: E402
 
 
@@ -109,6 +110,35 @@ class PublishAppReleaseTest(unittest.TestCase):
 
             loaded = json.loads((stage / "manifest.json").read_text(encoding="utf-8"))
             self.assertEqual(loaded["releaseNotes"], "Line 1\nLine 2")
+
+    def test_build_release_bundle_signs_manifest_with_ed25519(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            apk64 = root / "u30air-v1.2.8-arm64-v8a.apk"
+            apk64.write_bytes(b"signed-apk-bytes")
+            stage = root / "stage"
+            seed = ed.generate_seed()
+            pub_key = ed.derive_public_key(seed)
+            manifest, _, _ = pub.build_release_bundle(
+                version="1.2.8",
+                build_number=11,
+                base_url="https://updates.example.test/app-updates/",
+                release_notes="Ed25519 签名验证",
+                min_supported_build=1,
+                android_apks={"arm64-v8a": apk64},
+                ios_ipa=None,
+                ohos_hap=None,
+                icon_path=None,
+                stage_dir=stage,
+                published_at="2026-12-23T00:00:00Z",
+                signing_seed=seed,
+            )
+            self.assertEqual(manifest["signature"]["alg"], "ed25519")
+            loaded = json.loads((stage / "manifest.json").read_text(encoding="utf-8"))
+            sig = bytes.fromhex(loaded["signature"]["sig"])
+            self.assertTrue(ed.verify(pub_key, ed.canonical_manifest_bytes(loaded), sig))
+            loaded["releaseNotes"] = "篡改"
+            self.assertFalse(ed.verify(pub_key, ed.canonical_manifest_bytes(loaded), sig))
 
     def test_select_stale_release_files_keeps_recent_and_protected(self) -> None:
         remote = [

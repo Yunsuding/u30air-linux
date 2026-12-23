@@ -106,6 +106,7 @@ mixin _ConnectionReadsMixin on _ConnectionControllerBase {
       return liveTarget;
     }
 
+    final epochCancel = _activeEpochCancelToken();
     Future<ApiResponseEnvelope> runOnce(ServerEndpoint ep) {
       if (getPath != null) {
         return _api.getDirect(
@@ -114,6 +115,7 @@ mixin _ConnectionReadsMixin on _ConnectionControllerBase {
           bearerToken: token,
           query: frozenQuery,
           receiveTimeout: receiveTimeout,
+          cancelToken: epochCancel,
         );
       }
       return _api.callRpc(
@@ -122,6 +124,7 @@ mixin _ConnectionReadsMixin on _ConnectionControllerBase {
         frozenParams ?? const {},
         bearerToken: token,
         receiveTimeout: receiveTimeout,
+        cancelToken: epochCancel,
       );
     }
 
@@ -236,6 +239,9 @@ mixin _ConnectionReadsMixin on _ConnectionControllerBase {
         }
         return env;
       } on DioException catch (e2) {
+        if (e2.type == DioExceptionType.cancel) {
+          return null;
+        }
         if (resolveLiveReadTarget(
               picked.ep.id,
               picked.version,
@@ -309,6 +315,9 @@ mixin _ConnectionReadsMixin on _ConnectionControllerBase {
       }
       return env;
     } on DioException catch (e) {
+      if (e.type == DioExceptionType.cancel) {
+        return null;
+      }
       if (resolveLiveReadTarget(activeEp.id, primaryEpVer, primaryOrigin) ==
           null) {
         return null;

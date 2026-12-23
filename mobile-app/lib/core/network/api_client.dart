@@ -608,6 +608,7 @@ class U30ApiClient {
     String? bearerToken,
     Map<String, dynamic>? query,
     Duration? receiveTimeout,
+    CancelToken? cancelToken,
   }) async {
     _assertTransportAllowed(endpoint, sendAuth: bearerToken != null);
     final target = resolveApiUri(endpoint, path).replace(
@@ -618,6 +619,7 @@ class U30ApiClient {
       _endpointKey(endpoint),
       () => dio.getUri<dynamic>(
         target,
+        cancelToken: cancelToken,
         options: Options(
           headers: _buildHeaders(endpoint, bearerToken),
           receiveTimeout: receiveTimeout,
@@ -635,6 +637,7 @@ class U30ApiClient {
     String? bearerToken,
     Duration? receiveTimeout,
     bool bypassConcurrencyGate = false,
+    CancelToken? cancelToken,
   }) async {
     final target = resolveApiUri(endpoint, path);
     // All POST endpoints (even without Bearer) carry state-changing payloads or secrets;
@@ -644,6 +647,7 @@ class U30ApiClient {
     Future<Response<dynamic>> send() => dio.postUri<dynamic>(
           target,
           data: body,
+          cancelToken: cancelToken,
           options: Options(
             headers: _buildHeaders(endpoint, bearerToken),
             receiveTimeout: receiveTimeout,
@@ -663,6 +667,7 @@ class U30ApiClient {
     Map<String, dynamic> req, {
     String? bearerToken,
     Duration? receiveTimeout,
+    CancelToken? cancelToken,
   }) async {
     if (!_rpcMethodPattern.hasMatch(method)) {
       throw ArgumentError('无效的 RPC 方法名: $method');
@@ -674,6 +679,7 @@ class U30ApiClient {
       bearerToken: bearerToken,
       receiveTimeout: receiveTimeout,
       bypassConcurrencyGate: method == 'vowifi.audio',
+      cancelToken: cancelToken,
     );
   }
 }

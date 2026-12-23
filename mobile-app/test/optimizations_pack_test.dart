@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -316,7 +318,7 @@ void main() {
     expect(methods, contains('vowifi.restart'));
   });
 
-  test('#8 encrypted config backup round-trips and rejects wrong password or tampering',
+  test('#8 encrypted config backup uses U30CFG2 AAD, reads legacy U30CFG1, rejects tampering',
       () {
     const dev = DeviceProfile(
       id: 'd1',
@@ -337,11 +339,11 @@ void main() {
       updateManifestUrl: 'https://updates.example.test/app-updates/manifest.json',
       themeMode: 'system',
     );
-    final blob = encryptConfigBackup(payload, 'Passw0rd!', iterations: 1000);
-    expect(blob.startsWith(kConfigBackupPrefix), isTrue);
+    final blob = encryptConfigBackup(payload, 'Passw0rd!', iterations: 10000);
+    expect(blob.startsWith('U30CFG2:'), isTrue);
     expect(blob, isNot(contains('router.example.test')));
 
-    final decoded = decryptConfigBackup(blob, 'Passw0rd!', iterations: 1000);
+    final decoded = decryptConfigBackup(blob, 'Passw0rd!');
     expect(decoded.devices.single.name, 'MyRouter');
     expect(
       decoded.devices.single.endpoints.single.baseUrl,
@@ -350,18 +352,146 @@ void main() {
     expect(decoded.themeMode, 'system');
 
     expect(
-      () => decryptConfigBackup(blob, 'WrongPass', iterations: 1000),
+      () => decryptConfigBackup(blob, 'WrongPass'),
       throwsA(isA<ConfigBackupException>()),
     );
 
+    // Tampering ciphertext / MAC byte
     final chars = blob.split('');
     final lastIdx = chars.length - 2;
     chars[lastIdx] = chars[lastIdx] == 'A' ? 'B' : 'A';
     expect(
-      () => decryptConfigBackup(chars.join(), 'Passw0rd!', iterations: 1000),
+      () => decryptConfigBackup(chars.join(), 'Passw0rd!'),
       throwsA(isA<ConfigBackupException>()),
     );
+
+    // Tampering iterations header (bytes 0..3 of decoded body) must fail AAD/MAC check
+    final raw = Uint8List.fromList(base64Url.decode(blob.substring('U30CFG2:'.length)));
+    final badHeader = Uint8List.fromList(raw);
+    badHeader[3] ^= 0x01;
+    expect(
+      () => decryptConfigBackup('U30CFG2:${base64UrlEncode(badHeader)}', 'Passw0rd!'),
+      throwsA(isA<ConfigBackupException>()),
+    );
+
+    // Out-of-range iterations header rejected immediately
+    final hugeIter = Uint8List.fromList(raw);
+    ByteData.sublistView(hugeIter, 0, 4).setUint32(0, 9999999, Endian.big);
+    expect(
+      () => decryptConfigBackup('U30CFG2:${base64UrlEncode(hugeIter)}', 'Passw0rd!'),
+      throwsA(isA<ConfigBackupException>()),
+    );
+
+    // Legacy U30CFG1 read-only compatibility
+    final salt = Uint8List.fromList(List<int>.generate(16, (i) => i + 1));
+    final nonce = Uint8List.fromList(List<int>.generate(16, (i) => i + 17));
+    final legacyPlain = Uint8List.fromList(
+      gzip.encode(utf8.encode(jsonEncode(payload.toJson()))),
+    );
+    // Derive with PBKDF2-HMAC-SHA256 (1 iter) for fast deterministic legacy fixture
+    final hmac = Hmac(sha256, utf8.encode('Passw0rd!'));
+    final b1 = Uint8List(20)..setRange(0, 16, salt)..[19] = 1;
+    final b2 = Uint8List(20)..setRange(0, 16, salt)..[19] = 2;
+    final derived = Uint8List.fromList([
+      ...hmac.convert(b1).bytes,
+      ...hmac.convert(b2).bytes,
+    ]);
+    final encKey = derived.sublist(0, 32);
+    final macKey = derived.sublist(32, 64);
+    final cipher = Uint8List(legacyPlain.length);
+    var off = 0;
+    var ctr = 0;
+    final encHmac = Hmac(sha256, encKey);
+    while (off < legacyPlain.length) {
+      final cb = Uint8List(20)..setRange(0, 16, nonce);
+      ByteData.sublistView(cb, 16, 20).setUint32(0, ctr, Endian.big);
+      final stream = encHmac.convert(cb).bytes;
+      for (var i = 0; i < stream.length && off + i < legacyPlain.length; i++) {
+        cipher[off + i] = legacyPlain[off + i] ^ stream[i];
+      }
+      off += stream.length;
+      ctr++;
+    }
+    final toMac = Uint8List.fromList([...salt, ...nonce, ...cipher]);
+    final mac = Hmac(sha256, macKey).convert(toMac).bytes;
+    final v1Blob = 'U30CFG1:${base64UrlEncode([...toMac, ...mac])}';
+    final v1Decoded = decryptConfigBackup(v1Blob, 'Passw0rd!', iterations: 1);
+    expect(v1Decoded.devices.single.name, 'MyRouter');
   });
+
+  test('epoch CancelToken cancels in-flight executeSafeRead on device switch', () async {
+    CancelToken? capturedToken;
+    final gate = Completer<void>();
+    final client = U30ApiClient(
+      dioFactory: (_, __) => Dio()
+        ..httpClientAdapter = _MemAdapter((opts) async {
+          if (opts.uri.path == '/api/ping') {
+            return _json({
+              'ok': 1,
+              'service': 'u30air-webui',
+              'device_id': 'real-dev-1',
+            });
+          }
+          capturedToken = opts.cancelToken;
+          await gate.future;
+          return _json({'ok': 1});
+        }),
+    );
+    final conn = _RealBuildConn();
+    final container = ProviderContainer(
+      overrides: [
+        secureVaultProvider.overrideWithValue(InMemorySecureVault()),
+        apiClientProvider.overrideWithValue(client),
+        connectionProvider.overrideWith(() => conn),
+      ],
+    );
+    addTearDown(container.dispose);
+    container.read(connectionProvider.notifier);
+    conn.seedAuthed();
+
+    final fut = container.read(connectionProvider.notifier).executeSafeRead(
+          getPath: '/api/overview',
+          expectedDeviceId: 'dev1',
+          expectedEpoch: 1,
+        );
+    await _flush(10);
+    expect(capturedToken, isNotNull);
+    expect(capturedToken!.isCancelled, isFalse);
+
+    conn.state =
+        container.read(connectionProvider).copyWith(sessionEpoch: 2);
+    expect(capturedToken!.isCancelled, isTrue);
+
+    gate.complete();
+    expect(await fut, isNull);
+  });
+}
+
+class _RealBuildConn extends ConnectionController {
+  void seedAuthed() {
+    const ep = ServerEndpoint(
+      id: 'ep1',
+      label: 'HTTPS',
+      baseUrl: 'https://router.example.test',
+      trustLevel: EndpointTrustLevel.trustedHttps,
+    );
+    const dev = DeviceProfile(
+      id: 'dev1',
+      name: 'U30Air',
+      username: 'root',
+      endpoints: [ep],
+      activeEndpointId: 'ep1',
+    );
+    state = const U30ConnectionState(
+      initialized: true,
+      devices: [dev],
+      activeDeviceId: 'dev1',
+      authStatus: AuthStatus.authenticated,
+      bearerToken: 'tok_test_only',
+      sessionEpoch: 1,
+      sessionVerification: SessionVerificationStatus.verified,
+    );
+  }
 }
 
 class _DummyCallMonitor extends CallMonitorController {

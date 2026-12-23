@@ -67,11 +67,13 @@ mixin _CommSmsTabMixin on _CommPageStateBase {
                     children: [
                       Icon(Icons.sms_outlined, color: Color(0xFF06B6D4)),
                       SizedBox(width: 8),
-                      Text(
-                        '统一短信收件箱',
-                        style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.bold,
+                      Expanded(
+                        child: Text(
+                          '统一短信收件箱',
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                          ),
                         ),
                       ),
                     ],

@@ -126,11 +126,13 @@ class OverviewPage extends ConsumerWidget {
                       Icon(Icons.router_rounded,
                           color: Color(0xFF06B6D4), size: 28),
                       SizedBox(width: 10),
-                      Text(
-                        '欢迎使用 U30Air Linux',
-                        style: TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.bold,
+                      Expanded(
+                        child: Text(
+                          '欢迎使用 U30Air Linux',
+                          style: TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.bold,
+                          ),
                         ),
                       ),
                     ],

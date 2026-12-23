@@ -69,6 +69,13 @@ one_request() {
     case $_p in ''|*[!0-9A-Fa-f]*) return 1 ;; esac
 }
 
+_wait=${MU300_AT_DEV_WAIT:-60}
+_waited=0
+while [ ! -c "$DEV" ] && [ "$_waited" -lt "$_wait" ]; do
+    [ "$_waited" -eq 0 ] && echo "mu300-atd: waiting up to ${_wait}s for $DEV" >&2
+    sleep 1
+    _waited=$((_waited + 1))
+done
 [ -c "$DEV" ] || { echo "mu300-atd: $DEV is not a character device" >&2; exit 1; }
 # $DIR is ours alone, or it is made so: /run takes files from every user on these images, and in a directory
 # somebody else made first (or behind his symlink) the command fifo would be his to write - AT commands, to the

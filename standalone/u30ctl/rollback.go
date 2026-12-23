@@ -92,11 +92,25 @@ var ebdcStandby = map[string]string{
 	"/opt/mu300/bin/sms":                 "cd020aabb58e2e3dcb219e8f022202ce765c895b4af050ebe9e7a6209a4f0aa7",
 }
 
+// Audited standby baseline immediately prior to mu300-atd bounded cold-boot TTY wait.
+var preAtdWaitStandby = map[string]string{
+	"/opt/mu300/bin/mobile-data":         "b05b9befd3917e689667a9884b8b36140d95bd02442af09b730a504158170aa1",
+	"/opt/mu300/bin/mu300-atd":           "574f80b273f38e29557c66493480c446ed2f07f0b1d63dfcda85291974b38c5f",
+	"/opt/mu300/bin/mu300-sim":           "1a7c448ead814da1e3547cfc4b05d11adf810a2dd556744023225d1cdca7e0f7",
+	"/opt/mu300/bin/mu300-sim-boot-prep": "7713548266f8fedcf469cab0681917c41230486f17ebeea8a21834b99c2a7826",
+	"/opt/mu300/bin/mu300-sim-radio":     "ed6ac003d6c099538838e086fd56e6ef0d64f87a3016ad71d98c251af6377d62",
+	"/opt/mu300/bin/mu300-sim-u30":       "8fe4371d8e5f95d631dd0aea47883f482ad1d87df31f62a184b45979ea62fd55",
+	"/opt/mu300/bin/mu300-sim2-start":    "8517fa795594cada5154081b9ab4f5c8addf91f729cd27644c60ca25bf0c5ff0",
+	"/opt/mu300/bin/mu300-sim2-warmup":   "517f8b8a0f80c74fc3cb101908ad32c6db222206236a44fe4cddc6a23b8863ff",
+	"/opt/mu300/bin/mu300-ussd":          "a11842989581c1474fdf938cf73d44b06c83365e972983bd94da2e137f33c5af",
+	"/opt/mu300/bin/sms":                 "4410f357147e17e17c34eb20cc65d41eea74d52fc9a2ae3f2dc4a6801d1b54f6",
+}
+
 // Audited 128M panel systemd unit prior to MemoryMax expansion.
 const priorPanelUnit = "b69e415789791a4b624bf76ffaf854e48541e3b1364dbe601be4167bc0bb74ba"
 
 func auditedStandbySet(files release) bool {
-	for _, set := range []map[string]string{priorStandby, prevStandby, deferredStandby, ebdcStandby} {
+	for _, set := range []map[string]string{priorStandby, prevStandby, deferredStandby, ebdcStandby, preAtdWaitStandby} {
 		if len(set) == 0 {
 			continue
 		}

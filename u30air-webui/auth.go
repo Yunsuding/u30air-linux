@@ -368,6 +368,11 @@ func allowedHost(raw string) bool {
 	return false
 }
 func sameOrigin(r *http.Request) bool {
+	if sfs := strings.TrimSpace(strings.ToLower(r.Header.Get("Sec-Fetch-Site"))); sfs != "" {
+		if sfs != "same-origin" && sfs != "none" {
+			return false
+		}
+	}
 	host, port := normalizeHost(r.Host)
 	if host == "" {
 		return false

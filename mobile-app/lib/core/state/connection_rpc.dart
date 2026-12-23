@@ -97,6 +97,7 @@ mixin _ConnectionRpcMixin on _ConnectionControllerBase {
         frozenParams,
         bearerToken: token,
         receiveTimeout: receiveTimeout,
+        cancelToken: _activeEpochCancelToken(),
       );
       if (!isTargetStillLive()) {
         return null;
@@ -106,6 +107,9 @@ mixin _ConnectionRpcMixin on _ConnectionControllerBase {
       }
       return env;
     } on DioException catch (e) {
+      if (e.type == DioExceptionType.cancel) {
+        return null;
+      }
       if (!isTargetStillLive()) {
         return null;
       }
@@ -283,6 +287,7 @@ mixin _ConnectionRpcMixin on _ConnectionControllerBase {
         sendParams,
         bearerToken: token,
         receiveTimeout: receiveTimeout,
+        cancelToken: _activeEpochCancelToken(),
       );
       if (!isTargetStillLive()) {
         return null;
@@ -292,6 +297,9 @@ mixin _ConnectionRpcMixin on _ConnectionControllerBase {
       }
       return env;
     } on DioException catch (e) {
+      if (e.type == DioExceptionType.cancel) {
+        return null;
+      }
       if (!isTargetStillLive()) {
         return null;
       }

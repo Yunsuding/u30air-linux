@@ -12,4 +12,8 @@ class AppBuildInfo {
     'U30_UPDATE_MANIFEST_URL',
     defaultValue: '',
   );
+  static const String defaultUpdateManifestPubKey = String.fromEnvironment(
+    'U30_UPDATE_MANIFEST_PUBKEY',
+    defaultValue: '',
+  );
 }

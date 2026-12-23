@@ -41,6 +41,9 @@ BUILD_ARGS=(build ios --release --no-codesign)
 if [[ -n "${U30_UPDATE_MANIFEST_URL:-}" ]]; then
   BUILD_ARGS+=("--dart-define=U30_UPDATE_MANIFEST_URL=${U30_UPDATE_MANIFEST_URL}")
 fi
+if [[ -n "${U30_UPDATE_MANIFEST_PUBKEY:-}" ]]; then
+  BUILD_ARGS+=("--dart-define=U30_UPDATE_MANIFEST_PUBKEY=${U30_UPDATE_MANIFEST_PUBKEY}")
+fi
 flutter "${BUILD_ARGS[@]}"
 
 STAGE_DIR="build/ios/ipa_stage"

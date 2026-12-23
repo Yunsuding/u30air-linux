@@ -36,3 +36,10 @@ jobs:
       - name: Test Go modules and verify release binaries
         if: matrix.python-version == '3.12'
         run: sh standalone/check_go.sh
+      - name: Run Go race detector tests
+        if: matrix.python-version == '3.12'
+        run: |
+          export GOENV=off GOWORK=off GOTOOLCHAIN=local GOSUMDB=off GOVCS='*:off' GONOPROXY=none GOPROXY=off
+          go -C u30air-webui test -mod=readonly -race -count=1 ./...
+          go -C standalone/u30ctl test -mod=vendor -race -count=1 ./...
+          GOPROXY="file://$PWD/standalone/offline-deps/go" go -C optional/mu300-ims-go test -mod=readonly -race -count=1 ./...

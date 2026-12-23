@@ -8,6 +8,7 @@ import '../core/state/connection_controller.dart';
 import '../features/cellular/cellular_sim_page.dart';
 import '../features/comm/comm_page.dart';
 import '../features/comm/sms_controller.dart';
+import '../features/comm/vowifi_audio_session.dart';
 import '../features/comm/vowifi_controller.dart';
 import '../features/config/config_center_sheet.dart';
 import '../features/esim/esim_page.dart';
@@ -172,6 +173,24 @@ class _AppShellPageState extends ConsumerState<AppShellPage>
           )
         : 0;
     final ringingCall = ringingLine?.activeCall;
+    final voAudio = ref.watch(vowifiAudioProvider);
+    final activeCallLine = conn.isAuthenticated
+        ? ref.watch(
+            vowifiProvider.select((s) {
+              final b = s.bundle;
+              if (b == null) return null;
+              for (final l in b.lines) {
+                final c = l.activeCall;
+                if (c != null && !c.isRinging) return l;
+              }
+              return null;
+            }),
+          )
+        : null;
+    final activeCall = activeCallLine?.activeCall;
+    final showActiveCallBar =
+        (voAudio.isActive || activeCall != null) &&
+            !(_tabIndex == 2 && commSubTab == 1);
     final statusColor = conn.isAuthenticated
         ? (ping != null && !ping.ok
             ? const Color(0xFFFBBF24)
@@ -418,6 +437,78 @@ class _AppShellPageState extends ConsumerState<AppShellPage>
               children: pages,
             ),
           ),
+          if (showActiveCallBar)
+            Material(
+              key: const Key('global-active-call-bar'),
+              color: const Color(0xFF065F46).withValues(alpha: 0.92),
+              child: Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                child: Row(
+                  children: [
+                    const Icon(
+                      Icons.phone_in_talk_rounded,
+                      size: 16,
+                      color: Color(0xFF6EE7B7),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        () {
+                          final peer = activeCall?.peer.trim() ?? '';
+                          final label = peer.isNotEmpty ? peer : 'VoWiFi 通话中';
+                          final audioTag = voAudio.isActive
+                              ? (voAudio.muted ? ' · 已静音' : ' · 语音已连')
+                              : '';
+                          return '$label$audioTag';
+                        }(),
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.white,
+                        ),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    if (voAudio.isActive)
+                      IconButton(
+                        tooltip: voAudio.muted ? '取消静音' : '静音',
+                        visualDensity: VisualDensity.compact,
+                        color: voAudio.muted
+                            ? const Color(0xFFFDE68A)
+                            : Colors.white,
+                        onPressed: () =>
+                            ref.read(vowifiAudioProvider.notifier).toggleMute(),
+                        icon: Icon(
+                          voAudio.muted
+                              ? Icons.mic_off_rounded
+                              : Icons.mic_rounded,
+                          size: 18,
+                        ),
+                      ),
+                    TextButton(
+                      style: TextButton.styleFrom(
+                        foregroundColor: const Color(0xFFA7F3D0),
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        minimumSize: const Size(0, 32),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      onPressed: () {
+                        if (activeCallLine != null && activeCall != null) {
+                          ref.read(focusedVoWifiCallProvider.notifier).state = (
+                            callId: activeCall.callId,
+                            lineId: activeCallLine.lineId,
+                          );
+                        }
+                        ref.read(commSubTabProvider.notifier).state = 1;
+                        _selectTab(2);
+                      },
+                      child: const Text('回到通话'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
         ],
       ),
       bottomNavigationBar: NavigationBar(

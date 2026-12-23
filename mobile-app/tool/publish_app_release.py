@@ -29,6 +29,7 @@ SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+from ed25519_util import derive_public_key, load_seed_hex_file, sign_manifest  # noqa: E402
 from publish_sidestore_source import (  # noqa: E402
     _fetch_remote_source,
     _load_dotenv,
@@ -173,6 +174,7 @@ def build_release_bundle(
     existing_source: dict[str, Any] | None = None,
     published_at: str | None = None,
     allow_http: bool = False,
+    signing_seed: bytes | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any] | None, list[str]]:
     """Stage renamed artifacts and generate `manifest.json` (plus optional `source.json`)."""
     clean_base = validate_base_url(base_url, allow_http=allow_http)
@@ -269,6 +271,8 @@ def build_release_bundle(
         "releaseNotes": release_notes.strip(),
         "platforms": platforms,
     }
+    if signing_seed is not None:
+        manifest = sign_manifest(manifest, signing_seed)
     (stage_dir / "manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
@@ -424,6 +428,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--env-file", default="", help="Optional .env path")
     parser.add_argument("--keep-releases", type=int, default=3)
     parser.add_argument("--allow-http", action="store_true", help="Allow http:// base URL (testing only)")
+    parser.add_argument("--signing-key", default="", help="Path to 64-hex Ed25519 signing seed file")
     parser.add_argument("--upload", action="store_true", help="Atomically upload bundle to VPS over SSH/SCP")
     args = parser.parse_args(argv)
 
@@ -476,6 +481,19 @@ def main(argv: list[str] | None = None) -> int:
         dotenv,
         default="/var/www/u30air-updates",
     )
+    signing_key_raw = _cfg_multi(
+        args.signing_key,
+        ("APP_UPDATE_SIGNING_KEY_PATH",),
+        dotenv,
+    )
+    signing_seed: bytes | None = None
+    signing_pubkey = ""
+    if signing_key_raw:
+        key_path = pathlib.Path(signing_key_raw)
+        if not key_path.is_absolute():
+            key_path = (repo_root / key_path).resolve()
+        signing_seed = load_seed_hex_file(key_path)
+        signing_pubkey = derive_public_key(signing_seed).hex()
 
     android_apks, ios_ipa, ohos_hap = _discover_artifacts(
         dist_dir=dist_dir,
@@ -509,6 +527,7 @@ def main(argv: list[str] | None = None) -> int:
             stage_dir=stage_dir,
             existing_source=existing_source,
             allow_http=args.allow_http,
+            signing_seed=signing_seed,
         )
         removed: list[str] = []
         if args.upload:
@@ -529,6 +548,8 @@ def main(argv: list[str] | None = None) -> int:
         if source_data is not None:
             print(f"RELEASE_SIDESTORE_URL={clean_base}/source.json")
         print(f"RELEASE_FILES={','.join(binary_files)}")
+        if signing_pubkey:
+            print(f"RELEASE_SIGNING_PUBKEY={signing_pubkey}")
         if args.upload:
             print(f"RELEASE_UPLOADED=YES")
             print(f"RELEASE_PRUNED={','.join(removed) if removed else 'NONE'}")

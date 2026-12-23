@@ -1,6 +1,5 @@
 [Unit]
 Description=MU300 modem AT channel keeper for SIM2 command channel (nr4)
-ConditionPathExists=/dev/stty_nr4
 After=mu300-vendor.service mu300-sim-prepare.service
 Wants=mu300-vendor.service
 StartLimitIntervalSec=0
